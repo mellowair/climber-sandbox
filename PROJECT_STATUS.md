@@ -4,6 +4,8 @@ V0.1 已完成独立的 Climber Sandbox。项目位于 `D:\ClimberSandbox`，使
 
 ## 启动与试玩
 
+- 在线试玩使用 [GitHub Pages](https://mellowair.github.io/climber-sandbox/)。`main` 上的网页文件和部署工作流有更新时，GitHub Actions 会发布 `public/`。
+
 - Windows 可双击 `启动攀岩沙盒.cmd`。脚本需要 Node.js，会启动本机服务并打开默认浏览器。窗口会显示实际分配的端口。
 - 从项目目录运行 `npm.cmd start`，再打开 `http://127.0.0.1:8127/`。浏览器通过 HTTP 加载 ES Modules。
 - 同一局域网内可运行 `npm.cmd start -- --lan`，在手机浏览器打开终端显示的 `LAN` 地址。默认启动只监听本机地址。
