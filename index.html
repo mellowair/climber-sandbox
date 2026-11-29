@@ -76,7 +76,10 @@
     <div class="debug-actions">
       <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="pose-step" type="button">单步 1/30 秒</button><button id="reset" type="button">重置姿态</button>
       <label for="debug-limb">调试肢体</label><select id="debug-limb"><option value="leftHand">左手</option><option value="rightHand" selected>右手</option><option value="leftFoot">左脚</option><option value="rightFoot">右脚</option></select>
-      <button id="release" type="button" class="danger">释放接触</button><span id="debug-action-note" role="status"></span>
+      <button id="release" type="button" class="danger">释放接触</button>
+      <button id="release-all" type="button" class="danger">释放全部支撑</button>
+      <label for="motion-lab">动态测试</label><select id="motion-lab"><option value="">折角主线</option></select>
+      <span id="debug-action-note" role="status"></span>
     </div>
     <section class="card telemetry" aria-labelledby="effort-title">
       <header class="card-header"><h2 id="effort-title">肢体接触</h2></header>

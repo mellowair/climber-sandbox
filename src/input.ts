@@ -46,7 +46,7 @@ export class InputController {
   }
 
   get selected(): Limb { return this.gestures.selected; }
-  get activeLimb(): Limb | null { return this.gestures.active?.limb ?? this.sim.staticLimb ?? this.sim.motion?.trajectories[0].id ?? null; }
+  get activeLimb(): Limb | null { return this.gestures.active?.limb ?? this.sim.staticLimb ?? this.sim.actionLimb; }
   get pendingLimb(): Limb | null { return this.gestures.pendingLimb; }
   get powerArmed(): boolean { return this.armed; }
   get charging(): boolean { return this.gestures.active !== null; }
@@ -222,14 +222,15 @@ export class InputController {
   }
 
   private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement): boolean {
-    if (!this.hooks.enabled() || this.limbPress || this.sim.phase !== 'Climbing') return false;
+    if (!this.hooks.enabled() || this.limbPress || !this.sim.canOperate) return false;
     let mode: LimbPress['mode'];
     if (this.scheme === 'hold' && this.gestures.active && this.powerSource !== null) mode = 'select';
     else if (this.scheme === 'toggle' && this.armed) {
       if (!this.gestures.begin(limb, source, performance.now())) return false;
       this.armed = false;
       mode = 'dynamic';
-    } else {
+    } else if (this.sim.bodyState === 'Airborne' || this.sim.bodyState === 'Falling' || this.sim.actionBusy) mode = 'select';
+    else {
       if (!this.sim.beginStatic(limb)) return false;
       mode = 'static';
     }
@@ -249,7 +250,7 @@ export class InputController {
   }
 
   private beginPower(source: Source): boolean {
-    if (!this.hooks.enabled() || this.powerSource !== null || this.limbPress || this.sim.staticLimb) return false;
+    if (!this.hooks.enabled() || !this.sim.canOperate || this.powerSource !== null || this.limbPress || this.sim.staticLimb) return false;
     if (this.scheme === 'hold' && !this.gestures.begin(this.selected, source, performance.now())) return false;
     this.powerSource = source;
     this.hooks.changed();

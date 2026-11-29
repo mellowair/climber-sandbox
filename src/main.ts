@@ -22,13 +22,16 @@ import { LIMB_LABELS, Simulation } from './simulation.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { GYM_ROUTE } from './test-wall.ts';
+import { dynamicLab, DYNAMIC_LABS } from './dynamic-lab.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
 const pct = (value: number) => `${Math.round(value * 100)}%`;
 const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自由', Moving: '出手', Adjusting: '微调', Slipping: '脱落中' };
 
-const sim = new Simulation(GYM_ROUTE, { geometryOnly: true });
+const query = new URLSearchParams(location.search);
+const lab = query.get('lab');
+const sim = new Simulation(dynamicLab(lab) ?? GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
@@ -64,7 +67,7 @@ const reset = get<HTMLButtonElement>('reset');
 const playPause = get<HTMLButtonElement>('play-pause');
 const playRetry = get<HTMLButtonElement>('play-retry');
 const debugOpen = get<HTMLButtonElement>('debug-open');
-let devMode = new URLSearchParams(location.search).get('dev') === '1';
+let devMode = query.get('dev') === '1';
 const overview = get<HTMLButtonElement>('overview');
 const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
@@ -72,6 +75,17 @@ const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
 const refreshPoseDebug = mountPoseDebug(sim);
 const release = get<HTMLButtonElement>('release');
+const releaseAll = get<HTMLButtonElement>('release-all');
+const labSelect = get<HTMLSelectElement>('motion-lab');
+for (const candidate of DYNAMIC_LABS) labSelect.add(new Option(dynamicLab(candidate)!.label.replace('动态测试 · ', ''), candidate));
+labSelect.value = dynamicLab(lab) && lab ? lab : '';
+labSelect.addEventListener('change', () => {
+  const url = new URL(location.href);
+  if (labSelect.value) url.searchParams.set('lab', labSelect.value);
+  else url.searchParams.delete('lab');
+  url.searchParams.set('dev', '1');
+  location.assign(url.href);
+});
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
@@ -173,7 +187,7 @@ powerScheme.addEventListener('change', () => {
 power.title = '按住蓄力，松手执行';
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
-get('wall-title').textContent = GYM_ROUTE.label;
+get('wall-title').textContent = sim.wall.label;
 const wallSummary = `${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
 function togglePause(): void {
   sim.paused = !sim.paused;
@@ -193,7 +207,11 @@ function setOverview(show: boolean): void {
   suspendTiming();
 }
 begin.addEventListener('click', () => {
-  if (sim.phase === 'Ground' && !sim.reset()) return;
+  if (sim.phase === 'Ground') {
+    if (!sim.reset()) return;
+    renderer.resetTracking();
+    input.clearTarget();
+  }
   hasStarted = true;
   sim.paused = false;
   sound.enable();
@@ -240,6 +258,10 @@ get<HTMLButtonElement>('debug-close').addEventListener('click', closeDebug);
 dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebug(); });
 get<HTMLButtonElement>('pose-step').addEventListener('click', () => { sim.stepPose(); previewDirty = true; });
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
+releaseAll.addEventListener('click', () => {
+  for (const id of LIMBS) if (sim.limbs[id].contact) sim.release(id);
+  text(debugNote, '已释放所有支撑。关闭面板后可尝试补抓。');
+});
 angle.addEventListener('input', () => {
   input.clearGestures();
   input.clearTarget();
@@ -403,7 +425,7 @@ function updateCharge(now: number): void {
   for (const button of limbButtons) {
     const active = button.dataset.limb === input.activeLimb;
     button.dataset.active = String(active);
-    button.dataset.mode = active ? (input.charging || sim.motion ? 'dynamic' : 'static') : '';
+    button.dataset.mode = active ? (input.charging || sim.actionBusy ? 'dynamic' : 'static') : '';
     button.dataset.tier = active && input.charging ? actionTier(progress) : '';
     button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
     button.style.setProperty('--charge-angle', `${active && input.charging ? progress * 360 : 0}deg`);
@@ -426,8 +448,8 @@ const actionNames: Record<ClimbInputState, string> = {
 function updateInterface(aim: Preview | null, fps: number): void {
   const selection = input.selected;
   const debugState = sim.limbs[debugLimb.value as Limb];
-  const changing = sim.phase !== 'Climbing' || !!sim.motion || !!sim.staticLimb;
-  const ready = gameplayAllowed() && sim.phase === 'Climbing';
+  const changing = sim.phase !== 'Climbing' || sim.actionBusy || !!sim.staticLimb;
+  const ready = gameplayAllowed() && sim.canOperate;
   const ended = sim.phase === 'Ground' && !overviewMode;
   for (const button of limbButtons) button.disabled = !ready;
   power.disabled = !ready || !!sim.staticLimb;
@@ -442,10 +464,11 @@ function updateInterface(aim: Preview | null, fps: number): void {
   overview.disabled = overviewMode;
   game.dataset.session = String(overviewMode || ended);
   overviewSheet.hidden = !(overviewMode || ended);
-  text(sessionTitle, ended ? '本次攀爬结束' : '线路预览');
-  text(sessionSummary, ended ? '回到起始姿态，再试一次。' : wallSummary);
+  text(sessionTitle, ended ? '本次攀爬失败' : '线路预览');
+  text(sessionSummary, ended ? '已落地。可以回到起始姿态。' : wallSummary);
   text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
   release.disabled = changing || !debugState.contact;
+  releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
   text(gestureHint, input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲` : '按住肢体，推摇杆移动');
   depth.disabled = changing;
@@ -460,7 +483,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : actionNames[action]);
   liveMove.setAttribute('aria-hidden', String(overviewMode || (!input.activeLimb && action !== 'FreeLimb')));
   text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${actionNames[action]}`);
-  statusValue.dataset.tone = aim && !aim.pose && !sim.motion ? 'warn' : 'normal';
+  statusValue.dataset.tone = aim && (!aim.pose || aim.obstacle) && !sim.actionBusy ? 'warn' : 'normal';
   statusValue.title = aim?.reason || (aim?.tier ? ACTION_LABELS[aim.tier] : '');
   text(notice, sim.completed ? `双手合点完成 · ${sim.completedTime!.toFixed(1)} 秒` : sim.notice.text);
   notice.hidden = !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
@@ -473,8 +496,11 @@ function updateInterface(aim: Preview | null, fps: number): void {
   if (document.activeElement !== depth) depth.value = String((sim.manualDepth ?? clearance) * 100);
   text(depthValue, `${(clearance * 100).toFixed(1)} cm`);
   const count = LIMBS.filter((id) => sim.limbs[id].contact).length;
-  text(simState, overviewMode ? '全墙预览' : sim.completed ? '已完攀' : sim.paused ? '已暂停'
-    : sim.phase === 'Falling' ? '掉落中' : sim.phase === 'Ground' ? '尝试结束' : `${count} 点支撑`);
+  const movement = { Supported: `${count} 点支撑`, DynamicExecuting: '爆发出手', Airborne: '腾空 · 可补抓',
+    Swinging: '摆荡', Unstable: '支撑失稳', Falling: '下坠 · 可补抓', Landed: '已落地', Failed: '挑战失败' };
+  game.dataset.bodyMotion = sim.bodyState;
+  text(simState, overviewMode ? '全墙预览' : sim.paused ? '已暂停' : sim.bodyState === 'Failed' ? movement.Failed
+    : sim.completed ? '已完攀' : movement[sim.bodyState]);
   text(simTime, `${(sim.completedTime ?? sim.time).toFixed(1)}s`);
   for (const id of LIMBS) {
     const state = sim.limbs[id];

@@ -1,0 +1,15 @@
+import type { HoldType } from './model.ts';
+
+// Temporary V0.2 tuning in metres, seconds, kilograms and newtons.
+export const DYNAMIC = {
+  gravity: 9.81, substeps: 4, launchSpeed: 5.8, maxSpeed: 12, reachHand: 5.1, reachFoot: 4,
+  minDuration: .26, maxDuration: .52, steeringAngle: .57, captureGap: .065, captureFloor: .34,
+  outwardSpeed: .14, legPushCharge: .78, footPeelCharge: .44, preloadGravity: .28, driveGravity: .48,
+  swingDrag: 1.35, supportBrake: 2.8, airborneDrag: .18, recoverSpeed: .21, fallSpeed: .47,
+  maxArc: .48, idleCarry: .29, brakeTime: .17, overloadTime: .13, landingTime: .26, floor: 0,
+};
+
+export const IMPACT_TOLERANCE: Record<HoldType, number> = {
+  Jug: 1.20, Crimp: .43, Sloper: .62, Pinch: .78, Pocket: .72, Edge: .67,
+  Foothold: .78, Macro: .94, Volume: .66,
+};

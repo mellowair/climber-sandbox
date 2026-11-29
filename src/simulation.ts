@@ -24,6 +24,9 @@ import type { ActionProfile, ActionTier } from './climb-motion.ts';
 import { followStrip, nearestPanel, stripAlong, stripPoint, tracePanels, wallBounds, wallFrames } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 import { ClimbEvents } from './climb-events.ts';
+import { DynamicMove } from './dynamic-move.ts';
+import type { BodyMotionState } from './dynamic-move.ts';
+import { planDynamic, previewDynamic } from './dynamic-plan.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
@@ -35,6 +38,7 @@ export type Preview = {
   region?: SegmentFrame;
   stationary?: boolean;
   lipClearance?: number;
+  path?: readonly Vec3[];
 };
 
 type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number; goal?: 'free' | 'grip'; normal?: Vec3; lipClearance?: number };
@@ -79,6 +83,7 @@ export class Simulation {
   momentum = v();
   airTime = 0;
   readonly geometryOnly: boolean;
+  readonly dynamic: DynamicMove | null;
   poseReport: PoseResult | null = null;
   lastReach: ReachOutcome | null = null;
   centerVelocity = v();
@@ -93,8 +98,8 @@ export class Simulation {
     force: number; charge: number; startCenter: Vec3; limbVelocity: Vec3; contactVelocity: Vec3; impactSpeed: number;
     trace: { center: Vec3; endpoint: Vec3 }[] } | null = null;
 
-  constructor(wall: RouteData, options: { geometryOnly?: boolean } = {}) {
-    this.geometryOnly = Boolean(wall.segments?.length) || (options.geometryOnly ?? false);
+  constructor(wall: RouteData, options: { geometryOnly?: boolean; dynamicMovement?: boolean } = {}) {
+    this.geometryOnly = Boolean(wall.segments?.length) || !!options.dynamicMovement || (options.geometryOnly ?? false);
     this.wall = structuredClone(wall);
     this.wall.wallAngle = wallAngle(wall.wallAngle);
     this.panels = wallFrames(this.wall);
@@ -102,6 +107,12 @@ export class Simulation {
     this.volumes = this.wall.holds.map((hold) => this.volume(hold));
     this.pose = this.wall.initialPose;
     this.rig = solveSkeleton(this.body, this.abilities, this.pose, limbMap(() => v()), undefined, this.mass, this.panels);
+    this.dynamic = (options.dynamicMovement ?? Boolean(wall.segments?.length)) ? new DynamicMove(this, {
+      commit: (pose, rig) => this.acceptPose({ pose, rig }),
+      brace: (pose, amount) => this.bodySubstep(pose, amount),
+      detach: (id) => this.detach(id),
+      grip: (id, contact) => this.contactFeedback(id, contact, false),
+    }) : null;
     this.loads = this.computeLoads();
     if (!this.reset()) throw new Error('Starting wall data and default rig are incompatible');
   }
@@ -175,6 +186,7 @@ export class Simulation {
     this.charging = null;
     this.chargeBase = null;
     this.lastAction = null;
+    this.dynamic?.reset();
     this.poseReport = null;
     this.lastReach = null;
     this.phase = 'Climbing';
@@ -221,7 +233,7 @@ export class Simulation {
 
   setDepth(depth: number | null): boolean {
     if (depth !== null && !Number.isFinite(depth)) return false;
-    if (depth !== null && (this.phase !== 'Climbing' || this.motion || this.staticControl || this.staticDock)) {
+    if (depth !== null && (this.phase !== 'Climbing' || this.actionBusy || this.staticControl || this.staticDock)) {
       this.say('等待当前动作结束后再调整身体。', 'warn');
       return false;
     }
@@ -235,7 +247,7 @@ export class Simulation {
   }
 
   shiftBody(delta: Vec3, leanDelta = 0, pitchDelta = 0): boolean {
-    if (this.phase !== 'Climbing' || this.motion || this.staticControl || this.staticDock) { this.say('等待当前动作结束后再调整身体。', 'warn'); return false; }
+    if (this.phase !== 'Climbing' || this.actionBusy || this.staticControl || this.staticDock) { this.say('等待当前动作结束后再调整身体。', 'warn'); return false; }
     const request = { pelvis: add(this.pose.pelvis, delta), lean: this.pose.lean + leanDelta, pitch: this.pose.pitch + pitchDelta };
     if (this.geometryOnly) return this.moveBody(request);
     const result = limitPose(this.pose, request, this.body, this.abilities, this.anchors());
@@ -253,7 +265,7 @@ export class Simulation {
   }
 
   editHold(id: string, patch: Partial<Omit<Hold, 'id'>>): boolean {
-    if (this.motion || this.staticControl || this.staticDock) { this.say('等待动作结束后再编辑岩点。', 'warn'); return false; }
+    if (this.actionBusy || this.staticControl || this.staticDock) { this.say('等待动作结束后再编辑岩点。', 'warn'); return false; }
     const hold = this.wall.holds.find((item) => item.id === id);
     if (!hold) return false;
     const next = { ...hold, ...patch };
@@ -349,6 +361,10 @@ export class Simulation {
   directionToTarget(id: Limb, target: WorldTarget): Vec3 { return unit(this.targetOffset(id, target), v()); }
 
   preview(intent: PlayerIntent, execute = false, whileMoving = false): Preview {
+    if (this.dynamic && intent.dynamic) {
+      const plan = planDynamic(this, intent);
+      return { ...previewDynamic(this, plan), tier: actionProfile(plan.limb, plan.direction, plan.charge).tier };
+    }
     const plan = this.projectIntent(intent, execute, undefined, whileMoving);
     if (plan.reason) return { ...plan, pose: null };
     if (this.geometryOnly) return this.planReach(intent.limb, plan, intent.force, execute, intent.adjust);
@@ -404,6 +420,11 @@ export class Simulation {
     const id = intent.limb;
     const state = this.limbs[id];
     if (this.paused || this.staticControl || this.staticDock) { this.say('请结束静态操作后再执行动态动作。', 'warn'); return false; }
+    if (this.dynamic && intent.dynamic) {
+      const started = this.canOperate && !this.motion && this.dynamic.start(intent);
+      if (started) this.chargeBase = null;
+      return started;
+    }
     const plan = this.preview(intent, true);
     if (!plan.pose) {
       if (this.geometryOnly) this.lastReach = 'limited';
@@ -494,7 +515,7 @@ export class Simulation {
 
   release(id: Limb): boolean {
     const state = this.limbs[id];
-    if ((!this.geometryOnly && this.paused) || (this.geometryOnly && (this.motion || this.staticControl || this.staticDock)) || this.phase !== 'Climbing' || state.phase === 'Moving' || state.phase === 'Adjusting') { this.say('当前无法释放该肢体。', 'warn'); return false; }
+    if ((!this.geometryOnly && this.paused) || (this.geometryOnly && (this.actionBusy || this.staticControl || this.staticDock)) || this.phase !== 'Climbing' || state.phase === 'Moving' || state.phase === 'Adjusting') { this.say('当前无法释放该肢体。', 'warn'); return false; }
     if (!state.contact) { this.say(`${LIMB_LABELS[id]}已经处于自由状态。`); return false; }
     this.detach(id);
     if (this.panels.length && !isHand(id) && LIMBS.some((limb) => this.limbs[limb].contact && isHand(limb))) {
@@ -603,6 +624,15 @@ export class Simulation {
   }
 
   get actionTelemetry() {
+    const dynamic = this.dynamic?.stats;
+    if (dynamic && this.dynamic) return {
+      active: this.dynamic.busy, tier: dynamic.profile.tier, drive: dynamic.profile.drive, direction: dynamic.profile.direction,
+      phase: this.dynamic.stage ?? (this.charging ? 'Charge' : null), centerVelocity: this.centerVelocity, pelvisVelocity: this.velocity,
+      peakSpeed: dynamic.peakSpeed, launchVelocity: dynamic.launch, landingVelocity: dynamic.landingVelocity, force: dynamic.force, charge: dynamic.charge,
+      centerChange: sub(this.rig.centerOfMass, dynamic.startCenter), limbVelocity: this.dynamic.limbVelocity[dynamic.limb],
+      contactVelocity: dynamic.contactVelocity, impactSpeed: dynamic.impactSpeed, supporting: LIMBS.filter((id) => this.limbs[id].contact),
+      supportingFeet: LIMBS.filter((id) => !isHand(id) && this.limbs[id].contact), trace: dynamic.trace,
+    };
     const profile = this.motion?.profile ?? this.lastAction?.profile;
     const charging = this.charging;
     const charge = charging ? actionProfile(charging.limb, charging.direction, charging.amount) : undefined;
@@ -626,8 +656,18 @@ export class Simulation {
 
   get kinematics() {
     return { velocity: this.velocity, direction: unit(this.velocity, v()), angularVelocity: this.angularVelocity, momentum: this.momentum,
-      contactImpact: LIMBS.reduce((total, id) => total + this.limbs[id].impulse, 0), airTime: this.airTime, actionTime: this.motion?.elapsed ?? 0 };
+      contactImpact: this.dynamic?.impactForce ?? LIMBS.reduce((total, id) => total + this.limbs[id].impulse, 0),
+      airTime: this.airTime, actionTime: this.dynamic?.actionTime ?? this.motion?.elapsed ?? 0 };
   }
+
+  get bodyState(): BodyMotionState {
+    return this.dynamic?.state ?? (this.phase === 'Falling' ? 'Falling' : this.phase === 'Ground' ? 'Failed' : 'Supported');
+  }
+
+  get actionBusy(): boolean { return !!this.motion || !!this.dynamic?.busy; }
+  get actionLimb(): Limb | null { return this.dynamic?.limb ?? this.motion?.trajectories[0]?.id ?? null; }
+  get actionTarget(): Vec3 | undefined { return this.dynamic?.goal ?? this.motion?.trajectories[0]?.to; }
+  get canOperate(): boolean { return this.phase === 'Climbing' || !!this.dynamic && this.bodyState === 'Falling'; }
 
   private poseContext(anchors = this.anchors(), goals: Targets = {}) {
     const free = limbMap((id) => this.limbs[id].point);
@@ -652,7 +692,7 @@ export class Simulation {
   }
 
   debugReach(id: Limb, target: Vec3, goal: 'free' | 'grip'): boolean {
-    if (!this.geometryOnly || this.motion || this.staticControl || this.staticDock || !finitePoint(target) || !Number.isFinite(length(target)) || target.z < (this.wall.bounds.minZ ?? 0)) {
+    if (!this.geometryOnly || this.actionBusy || this.staticControl || this.staticDock || !finitePoint(target) || !Number.isFinite(length(target)) || target.z < (this.wall.bounds.minZ ?? 0)) {
       this.say('等待当前动作结束，并输入有效的墙外目标。', 'warn');
       return false;
     }
@@ -747,14 +787,21 @@ export class Simulation {
     const motion = this.motion;
     const limb = motion?.trajectories[0].id;
     const beforeEnd = limb && this.rig.limbs[limb].end;
-    if (motion || this.staticControl || this.staticDock || this.charging) this.swing = null;
-    if (motion) this.stepGeometryMotion(motion, dt);
-    else if (this.staticControl) this.stepStatic(dt);
-    else if (this.staticDock) this.stepDock();
-    else if (this.swing) this.stepSwing(dt);
-    else this.stepCharge(dt);
-    this.velocity = scale(sub(this.pose.pelvis, prior.pelvis), 1 / dt);
-    this.angularVelocity = (this.pose.lean - prior.lean) / dt;
+    if (this.actionBusy || this.staticControl || this.staticDock || this.charging) this.swing = null;
+    const dynamic = motion ? null : this.dynamic;
+    if (dynamic?.busy) dynamic.step(dt);
+    else {
+      if (motion) this.stepGeometryMotion(motion, dt);
+      else if (this.staticControl) this.stepStatic(dt);
+      else if (this.staticDock) this.stepDock();
+      else if (this.swing && !dynamic?.moving) this.stepSwing(dt);
+      else if (!dynamic?.moving) this.stepCharge(dt);
+      if (dynamic?.moving) dynamic.step(dt, this.staticLimb ?? undefined);
+      else dynamic?.decayTransient(dt);
+    }
+    this.velocity = dynamic?.moving ? dynamic.velocity : scale(sub(this.pose.pelvis, prior.pelvis), 1 / dt);
+    this.angularVelocity = dynamic?.moving ? dynamic.angularVelocity : (this.pose.lean - prior.lean) / dt;
+    if (dynamic) { this.airTime = dynamic.airTime; this.momentum = scale(this.velocity, this.body.weightKg); }
     this.centerVelocity = scale(sub(this.rig.centerOfMass, this.sampledCenter), 1 / dt);
     this.sampledCenter = this.rig.centerOfMass;
     if (motion && limb && beforeEnd && this.lastAction) {
@@ -775,6 +822,7 @@ export class Simulation {
   }
 
   get actionState(): ClimbInputState {
+    if (this.dynamic?.busy) return 'DynamicExecuting';
     if (this.motion) return this.motion.stage === 'Contact' ? 'Contacting'
       : this.motion.stage === 'Settling' ? 'Recovering' : 'DynamicExecuting';
     if (this.staticDock) return 'Contacting';
@@ -786,7 +834,8 @@ export class Simulation {
   get staticLimb(): Limb | null { return this.staticControl?.id ?? this.staticDock?.id ?? null; }
 
   beginStatic(id: Limb): boolean {
-    if (!this.geometryOnly || this.paused || this.motion || this.charging || this.staticControl || this.staticDock || this.phase !== 'Climbing') return false;
+    if (!this.geometryOnly || this.paused || this.actionBusy || this.charging || this.staticControl || this.staticDock || this.phase !== 'Climbing'
+      || this.dynamic && !LIMBS.some((limb) => this.limbs[limb].contact)) return false;
     this.chargeBase = null;
     const from = this.rig.limbs[id].end;
     const panel = this.inputPanel(id);

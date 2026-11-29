@@ -4,6 +4,7 @@ const cues: Record<ClimbEvent['type'], readonly [start: number, end: number, gai
   grip: [310,160,.032,.065], step: [154,68,.036,.092], regrip: [258,176,.014,.05],
   push: [126,57,.043,.13], burst: [192,88,.036,.14], impact: [119,51,.037,.11],
   'foot-slip': [155,54,.028,.12], 'hand-slip': [223,79,.029,.10], fall: [120,38,.06,.22], finish: [440,660,.042,.20],
+  land: [94,38,.052,.17],
 };
 
 export class ClimbSound {

@@ -224,6 +224,8 @@ input[type='range'] { width: 100%; min-height: 24px; margin: 0; accent-color: va
   line-height: 1.35;
 }
 #sim-state { color: #ebc993; }
+.shell[data-dev='false'][data-overview='false']:not([data-body-motion='Supported']) .wall-tags { display: flex; }
+.shell[data-dev='false'] .wall-tags #wall-title { display: none; }
 .wall-message { position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 16px); pointer-events: none; }
 .wall-message[data-tone='warn'] { color: #ffc6a2; border-color: #a2724d; }
 .wall-message[data-tone='ok'] { color: #d0e1ad; }

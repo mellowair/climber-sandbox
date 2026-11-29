@@ -2,11 +2,12 @@ import type { Vec3 } from './math.ts';
 import type { Limb } from './model.ts';
 
 export type ClimbEvent = {
-  type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'fall' | 'finish';
+  type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'fall' | 'finish' | 'land';
   point: Vec3;
   limb?: Limb;
   holdId?: string;
   intensity?: number;
+  cause?: 'constraint' | 'load' | 'impact' | 'push';
 };
 
 export class ClimbEvents {

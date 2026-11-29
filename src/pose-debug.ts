@@ -29,7 +29,9 @@ export function mountPoseDebug(sim: Simulation) {
   const labels = ['骨盆 XYZ · m', '重心 XYZ · m', '重心速度 · m/s', '躯干 XYZ · m', '骨盆 / 肩部 / 重心 Z · m',
     '墙角 / 横倾 / 俯仰', '重力方向 XYZ', '接触 / 支撑轴', '当前姿态', '最近求解', '最大骨长 / 接触误差 · m', '最大关节误差 · rad',
     '动作 / 发力方式', '峰值重心速度 · m/s', '启动速度 XYZ · m/s', '重心接触速度 XYZ · m/s',
-    '力度 / 蓄力', '肢体接触速度 XYZ · m/s', '法向冲击代理 · m/s', '动态重心位移 XYZ · m'];
+    '力度 / 蓄力', '肢体接触速度 XYZ · m/s', '法向接触速度 · m/s', '动态重心位移 XYZ · m',
+    '身体运动状态', '有效质量 · kg', '接触动能 · J', '接触冲击 · N', '分担冲击（左手 / 右手 / 左脚 / 右脚）· N',
+    '临时负荷 · N', '临时失稳值'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -56,7 +58,7 @@ export function mountPoseDebug(sim: Simulation) {
     const check = sim.checkCurrentPose();
     const report = sim.poseReport;
     const action = sim.actionTelemetry;
-    const phase = sim.motion?.stage;
+    const phase = sim.dynamic?.stage ?? sim.motion?.stage;
     const error = Math.max(0, ...Object.values(check.contactErrors));
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
       [posture.depths.pelvis, posture.depths.shoulders[0], posture.depths.center].map((n) => n.toFixed(3)).join(' / '),
@@ -68,12 +70,15 @@ export function mountPoseDebug(sim: Simulation) {
       action.tier ? `${ACTION_LABELS[action.tier]} · ${action.drive === 'hand' ? '手部出手' : '脚部蹬伸'}` : '—',
       action.peakSpeed.toFixed(3), vector(action.launchVelocity), vector(action.landingVelocity),
       `${(action.force * 100).toFixed(0)}% / ${(action.charge * 100).toFixed(0)}%`, vector(action.contactVelocity),
-      action.impactSpeed.toFixed(3), vector(action.centerChange)];
+      action.impactSpeed.toFixed(3), vector(action.centerChange), sim.bodyState, sim.dynamic?.effectiveMass.toFixed(1) ?? '—',
+      sim.dynamic?.energy.toFixed(1) ?? '—', sim.dynamic?.impactForce.toFixed(1) ?? '—',
+      ...[sim.dynamic?.impactShares, sim.dynamic?.loads, sim.dynamic?.instability]
+        .map((samples) => samples ? LIMBS.map((id) => samples[id].toFixed(2)).join(' / ') : '—')];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];
       const contact = sim.limbs[id].contact;
-      const target = sim.motion?.trajectories.find((item) => item.id === id)?.to ?? contact?.point ?? sim.limbs[id].point;
+      const target = (sim.actionLimb === id ? sim.actionTarget : undefined) ?? contact?.point ?? sim.limbs[id].point;
       const data = [contact?.hold.id ?? state, vector(target), vector(end), vector(root), vector(joint), vector(wrist),
         lengths.map((n) => n.toFixed(4)).join(' / '), `${(extension * 100).toFixed(1)}% · ${minReach.toFixed(3)}–${maxReach.toFixed(3)} m`,
         `${deg(baseAngle).toFixed(1)}° / ${deg(bend).toFixed(1)}°`, check.contactErrors[id]?.toExponential(1) ?? '—'];

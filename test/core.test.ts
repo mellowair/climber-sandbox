@@ -6,6 +6,8 @@ import { Camera } from '../src/camera.ts';
 import { ClimbDepth, ClimbFade, LimbVisualMotion, pickVisibleHold, visibleFaces } from '../src/climb-visibility.ts';
 import { FixedClock } from '../src/clock.ts';
 import { CLIMB_INPUT, LOAD, MASS, MOVE, POSE_STAGE, WORLD } from '../src/config.ts';
+import { dynamicLab } from '../src/dynamic-lab.ts';
+import type { ClimbEvent } from '../src/climb-events.ts';
 import { LimbGestures } from '../src/limb-gestures.ts';
 import { loadRate, staminaRate } from '../src/energy.ts';
 import { contactsAtWorld, panelContact, positionQuality, wallPoint } from '../src/holds.ts';
@@ -1140,8 +1142,8 @@ test('static can cancel to free space and reaches a constrained boundary without
   assert.equal(sim.actionState, 'FreeLimb');
 });
 
-test('a dedicated charged gesture runs a burst with measured motion data on the segmented wall', () => {
-  const sim = new Simulation(GYM_ROUTE);
+test('the legacy pinned burst remains available in the geometry comparison fixture', () => {
+  const sim = new Simulation(GYM_ROUTE, { dynamicMovement: false });
   const events: string[] = [];
   sim.events.subscribe(({ type }) => events.push(type));
   const power = new LimbGestures(true);
@@ -1275,7 +1277,7 @@ test('perspective scene depth agrees with a ray inside a large tilted face', () 
 });
 
 test('a tapped world target keeps the exact surface contact while camera settings and viewport change', () => {
-  const sim = new Simulation(GYM_ROUTE);
+  const sim = new Simulation(GYM_ROUTE, { dynamicMovement: false });
   const volume = sim.holdVolumes.find(({ id }) => id === 'C02')!;
   const point = panelContact(volume, wallPoint(volume.hold, { x: -.022,y:.004 }), 'rightHand')!.point;
   const target = { holdId: 'C02', point };
@@ -1309,4 +1311,155 @@ test('a tapped world target keeps the exact surface contact while camera setting
     sim.stepPose();
     for (const limb of LIMBS.filter((id) => id !== intent.limb)) nearPoint(sim.rig.limbs[limb].end, pinned[limb]!);
   }
+});
+
+function dynamicCase(name: string) {
+  const route = dynamicLab(name)!;
+  const sim = new Simulation(route);
+  const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
+  const point = panelContact(volume, volume.hold.position, 'rightHand')!.point;
+  const target = { holdId: 'D01', point };
+  const intent = { limb:'rightHand' as const, direction:v(0,1), force:1, charge:1, dynamic:true, adjust:false, target };
+  const events: ClimbEvent[] = [];
+  sim.events.subscribe((event) => events.push(event));
+  return { route, sim, intent, point, events };
+}
+
+function runDynamic(sim: Simulation, frames = 49) {
+  const states = new Set([sim.bodyState]);
+  for (let i = 0; i < frames; i++) {
+    sim.stepPose();
+    const pose = sim.checkCurrentPose();
+    assert.ok(pose.feasible, pose.reason ?? undefined);
+    assert.ok(pose.boneError <= POSE_STAGE.boneTolerance);
+    assert.ok(Math.max(0, ...Object.values(pose.contactErrors)) <= POSE_STAGE.contactTolerance);
+    states.add(sim.bodyState);
+  }
+  return states;
+}
+
+test('maximum Power reaches a target excluded by fixed supports, then swings on one hand', () => {
+  const { route, sim, intent, point, events } = dynamicCase('reach');
+  const pinned = new Simulation(route, { dynamicMovement: false });
+  assert.equal(pinned.debugReach('rightHand',point,'grip'), false);
+  const power = new LimbGestures(true);
+  assert.ok(power.begin('rightHand','KeyP',0));
+  sim.setCharge({ limb:'rightHand', direction:v(0,1), amount:1 });
+  advance(sim,.10);
+  assert.equal(sim.actionState,'DynamicCharging');
+  assert.equal(sim.posture.contacts.length,4);
+  assert.equal(power.preview(sim,v(0,1),1200,intent.target)?.possibleContact?.hold.id,'D01');
+  assert.ok(power.finish(sim,'KeyP',v(0,1),1200,intent.target));
+  const states = runDynamic(sim);
+  assert.ok(states.has('Airborne') && states.has('Swinging'));
+  assert.equal(sim.limbs.rightHand.contact?.hold.id,'D01');
+  assert.deepEqual(sim.actionTelemetry.supporting,['rightHand']);
+  assert.ok(events.some(({ type }) => type === 'push'));
+  assert.ok(events.some(({ type, cause }) => type === 'foot-slip' && cause === 'load'));
+  assert.ok(events.some(({ type, limb }) => type === 'hand-slip' && limb === 'leftHand'));
+  assert.ok(sim.actionTelemetry.launchVelocity.y > 1 && sim.dynamic!.energy > 0);
+  assert.ok(sim.dynamic!.effectiveMass < sim.body.weightKg);
+  const grip = events.find(({ type }) => type === 'grip')!;
+  nearPoint(grip.point, sim.limbs.rightHand.contact!.point);
+  assert.ok(distance(grip.point, point) > .001, 'the live grab is at the actual contact point, not the rock center');
+});
+
+test('geometry releases both trailing feet and keeps the other hand pinned', () => {
+  const { sim, intent, events } = dynamicCase('retain');
+  const left = sim.limbs.leftHand.point;
+  assert.ok(sim.execute(intent));
+  for (let i = 0; i < 36; i++) {
+    sim.stepPose();
+    nearPoint(sim.rig.limbs.leftHand.end,left);
+    assert.ok(sim.checkCurrentPose().feasible);
+  }
+  const slip = events.filter(({ type }) => type === 'foot-slip');
+  assert.deepEqual(new Set(slip.map(({ limb }) => limb)), new Set(['leftFoot','rightFoot']));
+  assert.ok(slip.every(({ cause }) => cause === 'constraint'));
+  assert.deepEqual(sim.actionTelemetry.supporting,['leftHand','rightHand']);
+  const dynamic = sim.dynamic!;
+  assert.ok(dynamic.impactShares.leftHand > 0 && dynamic.impactShares.rightHand < dynamic.impactForce);
+  near(Object.values(dynamic.impactShares).reduce((sum, force) => sum + force,0), dynamic.impactForce);
+});
+
+test('a legal outbound arc clears a Volume and a deeper one blocks the same target', () => {
+  for (const name of ['volume','blocked']) {
+    const { sim, intent, point } = dynamicCase(name);
+    assert.ok(traceHoldPath(sim.holdVolumes.filter(({ id }) => id === 'B01'), sim.limbs.rightHand.point, point));
+    const preview = sim.preview(intent);
+    assert.equal(preview.possibleContact?.hold.id,'D01');
+    assert.equal(preview.obstacle?.holdId,name === 'blocked' ? 'B01' : undefined);
+    assert.ok(sim.execute(intent));
+    runDynamic(sim);
+    if (name === 'blocked') {
+      assert.equal(sim.lastReach,'limited');
+      assert.ok(sim.limbs.leftHand.contact, 'a blocked attempt may retain support');
+      assert.notEqual(sim.limbs.rightHand.contact?.hold.id,'D01');
+    } else assert.equal(sim.limbs.rightHand.contact?.hold.id,'D01');
+  }
+});
+
+test('the same charge crosses a wall seam and a weaker Crimp slips after contact', () => {
+  const cross = dynamicCase('cross');
+  assert.equal(cross.sim.inputPanel('rightHand')?.segment.id,'vertical');
+  assert.ok(cross.sim.execute(cross.intent));
+  runDynamic(cross.sim);
+  assert.equal(cross.sim.limbs.rightHand.contact?.hold.wallRegion,'slope');
+  const crimp = dynamicCase('crimp');
+  assert.ok(crimp.sim.execute(crimp.intent));
+  assert.ok(runDynamic(crimp.sim).has('Unstable'));
+  assert.ok(crimp.events.some(({ type, holdId }) => type === 'grip' && holdId === 'D01'));
+  assert.ok(crimp.events.some(({ type, holdId, cause }) => type === 'hand-slip' && holdId === 'D01' && cause === 'impact'));
+  assert.equal(crimp.sim.lastReach,'miss');
+});
+
+test('a new Power attempt can save a fall without adding unsupported launch force', () => {
+  const { sim, intent, events } = dynamicCase('rescue');
+  for (const limb of LIMBS) assert.ok(sim.release(limb));
+  runDynamic(sim,5);
+  assert.equal(sim.bodyState,'Falling');
+  assert.ok(sim.velocity.y < 0);
+  assert.ok(sim.canOperate);
+  assert.ok(sim.execute(intent));
+  assert.ok(runDynamic(sim,34).has('Swinging'));
+  assert.ok(sim.limbs.rightHand.contact);
+  assert.equal(events.find(({ type }) => type === 'burst')?.intensity,0);
+  assert.ok(sim.actionTelemetry.launchVelocity.y < 0);
+});
+
+test('missed airborne recovery lands, marks failure and resets every motion channel', () => {
+  const { sim, events } = dynamicCase('rescue');
+  const start = sim.pose.pelvis;
+  const pins = sim.anchors();
+  for (const limb of LIMBS) assert.ok(sim.release(limb));
+  assert.ok(sim.execute({ limb:'rightHand', direction:v(1),force:1,charge:1,adjust:false,dynamic:true }));
+  const states = runDynamic(sim,70);
+  assert.ok(states.has('Airborne') && states.has('Falling') && states.has('Landed'));
+  assert.equal(sim.bodyState,'Failed');
+  assert.equal(sim.phase,'Ground');
+  assert.equal(events.filter(({ type }) => type === 'land').length,1);
+  assert.ok(sim.pose.pelvis.y < start.y);
+  assert.ok(sim.reset());
+  assert.equal(sim.bodyState,'Supported');
+  nearPoint(sim.pose.pelvis,start);
+  assert.deepEqual(sim.anchors(),pins);
+  nearPoint(sim.velocity,v());
+  assert.equal(sim.angularVelocity,0);
+  assert.equal(sim.dynamic!.impactForce,0);
+  assert.equal(sim.time,0);
+  assert.ok(LIMBS.every((id) => sim.limbs[id].stamina === 100));
+});
+
+test('a miss while supported allows immediate static input during remaining inertia', () => {
+  const { sim } = dynamicCase('retain');
+  assert.ok(sim.execute({ limb:'rightHand',direction:v(1),force:.72,charge:.72,adjust:false,dynamic:true }));
+  for (let i = 0; i < 30 && sim.actionBusy; i++) sim.stepPose();
+  assert.ok(sim.posture.contacts.length > 0);
+  assert.equal(sim.limbs.rightHand.contact,null);
+  assert.ok(sim.beginStatic('rightHand'));
+  const pinned = sim.anchors('rightHand');
+  sim.aimStatic(v(-.4));
+  runDynamic(sim,4);
+  sim.endStatic();
+  for (const id of LIMBS) if (pinned[id]) nearPoint(sim.limbs[id].point,pinned[id]!);
 });

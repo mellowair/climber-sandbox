@@ -221,7 +221,7 @@ export class Renderer {
     const bodyBounds = projectedBounds(bodyScreen);
     if (!this.referenceHeight) this.referenceHeight = bodyBounds.maxY - bodyBounds.minY;
     const center = this.projection.project(rig.centerOfMass);
-    const acting = sim.motion?.trajectories.map(({ to }) => to) ?? [];
+    const acting = sim.actionTarget ? [sim.actionTarget] : [];
     const focus = target && distance(target.point, rig.centerOfMass) <= this.camera.settings.targetRange ? [target.point] : [];
     if (aim?.pose && distance(aim.target, rig.centerOfMass) <= this.camera.settings.targetRange) focus.push(aim.target);
     const subject = projectedBounds([...bodyScreen, ...[...focus, ...acting].map((p) => this.projection.project(p))]);
@@ -405,7 +405,7 @@ export class Renderer {
       }
       if (state.contact && (view.ids || aim)) pixelRect(ctx, p.x - 1, p.y - 1, 3, 3, color);
       if (view.targets) {
-        const target = this.project(sim.motion?.trajectories.find((item) => item.id === id)?.to ?? state.contact?.point ?? state.point);
+        const target = this.project((sim.actionLimb === id ? sim.actionTarget : undefined) ?? state.contact?.point ?? state.point);
         if (Math.hypot(target.x - p.x, target.y - p.y) > 2) {
           pixelRect(ctx, target.x - 3, target.y, 7, 1, color);
           pixelRect(ctx, target.x, target.y - 3, 1, 7, color);
@@ -419,7 +419,7 @@ export class Renderer {
       ctx.strokeRect(Math.round(p.x) - 3.5, Math.round(p.y) - 3.5, 7, 7);
       pixelRect(ctx, p.x, p.y, 1, 1, '#fff4cc');
     }
-    if (aim && this.camera.mode === 'follow' && sim.phase === 'Climbing') this.drawAim(aim, selected, view);
+    if (aim && this.camera.mode === 'follow' && sim.canOperate) this.drawAim(aim, selected, view);
     else if (view.bones && view.range) {
       const { root, maxReach, end } = sim.rig.limbs[selected];
       const radius = Math.sqrt(Math.max(0, maxReach ** 2 - (root.z - end.z) ** 2)) * this.scale;
@@ -621,7 +621,7 @@ export class Renderer {
       ctx.beginPath();
       ctx.moveTo(origin.x, origin.y);
       for (let i = 1; i <= 16; i++) {
-        const point = this.project(reachPathPoint(aim.origin, aim.target, i / 16, aim.adjusting ?? false, aim.normal, aim.lipClearance));
+        const point = this.project(aim.path?.[i] ?? reachPathPoint(aim.origin, aim.target, i / 16, aim.adjusting ?? false, aim.normal, aim.lipClearance));
         ctx.lineTo(point.x, point.y);
       }
       ctx.stroke();

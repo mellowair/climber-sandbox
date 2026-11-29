@@ -1,0 +1,116 @@
+import { DYNAMIC as C } from './dynamic-config.ts';
+import { panelContact, wallPoint } from './holds.ts';
+import { add, blend, clamp, clamp01, distance, dot, length, mix, scale, sub, unit, v } from './math.ts';
+import type { Vec3 } from './math.ts';
+import { isHand, LIMBS } from './model.ts';
+import type { Contact, Limb, PlayerIntent } from './model.ts';
+import { traceHoldPath } from './route-geometry.ts';
+import type { PathObstacle } from './route-geometry.ts';
+import type { Preview, Simulation } from './simulation.ts';
+import { tracePanels } from './wall-segments.ts';
+
+export type DynamicPlan = {
+  limb: Limb; origin: Vec3; goal: Vec3; direction: Vec3; launch: Vec3; charge: number; force: number;
+  duration: number; target: Contact | null; lift: Vec3; obstacle?: PathObstacle;
+};
+
+export function dynamicPoint(plan: DynamicPlan, progress: number): Vec3 {
+  const t = clamp01(progress);
+  // Move away from the wall first, then bring the tip back toward the chosen surface.
+  const earlyLift = clamp01((t - .075) / .88);
+  const travel = earlyLift * earlyLift * (3 - 2 * earlyLift);
+  return add(blend(plan.origin, plan.goal, travel), scale(plan.lift, Math.sin(Math.PI * t)));
+}
+
+function obstruction(sim: Simulation, plan: DynamicPlan): PathObstacle | undefined {
+  let from = plan.origin;
+  for (let i = 1; i <= 20; i++) {
+    const to = dynamicPoint(plan, i / 20);
+    const wall = tracePanels(sim.wallPanels, from, to);
+    if (wall) return { holdId: wall, point: to, ratio: i / 20 };
+    const hit = traceHoldPath(sim.holdVolumes, from, to);
+    if (hit) return { ...hit, ratio: (i - 1 + hit.ratio) / 20 };
+    from = to;
+  }
+}
+
+export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan {
+  const limb = intent.limb;
+  const origin = sim.rig.limbs[limb].end;
+  const panel = sim.inputPanel(limb);
+  const normal = panel?.normal ?? v(0,0,1);
+  const offset = v(intent.direction.x, intent.direction.y);
+  const stick = unit(panel?.vector(offset) ?? offset, panel?.up ?? v(0,1));
+  const direction = intent.target ? unit(sub(intent.target.point, origin), stick) : stick;
+  const charge = clamp01(intent.charge ?? intent.force);
+  const force = clamp01(intent.force);
+  const supports = LIMBS.flatMap((id) => sim.limbs[id].contact ? [{ id, contact: sim.limbs[id].contact! }] : []);
+  const feet = supports.filter(({ id }) => !isHand(id));
+  const footQuality = feet.reduce((score, { contact }) => score + Math.min(1, contact.hold.step * contact.quality), 0);
+  const handQuality = supports.filter(({ id }) => isHand(id)).reduce((score, { contact }) => score + Math.min(1, contact.quality * contact.hold.grip), 0);
+  const leverage = feet.reduce((best, { contact }) => Math.max(best, dot(unit(sub(sim.pose.pelvis, contact.point)), direction)), 0);
+  const kSupport = clamp(.20 + footQuality * .31 + handQuality * .11, .18, 1);
+  const kDirection = .62 + .38 * clamp01(feet.length ? leverage : handQuality * .23);
+  const speed = supports.length ? C.launchSpeed * (.58 + sim.abilities.Power * .007) * charge * kSupport * kDirection : 0;
+  const drive = unit(add(direction, scale(normal, C.outwardSpeed * (.32 + charge * .68))));
+  let launch = scale(drive, speed);
+  const duration = mix(C.minDuration, C.maxDuration, charge);
+  const limbReach = sim.rig.limbs[limb].maxReach;
+  const reach = (isHand(limb) ? .64 : .54) * (.34 + .66 * force) + (speed + length(sim.velocity) * .36) * duration * .39;
+  const expected = add(origin, scale(direction, reach * .80));
+  let chosen: Contact | null = null;
+  let bestScore = Infinity;
+  for (const volume of sim.holdVolumes) {
+    const { hold } = volume;
+    if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet) || intent.target && intent.target.holdId !== hold.id) continue;
+    const samples = intent.target ? [volume.panel?.local(intent.target.point) ?? intent.target.point]
+      : [hold.position, ...(hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'].flatMap(({ center, best }) =>
+        [center, ...(best ?? [])].map((point) => wallPoint(hold, point))) ?? hold.sweetSpots.map((p) => wallPoint(hold, p)))];
+    for (const sample of samples) {
+      const contact = panelContact(volume, sample, limb);
+      if (!contact) continue;
+      const delta = sub(contact.point, origin);
+      const span = length(delta);
+      if (span < .09 || span > reach + .16 || dot(unit(delta), direction) < C.steeringAngle) continue;
+      const root = sim.rig.limbs[limb].root;
+      const predict = add(launch, sim.velocity);
+      const window = [0, .22, .43, .64, .84].map((portion) => {
+        const dt = duration * portion;
+        return distance(contact.point, add(root, add(scale(predict, dt), v(0, -.5 * C.gravity * dt ** 2))));
+      });
+      if (Math.min(...window) > limbReach + .25) continue;
+      const score = distance(contact.point, expected) + (1 - dot(unit(delta), direction)) * .52 - contact.quality * .055;
+      if (score < bestScore) { bestScore = score; chosen = contact; }
+    }
+  }
+
+  const goal = chosen?.point ?? expected;
+  if (chosen) launch = scale(drive, Math.min(speed, 1.8 + distance(origin, goal) * 2.75));
+  const arrival = chosen ? sim.panelAt(chosen.point, chosen.hold.wallRegion)?.normal : undefined;
+  const averageNormal = unit(add(normal, arrival ?? normal), normal);
+  const allowance = Math.min(C.maxArc, .10 + charge * (.36 + speed * .025));
+  const lip = Math.min(allowance, .055 + distance(origin, goal) * .14);
+  const side = panel?.right ?? v(1);
+  const travelTime = chosen ? Math.min(duration, .31 + distance(origin, goal) * .14) : duration;
+  const plan: DynamicPlan = { limb, origin, goal, direction, launch, charge, force, duration: travelTime / sim.actionSpeed,
+    target: chosen, lift: scale(averageNormal, lip) };
+  const variants = [v(), plan.lift, scale(averageNormal, allowance), add(scale(averageNormal, allowance * .75), scale(side, allowance * .58)),
+    add(scale(averageNormal, allowance * .75), scale(side, -allowance * .58))];
+  let best = plan;
+  for (const lift of variants) {
+    const candidate = { ...plan, lift };
+    const hit = obstruction(sim, candidate);
+    if (!hit) return candidate;
+    if (!best.obstacle || hit.ratio > best.obstacle.ratio) best = { ...candidate, obstacle: hit };
+  }
+  return best;
+}
+
+export function previewDynamic(sim: Simulation, plan: DynamicPlan): Preview {
+  return { origin: plan.origin, target: plan.goal, direction: plan.direction, distance: distance(plan.origin, plan.goal),
+    possibleContact: plan.target, pose: sim.pose, fromRoot: sim.rig.limbs[plan.limb].root,
+    projectedRange: sim.rig.limbs[plan.limb].maxReach + length(plan.launch) * plan.duration * .6,
+    reason: plan.obstacle ? `预计受 ${plan.obstacle.holdId} 阻挡，仍可尝试。` : (plan.target ? '预计抓点' : '空向爆发'),
+    obstacle: plan.obstacle, region: sim.inputPanel(plan.limb),
+    path: Array.from({ length: 17 }, (_, i) => dynamicPoint(plan, i / 16)) };
+}

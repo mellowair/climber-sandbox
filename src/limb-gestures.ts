@@ -66,8 +66,8 @@ export class LimbGestures {
     const gesture = this.gesture(this.active.limb, direction, this.seconds(now), lock);
     this.active = null;
     this.queued = null;
-    if (sim.phase !== 'Climbing' || sim.paused) return false;
-    if (!sim.motion) return this.execute(sim, gesture);
+    if (!sim.canOperate || sim.paused) return false;
+    if (!sim.actionBusy) return this.execute(sim, gesture);
     this.queued = { gesture, expiresAt: sim.time + CLIMB_INPUT.bufferSeconds };
     sim.say(`${LIMB_LABELS[gesture.limb]}已缓冲，当前动作结束后接续。`);
     return true;
@@ -80,13 +80,13 @@ export class LimbGestures {
   clear(): void { this.cancel(); this.queued = null; }
 
   step(sim: Simulation): void {
-    if (sim.phase !== 'Climbing') { this.clear(); return; }
+    if (!sim.canOperate) { this.clear(); return; }
     const next = this.queued;
     if (!next || sim.paused) return;
     if (sim.time > next.expiresAt) {
       this.queued = null;
       sim.say('缓冲动作已过期，可以再次按下肢体按钮。');
-    } else if (!sim.motion) {
+    } else if (!sim.actionBusy) {
       this.queued = null;
       this.execute(sim, next.gesture);
     }
