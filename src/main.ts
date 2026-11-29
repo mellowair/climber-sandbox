@@ -1,6 +1,9 @@
 import './styles.css';
 import { FixedClock } from './clock.ts';
-import { DEFAULT_ABILITIES, DEFAULT_BODY, POSE, WORLD } from './config.ts';
+import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
+import { FOLLOW_CAMERA } from './camera.ts';
+import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
+import { DEFAULT_WALL_VIEW, WALL_VIEW_LIMITS } from './wall-projection.ts';
 import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
@@ -40,6 +43,10 @@ const input = new InputController(sim, renderer, { stick, canvas, buttons: limbB
 
 const pause = get<HTMLButtonElement>('pause');
 const reset = get<HTMLButtonElement>('reset');
+const playPause = get<HTMLButtonElement>('play-pause');
+const playRetry = get<HTMLButtonElement>('play-retry');
+const debugOpen = get<HTMLButtonElement>('debug-open');
+let devMode = new URLSearchParams(location.search).get('dev') === '1';
 const overview = get<HTMLButtonElement>('overview');
 const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
@@ -51,7 +58,8 @@ const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
-  mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range') };
+  mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
+  motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
 const depth = get<HTMLInputElement>('depth');
 const autoDepth = get<HTMLButtonElement>('auto-depth');
@@ -99,7 +107,7 @@ function showRouteSurface(): void {
   game.dataset.routePreview = routeStatus;
   routeNote.hidden = !overviewMode;
   text(routeNote, routeStatus === 'loading' ? '正在载入三维线路…' : use3D
-    ? '拖动旋转 · 双指或滚轮缩放' : '三维预览不可用 · 当前显示正视图');
+    ? '拖动旋转 · 双指或滚轮缩放' : '三维预览不可用 · 当前显示 2D 全墙图');
   for (const button of viewButtons) button.disabled = !use3D;
   renderer.resize();
 }
@@ -137,20 +145,21 @@ depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = TEST_WALL.label;
 const wallSummary = `${sim.wall.holds.length} 个岩点 · ${TEST_WALL.label}`;
-pause.addEventListener('click', () => {
+function togglePause(): void {
   sim.paused = !sim.paused;
-  sim.say(sim.paused ? '已暂停。可调整墙角、重心和离墙距离进行对比。' : '模拟继续。');
+  sim.say(sim.paused ? '已暂停。' : '继续攀爬。');
   text(debugNote, sim.notice.text);
   suspendTiming();
-});
+}
+pause.addEventListener('click', togglePause);
+playPause.addEventListener('click', togglePause);
 function setOverview(show: boolean): void {
   overviewMode = show;
   game.dataset.overview = String(show);
-  if (show) {
-    renderer.camera.overview();
-    renderer.camera.update(0, sim.rig.centerOfMass, true);
-  } else renderer.camera.follow();
+  if (show) renderer.camera.overview();
+  else renderer.camera.follow();
   showRouteSurface();
+  renderer.track(sim, 0, true);
   suspendTiming();
 }
 begin.addEventListener('click', () => {
@@ -161,18 +170,35 @@ begin.addEventListener('click', () => {
   stick.focus({ preventScroll: true });
 });
 overview.addEventListener('click', () => { dialog.close(); setOverview(true); });
-reset.addEventListener('click', () => {
+function retry(): void {
   sim.reset();
   sim.paused = false;
   hasStarted = false;
+  renderer.resetTracking();
   dialog.close();
   setOverview(true);
-});
-get<HTMLButtonElement>('debug-open').addEventListener('click', () => {
+}
+reset.addEventListener('click', retry);
+playRetry.addEventListener('click', retry);
+function openDebug(): void {
+  if (!devMode || portraitBlocked || dialog.open) return;
   debugLimb.value = input.selected;
   text(debugNote, '');
   dialog.showModal();
   suspendTiming();
+}
+function reflectDevMode(): void {
+  game.dataset.dev = String(devMode);
+  debugOpen.hidden = !devMode;
+}
+debugOpen.addEventListener('click', openDebug);
+window.addEventListener('keydown', (event) => {
+  if (event.key !== 'F2' || !event.shiftKey || event.repeat) return;
+  event.preventDefault();
+  if (dialog.open) { closeDebug(); return; }
+  devMode = true;
+  reflectDevMode();
+  openDebug();
 });
 function closeDebug(): void {
   dialog.close();
@@ -186,6 +212,8 @@ angle.addEventListener('input', () => {
   sim.setWallAngle(angle.valueAsNumber);
   angle.value = String(sim.wallAngle);
   routePreview?.setAngle(sim.wallAngle);
+  renderer.setView(renderer.view);
+  renderer.track(sim, 0, true);
   previewDirty = true;
 });
 depth.addEventListener('input', () => { sim.setDepth(depth.valueAsNumber / 100); previewDirty = true; });
@@ -225,6 +253,34 @@ function field(parent: HTMLElement, key: string, name: string, value: number, mi
   parent.append(label);
   return node;
 }
+
+const cameraFields = get('camera-fields');
+const knobs = [
+  { key: 'yaw', title: '横向偏转 °', range: [...WALL_VIEW_LIMITS.yaw, 1], value: DEFAULT_WALL_VIEW.yaw, apply: (value: number) => renderer.setView({ ...renderer.view, yaw: value }) },
+  { key: 'pitch', title: '仰视 °', range: [...WALL_VIEW_LIMITS.pitch, 1], value: DEFAULT_WALL_VIEW.pitch, apply: (value: number) => renderer.setView({ ...renderer.view, pitch: value }) },
+  ...([
+    ['subjectFraction', '人物占画面比例', .25, .65, .01], ['response', '跟随响应', 1, 14, .5],
+    ['deadZoneX', '横向死区', 0, .35, .01], ['deadZoneY', '纵向死区', 0, .35, .01],
+    ['lowerBias', '人物偏下比例', 0, .25, .01], ['lead', '提前观察 · s', 0, .55, .01],
+    ['actionZoomOut', '爆发拉远比例', 0, .30, .01],
+  ] as const).map(([key, title, min, max, step]) => ({ key, title, range: [min, max, step], value: FOLLOW_CAMERA[key],
+    apply: (value: number) => { renderer.camera.settings[key] = value; } })),
+  { key: 'speed', title: '动作速度倍率', range: [.5, 1.5, .05], value: 1, apply: (value: number) => { sim.actionSpeed = value; } },
+];
+const cameraInputs = knobs.map(({ key, title, range: [min, max, step], value, apply }) => {
+  const input = field(cameraFields, key, title, value, min, max, step);
+  input.addEventListener('input', () => {
+    if (!input.validity.valid) return;
+    apply(input.valueAsNumber);
+    previewDirty = true;
+  });
+  return input;
+});
+get('camera-defaults').addEventListener('click', () => {
+  knobs.forEach(({ value, apply }, i) => { cameraInputs[i].value = String(value); apply(value); });
+});
+text(get('action-reference'), `蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。手部爆发与脚部蹬伸使用几何试验轨迹。`);
+text(get('load-reference'), `体力槽上限 ${ENERGY.max} · 参考体重 ${LOAD.baseWeight} kg · 参考重力 ${LOAD.baseGravity} U。当前阶段保留接口，未启用体力扣减或脚点脱落判定。`);
 
 const abilities = Object.fromEntries(ABILITIES.map((key) => [key, field(get('ability-fields'), key, abilityLabels[key], sim.abilities[key], 0, 100, 1)])) as Record<Ability, HTMLInputElement>;
 const bodies = Object.fromEntries(bodyKeys.map((key) => {
@@ -280,6 +336,7 @@ function updateCharge(now: number): void {
   for (const button of limbButtons) {
     const active = button.dataset.limb === input.activeLimb;
     button.dataset.active = String(active);
+    button.dataset.tier = active ? actionTier(progress) : '';
     button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
     button.style.setProperty('--charge-angle', `${active ? progress * 360 : 0}deg`);
   }
@@ -297,6 +354,10 @@ function updateInterface(aim: Preview | null, fps: number): void {
   for (const button of limbButtons) button.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
   text(pause, sim.paused ? '继续模拟' : '暂停模拟');
+  playPause.hidden = overviewMode || ended;
+  playRetry.hidden = overviewMode || ended;
+  playPause.setAttribute('aria-pressed', String(sim.paused));
+  text(playPause, sim.paused ? '继续' : '暂停');
 
   overview.setAttribute('aria-pressed', String(overviewMode));
   overview.disabled = overviewMode;
@@ -318,8 +379,9 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(holdValue, aim?.obstacle?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
   text(statusValue, overviewMode ? '预览' : aim ? sim.motion ? '待接续' : aim.obstacle ? '路径受阻' : aim.pose ? '可达' : '受限' : sim.motion ? '动作中' : '—');
   statusValue.dataset.tone = aim && !aim.pose && !sim.motion ? 'warn' : 'normal';
-  statusValue.title = aim?.reason ?? '';
+  statusValue.title = aim?.reason || (aim?.tier ? ACTION_LABELS[aim.tier] : '');
   text(notice, sim.notice.text);
+  notice.hidden = !devMode && !sim.paused && sim.notice.level !== 'warn';
   notice.dataset.tone = sim.notice.level;
   const currentAngle = sim.wallAngle;
   text(angleValue, `${currentAngle}°`);
@@ -337,7 +399,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
     panel.hud.dataset.focus = String(id === selection);
     text(panel.phase, state.contact ? state.contact.hold.id + (state.phase === 'Adjusting' ? ' · 微调' : '') : meterHeading[state.phase]);
     text(panel.contact, state.contact?.hold.id ?? '—');
-    panel.meter.style.transform = `scaleX(${state.contact ? 1 : 0})`;
+    panel.hud.title = `${LIMB_LABELS[id]}体力 ${Math.round(state.stamina)} / ${ENERGY.max}`;
+    panel.meter.style.transform = `scaleX(${state.stamina / ENERGY.max})`;
   }
   if (dialog.open) {
     text(debugNote, sim.notice.text);
@@ -373,8 +436,8 @@ function frame(now: number): void {
   last = now;
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
-  if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { sim.step(seconds); input.step(); });
-  if (!canvas.hidden) renderer.track(sim.rig, elapsed);
+  if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { input.prepare(now); sim.step(seconds); input.step(); });
+  if (!canvas.hidden) renderer.track(sim, elapsed);
   previewTime += elapsed;
   uiTime += elapsed;
   if (!input.activeLimb) preview = null;
@@ -383,7 +446,8 @@ function frame(now: number): void {
     previewDirty = false;
     previewTime = 0;
   }
-  const view = Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])) as Overlays;
+  const view = devMode ? { ...Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])), ids: true } as Overlays
+    : { bones: false, targets: !!preview, com: false, gravity: false, mass: false, contacts: false, range: !!preview };
   if (!canvas.hidden) renderer.draw(sim, input.selected, preview, view, overviewMode);
   else if (!portraitBlocked && !dialog.open) routePreview?.render();
   updateCharge(now);
@@ -392,6 +456,7 @@ function frame(now: number): void {
 }
 
 updateInterface(preview, fps);
+reflectDevMode();
 showRouteSurface();
 void mountRoutePreview();
 requestAnimationFrame(frame);

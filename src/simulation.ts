@@ -19,16 +19,22 @@ import type { Skeleton } from './rig.ts';
 import { holdVolume, limbObstacle, reachPathObstacle, reachPathPoint } from './route-geometry.ts';
 import type { HoldVolume, PathObstacle } from './route-geometry.ts';
 import { depthPreference, wallAngle } from './wall-geometry.ts';
+import { CHARGE_ACTIONS, actionProfile, burstFollow, burstTravel, coilPose } from './climb-motion.ts';
+import type { ActionProfile, ActionTier } from './climb-motion.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
   pose: Pose | null; fromRoot: Vec3; projectedRange: number; reason: string;
   obstacle?: PathObstacle;
+  adjusting?: boolean;
+  tier?: ActionTier;
 };
 
 type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number; goal?: 'free' | 'grip' };
 export type PoseActionPhase = 'Preparing' | 'Detaching' | 'Moving' | 'Following' | 'Contact' | 'Settling';
-type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number; transition?: number; stage?: PoseActionPhase };
+type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number; transition?: number; stage?: PoseActionPhase;
+  profile?: ActionProfile; ready?: boolean; cushion?: Pose; freeStart?: Targets };
+type Charging = { limb: Limb; direction: Vec3; amount: number };
 export type ReachOutcome = 'attached' | 'free' | 'miss' | 'limited';
 export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
 
@@ -60,6 +66,11 @@ export class Simulation {
   lastReach: ReachOutcome | null = null;
   centerVelocity = v();
   private sampledCenter = v();
+  actionSpeed = 1;
+  private charging: Charging | null = null;
+  private chargeBase: Pose | null = null;
+  private lastAction: { profile: ActionProfile; peakSpeed: number; launchVelocity: Vec3; landingVelocity: Vec3;
+    trace: { center: Vec3; endpoint: Vec3 }[] } | null = null;
 
   constructor(wall: RouteData, options: { geometryOnly?: boolean } = {}) {
     this.geometryOnly = options.geometryOnly ?? false;
@@ -121,6 +132,9 @@ export class Simulation {
     this.limbs = limbMap((id) => ({ phase: 'Attached', point: contacts[id].point, contact: contacts[id], resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
     this.manualDepth = null;
     this.motion = null;
+    this.charging = null;
+    this.chargeBase = null;
+    this.lastAction = null;
     this.poseReport = null;
     this.lastReach = null;
     this.phase = 'Climbing';
@@ -278,7 +292,8 @@ export class Simulation {
     else if (adjust && !state.contact) reason = '微调需要已有接触。';
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
     else if (target.x < this.wall.bounds.minX || target.x > this.wall.bounds.maxX || target.y < this.wall.bounds.minY || target.y > this.wall.bounds.maxY) reason = '目标离开测试岩墙。';
-    return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason };
+    return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason,
+      adjusting: adjust, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
   }
 
   execute(intent: PlayerIntent, transition?: number): boolean {
@@ -294,7 +309,7 @@ export class Simulation {
     }
     if (!this.geometryOnly && !intent.adjust && state.contact && this.supports().length <= 1) { this.say('静态换点需要保留其他支撑。可先移动自由肢体。', 'warn'); return false; }
     this.startMotion(plan.pose, [[intent, plan]], transition);
-    this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}出手，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
+    this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}${plan.tier === 'burst' ? (isHand(id) ? '爆发出手' : '蹬伸出脚') : '出手'}，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
     return true;
   }
 
@@ -334,8 +349,23 @@ export class Simulation {
 
   private startMotion(pose: Pose, commands: readonly (readonly [PlayerIntent, Omit<Preview, 'pose'>])[], transition?: number): void {
     const prepared = commands.map(([intent, plan]) => this.beginTrajectory(intent, plan));
+    const [intent, plan] = commands[0];
+    const profile = this.geometryOnly ? actionProfile(intent.limb, plan.direction, intent.charge ?? intent.force) : undefined;
+    const ready = this.chargeBase !== null;
+    this.charging = null;
+    this.chargeBase = null;
+    if (profile) this.lastAction = { profile, peakSpeed: 0, launchVelocity: v(), landingVelocity: v(),
+      trace: [{ center: this.rig.centerOfMass, endpoint: plan.origin }] };
+    const duration = Math.max(...prepared.map((entry) => entry.duration));
+    const speed = profile ? clamp(this.actionSpeed, .5, 1.5) : 1;
+    const reachTime = profile?.tier === 'burst'
+      ? profile.drive === 'hand' ? Math.max(.26, duration * .8) : Math.max(duration, .31 + plan.distance * .20)
+      : profile?.tier === 'wide' ? duration * .92 : duration;
     this.motion = { start: this.pose, end: pose, elapsed: 0, transition, stage: this.geometryOnly ? 'Preparing' : undefined,
-      duration: Math.max(...prepared.map(({ duration }) => duration)), trajectories: prepared.map(({ trajectory }) => trajectory) };
+      duration: reachTime / speed, profile, ready,
+      freeStart: profile?.tier === 'burst' ? Object.fromEntries(LIMBS.filter((id) => id !== intent.limb && !this.limbs[id].contact)
+        .map((id) => [id, this.rig.limbs[id].end])) : undefined,
+      trajectories: prepared.map(({ trajectory }) => trajectory) };
   }
 
   private beginTrajectory(intent: PlayerIntent, plan: Omit<Preview, 'pose'>): { duration: number; trajectory: Trajectory } {
@@ -459,6 +489,23 @@ export class Simulation {
     return postureMetrics(this.pose, this.rig, this.limbs, { id: this.wall.regionId ?? 'wall', angleDeg: this.wallAngle }, this.centerVelocity);
   }
 
+  get actionTelemetry() {
+    const profile = this.motion?.profile ?? this.lastAction?.profile;
+    const charging = this.charging;
+    const charge = charging ? actionProfile(charging.limb, charging.direction, charging.amount) : undefined;
+    return { active: !!this.motion, tier: (this.motion ? profile : charge ?? profile)?.tier, drive: (this.motion ? profile : charge ?? profile)?.drive,
+      direction: (this.motion ? profile : charge ?? profile)?.direction ?? v(), phase: this.motion?.stage ?? (charging ? 'Charge' : null),
+      centerVelocity: this.centerVelocity, pelvisVelocity: this.velocity, peakSpeed: this.lastAction?.peakSpeed ?? 0,
+      launchVelocity: this.lastAction?.launchVelocity ?? v(), landingVelocity: this.lastAction?.landingVelocity ?? v(),
+      supportingFeet: LIMBS.filter((id) => !isHand(id) && this.limbs[id].contact),
+      trace: this.lastAction?.trace ?? [],
+    };
+  }
+
+  setCharge(input: Charging | null): void {
+    if (this.geometryOnly) this.charging = input;
+  }
+
   get kinematics() {
     return { velocity: this.velocity, direction: unit(this.velocity, v()), angularVelocity: this.angularVelocity, momentum: this.momentum,
       contactImpact: LIMBS.reduce((total, id) => total + this.limbs[id].impulse, 0), airTime: this.airTime, actionTime: this.motion?.elapsed ?? 0 };
@@ -541,6 +588,8 @@ export class Simulation {
   }
 
   private moveBody(request: Pose): boolean {
+    this.chargeBase = null;
+    this.charging = null;
     const started = performance.now();
     const start = this.pose;
     const context = this.poseContext();
@@ -572,19 +621,58 @@ export class Simulation {
     const prior = this.pose;
     const motion = this.motion;
     if (motion) this.stepGeometryMotion(motion, dt);
+    else this.stepCharge(dt);
     this.velocity = scale(sub(this.pose.pelvis, prior.pelvis), 1 / dt);
     this.angularVelocity = (this.pose.lean - prior.lean) / dt;
     this.centerVelocity = scale(sub(this.rig.centerOfMass, this.sampledCenter), 1 / dt);
     this.sampledCenter = this.rig.centerOfMass;
+    if (motion && this.lastAction) {
+      const speed = length(this.centerVelocity);
+      this.lastAction.peakSpeed = Math.max(this.lastAction.peakSpeed, speed);
+      if (motion.stage === 'Moving' && speed > length(this.lastAction.launchVelocity)) this.lastAction.launchVelocity = this.centerVelocity;
+      if (motion.stage === 'Contact') this.lastAction.landingVelocity = this.centerVelocity;
+      if (this.lastAction.trace.length < 90) this.lastAction.trace.push({ center: this.rig.centerOfMass,
+        endpoint: this.rig.limbs[motion.trajectories[0].id].end });
+    }
+  }
+
+  private bodySubstep(target: Pose, fraction: number): void {
+    const context = this.poseContext();
+    for (const amount of [fraction, fraction / 2, fraction / 4]) {
+      const candidate = boundedPose(blendPose(this.pose, target, amount), context.bounds);
+      const result = checkPose(context, candidate);
+      if (!result.feasible || LIMBS.some((id) => distance(result.rig.limbs[id].joint, this.rig.limbs[id].joint) > .045)) continue;
+      this.acceptPose({ pose: candidate, rig: result.rig });
+      return;
+    }
+  }
+
+  private stepCharge(dt: number): void {
+    const charge = this.charging;
+    if (charge && charge.amount > CHARGE_ACTIONS.normal) {
+      this.chargeBase ??= this.pose;
+      const profile = actionProfile(charge.limb, charge.direction, charge.amount);
+      const amount = ease(clamp01((charge.amount - CHARGE_ACTIONS.normal) / (1 - CHARGE_ACTIONS.normal)));
+      this.bodySubstep(coilPose(this.chargeBase, charge.limb, profile, amount), 1 - Math.exp(-18 * dt));
+    } else if (this.chargeBase) {
+      const settled = distance(this.pose.pelvis, this.chargeBase.pelvis) < .001
+        && Math.abs(this.pose.pitch - this.chargeBase.pitch) + Math.abs(this.pose.lean - this.chargeBase.lean) < .002;
+      if (settled) this.chargeBase = null;
+      else this.bodySubstep(this.chargeBase, 1 - Math.exp(-13 * dt));
+    }
   }
 
   private stepGeometryMotion(motion: Motion, dt: number): void {
     const trajectory = motion.trajectories[0];
     const { id, from, to, adjusting, contact } = trajectory;
+    const profile = motion.profile;
+    const burst = profile?.tier === 'burst';
     const state = this.limbs[id];
     motion.elapsed += dt;
     if (motion.stage === 'Preparing') {
-      if (motion.elapsed >= POSE_STAGE.prepareSeconds) {
+      if (burst && !motion.ready) this.bodySubstep(coilPose(motion.start, id, profile, .82), .34);
+      if (motion.elapsed + 1e-9 >= (burst && !motion.ready ? profile.prepare : POSE_STAGE.prepareSeconds)) {
+        motion.start = this.pose;
         motion.stage = 'Detaching';
         state.phase = adjusting ? 'Adjusting' : 'Moving';
         if (!adjusting) state.contact = null;
@@ -598,16 +686,33 @@ export class Simulation {
       return;
     }
     if (motion.stage === 'Settling') {
-      if (motion.elapsed + 1e-9 >= POSE_STAGE.settleSeconds) this.motion = null;
+      const settle = burst ? profile.settle : POSE_STAGE.settleSeconds;
+      if (burst && motion.cushion) {
+        const amount = Math.sin(Math.PI * clamp01(motion.elapsed / settle));
+        const base = motion.cushion;
+        const dip = profile.drive === 'hand' ? .026 : .019;
+        this.bodySubstep({ ...base, pelvis: add(base.pelvis, v(0, -dip * amount, .012 * amount)),
+          pitch: base.pitch - .06 * amount }, .65);
+      }
+      if (motion.elapsed + 1e-9 >= settle) this.motion = null;
       return;
     }
     const progress = clamp01(motion.elapsed / motion.duration);
-    const t = motion.transition === undefined ? ease(progress) : easedMotion(motion.elapsed, motion.duration, motion.transition);
+    const rhythm = burst ? burstTravel(progress, profile) : null;
+    const t = rhythm?.limb ?? (motion.transition === undefined ? ease(progress) : easedMotion(motion.elapsed, motion.duration, motion.transition));
     motion.stage = progress < 0.5 ? 'Moving' : 'Following';
     const target = reachPathPoint(from, to, t, adjusting);
-    const requested = blendPose(motion.start, motion.end, t);
+    const follow = blendPose(motion.start, motion.end, rhythm?.body ?? t);
+    const requested = burst && rhythm ? burstFollow(follow, profile, rhythm.extension) : follow;
     const quality = adjusting && contact ? positionQuality(contact.hold, target) : null;
-    const result = solvePoseTick({ ...this.poseContext(this.anchors(id), { [id]: target }), requested });
+    const context = this.poseContext(this.anchors(id), { [id]: target });
+    if (burst && rhythm && motion.freeStart) for (const other of LIMBS) {
+      const start = motion.freeStart[other];
+      if (!start) continue;
+      const { x, y } = profile.direction;
+      context.free[other] = add(start, scale(v(-x * .08, -y * .048, .075), rhythm.extension));
+    }
+    const result = solvePoseTick({ ...context, requested });
     this.poseReport = result;
     if (result.feasible && (!adjusting || quality !== null)) {
       if (adjusting && contact && quality !== null) {
@@ -628,6 +733,7 @@ export class Simulation {
       limited: `${LIMB_LABELS[id]}${result.obstacleId ? `受 ${result.obstacleId} 阻挡` : '动作受限'}，停在最后可行位置。`,
     };
     this.say(messages[this.lastReach], this.lastReach === 'attached' ? 'ok' : this.lastReach === 'free' ? 'info' : 'warn');
+    motion.cushion = this.pose;
     motion.stage = 'Contact';
   }
 

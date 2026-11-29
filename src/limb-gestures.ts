@@ -5,6 +5,7 @@ import type { Limb, PlayerIntent } from './model.ts';
 import { chainFor } from './rig.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { Preview, Simulation } from './simulation.ts';
+import { CHARGE_ACTIONS } from './climb-motion.ts';
 
 type Source = string | number;
 type Press = { limb: Limb; source: Source; since: number };
@@ -14,15 +15,17 @@ function intentFor(sim: Simulation, { limb, direction, seconds }: Gesture): Play
   const chain = chainFor(sim.body, sim.abilities, sim.pose, limb);
   const fullTravel = MOVE.normalTravel * chain.lengths.reduce((sum, n) => sum + n, 0);
   const { tapSeconds, tapMinTravel, tapMaxTravel, chargeSeconds } = CLIMB_INPUT;
-  if (seconds <= tapSeconds) {
+  const charge = clamp01(seconds / chargeSeconds);
+  const precisionTime = sim.geometryOnly ? chargeSeconds * CHARGE_ACTIONS.precision : tapSeconds;
+  if (seconds <= precisionTime) {
     const travel = mix(tapMinTravel, tapMaxTravel, clamp01(seconds / tapSeconds));
     const origin = sim.rig.limbs[limb].end;
     const target = v(origin.x + direction.x * travel, origin.y + direction.y * travel, origin.z);
     const adjust = sim.findContact(limb, target, true) !== null;
-    return { limb, direction, force: clamp01(travel / (adjust ? MOVE.adjustmentTravel : fullTravel)), adjust };
+    return { limb, direction, force: clamp01(travel / (adjust ? MOVE.adjustmentTravel : fullTravel)), adjust, charge };
   }
   const ramp = clamp01((seconds - tapSeconds) / Math.max(0.001, chargeSeconds - tapSeconds));
-  return { limb, direction, force: mix(clamp01(tapMaxTravel / fullTravel), 1, ramp), adjust: false };
+  return { limb, direction, force: mix(clamp01(tapMaxTravel / fullTravel), 1, ramp), adjust: false, charge };
 }
 
 export class LimbGestures {

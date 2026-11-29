@@ -159,6 +159,15 @@ output { color: var(--warm); font: 700 12px var(--mono); white-space: nowrap; }
 .limb-button[data-buffered='true']::before { box-shadow: inset 0 0 0 2px var(--limb); }
 .gesture-hint { margin: 0; color: var(--muted); text-align: center; font-size: 11px; line-height: 1.4; }
 .limb-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex: none; background: var(--limb); }
+.shell[data-dev='false'] .preview-readout,
+.shell[data-dev='false'] .aim-help,
+.shell[data-dev='false'] .aim-zone .zone-heading,
+.shell[data-dev='false'] .action-zone .zone-heading,
+.shell[data-dev='false'] .gesture-hint,
+.shell[data-dev='false'] .wall-tags,
+.shell[data-dev='false'] [data-contact] { display: none; }
+.developer-camera { margin: 0 10px 9px; }
+.limb-button[data-tier='burst']::before { background: #734b30; }
 [data-limb='leftHand'] { --limb: #e99581; }
 [data-limb='rightHand'] { --limb: #efbd68; }
 [data-limb='leftFoot'] { --limb: #91b4dd; }

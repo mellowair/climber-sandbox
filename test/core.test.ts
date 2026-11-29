@@ -19,6 +19,8 @@ import { TEST_WALL } from '../src/test-wall.ts';
 import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
 import { holdVolume, routeLandmarks, traceHoldPath } from '../src/route-geometry.ts';
 import { applyRouteAngle, holdMeshGeometry } from '../src/route-preview.ts';
+import { WallProjection } from '../src/wall-projection.ts';
+import { actionTier } from '../src/climb-motion.ts';
 
 const near = (a: number, b: number, epsilon = 1e-5) => assert.ok(Math.abs(a - b) <= epsilon, `${a} must equal ${b} ± ${epsilon}`);
 const nearPoint = (a: Vec3, b: Vec3, epsilon = 1e-5) => near(distance(a, b), 0, epsilon);
@@ -823,4 +825,116 @@ test('a shared solid blocks the actual reach path and warns in 2D without detach
   assert.equal(traceHoldPath([solid], v(.42, 1.85, .24), v(.75, 1.85, .24)), null);
   assert.equal(traceHoldPath([solid], v(.42, 1.85, .19), v(.75, 1.85, .19))?.holdId, 'Block');
   assert.equal(traceHoldPath([solid], v(.42, 1.85, .23), v(.75, 1.85, .23)), null);
+});
+
+test('slanted Canvas projection distinguishes depth and inverts joystick and exact contact coordinates', () => {
+  const origin = v(.48, 1.7, .09);
+  const contact = v(.7, 2.0, .071);
+  for (const angle of [-35, 0, 45, 78]) {
+    for (const view of [{ yaw: 15, pitch: 10 }, { yaw: -27, pitch: 22 }]) {
+      const lens = new WallProjection(angle, view);
+      nearPoint(lens.atDepth(lens.project(contact), contact.z), contact, 1e-10);
+      const shown = unit(v(.43, .8));
+      const plane = unit(lens.atDepth(shown));
+      const direction = lens.project(plane);
+      nearPoint(unit(v(direction.x, direction.y)), shown, 1e-10);
+      assert.ok(distance(lens.project(origin), lens.project({ ...origin, z: .2 })) > .1);
+      assert.ok(Math.hypot(lens.project(origin).x - lens.project({ ...origin, z: .2 }).x,
+        lens.project(origin).y - lens.project({ ...origin, z: .2 }).y) > .03);
+    }
+  }
+  const vertical = new WallProjection(0);
+  const slab = new WallProjection(-25);
+  const overhang = new WallProjection(45);
+  assert.notDeepEqual(slab.project(v(0, 2.4)), vertical.project(v(0, 2.4)));
+  assert.notDeepEqual(overhang.project(v(0, 2.4)), vertical.project(v(0, 2.4)));
+});
+
+test('tracking camera uses target body size, dead zone, smooth lead, burst framing and snap recovery', () => {
+  const camera = new Camera({ minX: -2, maxX: 2, minY: 0, maxY: 6 });
+  camera.resize(970, 540);
+  camera.follow();
+  const tracking = { referenceHeight: 1.35, velocity: v(), heading: v(), burst: 0 };
+  const target = v(.15, 1.23);
+  camera.update(0, target, true, undefined, tracking);
+  near(camera.scale * tracking.referenceHeight / camera.height, .42, 1e-10);
+  assert.ok(camera.project(target).y > camera.height * .56);
+  const initialCenter = { ...camera.center };
+  camera.update(.2, v(.17, 1.24), false, undefined, tracking);
+  assert.deepEqual(camera.center, initialCenter);
+  camera.update(1 / 60, v(.9, 2.4), false, undefined, { ...tracking, velocity: v(.7, 1), heading: v(0,1) });
+  assert.ok(camera.center.x > initialCenter.x && camera.center.x < .9);
+  assert.ok(camera.center.y > initialCenter.y && camera.center.y < 2.4);
+  const normal = camera.zoom;
+  camera.update(.25, v(.9, 2.4), false, undefined, { ...tracking, burst: 1 });
+  assert.ok(camera.zoom < normal);
+  camera.update(0, target, true, undefined, tracking);
+  near(camera.zoom, normal);
+  assert.deepEqual(camera.center, initialCenter);
+});
+
+test('holding a burst preserves all four pins, lowers the body and returns when canceled', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  const anchors = sim.anchors();
+  const initial = sim.pose;
+  sim.setCharge({ limb: 'rightHand', direction: v(0, 1), amount: 1 });
+  for (let i = 0; i < 10; i++) {
+    sim.stepPose();
+    assert.deepEqual(sim.anchors(), anchors);
+    assert.ok(sim.checkCurrentPose().feasible);
+  }
+  assert.ok(initial.pelvis.y - sim.pose.pelvis.y > .04);
+  assert.equal(sim.actionTelemetry.phase, 'Charge');
+  sim.setCharge(null);
+  advance(sim, .6);
+  nearPoint(initial.pelvis, sim.pose.pelvis, .0012);
+  assert.deepEqual(sim.anchors(), anchors);
+});
+
+test('burst uses distinct hand and foot paths while normal and precision actions preserve basic timing', () => {
+  assert.deepEqual([.12, .26, .6, .84, .85, 1].map(actionTier), ['precision', 'normal', 'wide', 'wide', 'burst', 'burst']);
+  const run = (limb: Limb, holdId: string, charge: number) => {
+    const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+    const pin = sim.anchors(limb);
+    const initial = sim.pose;
+    const target = sim.wall.holds.find((item) => item.id === holdId)!.position;
+    const intent = aimAt(sim, limb, target);
+    assert.ok(sim.execute({ ...intent, charge }, CLIMB_INPUT.transitionSeconds), sim.notice.text);
+    let minY = initial.pelvis.y;
+    for (let i = 0; i < 60 && sim.motion; i++) {
+      sim.stepPose();
+      minY = Math.min(minY, sim.pose.pelvis.y);
+      assert.ok(sim.checkCurrentPose().feasible);
+      for (const id of LIMBS) if (pin[id]) nearPoint(sim.rig.limbs[id].end, pin[id]!);
+    }
+    assert.equal(sim.motion, null);
+    assert.equal(sim.limbs[limb].contact?.hold.id, holdId, sim.notice.text);
+    return { dip: initial.pelvis.y - minY, stats: sim.actionTelemetry, elapsed: sim.time };
+  };
+  const normal = run('rightHand', 'C02', .55);
+  const hand = run('rightHand', 'C02', 1);
+  const foot = run('rightFoot', 'F04', 1);
+  assert.equal(hand.stats.drive, 'hand');
+  assert.equal(foot.stats.drive, 'foot');
+  assert.equal(hand.stats.tier, 'burst');
+  assert.ok(hand.dip > normal.dip + .02 && foot.dip > .02);
+  assert.ok(hand.stats.peakSpeed > .45 && foot.stats.peakSpeed > .5);
+  assert.notDeepEqual(hand.stats.launchVelocity, foot.stats.launchVelocity);
+  assert.ok(hand.stats.trace.length > 10 && foot.stats.trace.length > 10);
+});
+
+test('maximum charge can finish with a free hand, and maintains both other foot contacts', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  const origin = sim.pose.pelvis.y;
+  assert.ok(sim.execute({ limb: 'rightHand', direction: v(0, 1), force: 1, charge: 1, adjust: false }), sim.notice.text);
+  let height = origin;
+  for (let i = 0; i < 45 && sim.motion; i++) {
+    sim.stepPose();
+    height = Math.max(height, sim.pose.pelvis.y);
+    assert.deepEqual(sim.actionTelemetry.supportingFeet, ['leftFoot','rightFoot']);
+  }
+  assert.equal(sim.lastReach, 'free');
+  assert.ok(height - origin > .10);
+  assert.ok(length(sim.actionTelemetry.launchVelocity) > .45);
+  assert.equal(sim.phase, 'Climbing');
 });

@@ -17,6 +17,7 @@ export class InputController {
   private sim: Simulation;
   private nodes: Nodes;
   private hooks: Hooks;
+  private renderer: Renderer;
   private arrows = new Set<string>();
   private aiming: number | null = null;
   private dragging: { id: number; start: Vec2; previous: Vec2 } | null = null;
@@ -26,6 +27,7 @@ export class InputController {
     this.sim = sim;
     this.nodes = nodes;
     this.hooks = hooks;
+    this.renderer = renderer;
     const { canvas, stick, buttons } = nodes;
 
     stick.addEventListener('pointerdown', (event) => {
@@ -55,9 +57,9 @@ export class InputController {
       const dx = event.clientX - this.dragging.start.x;
       const dy = this.dragging.start.y - event.clientY;
       if (Math.hypot(dx, dy) <= 5) {
-        const point = renderer.unproject(event.clientX, event.clientY);
         const end = sim.rig.limbs[this.gestures.active?.limb ?? this.selected].end;
-        this.aim(point.x - end.x, point.y - end.y, 0.025);
+        const direction = renderer.aimAt(event.clientX, event.clientY, end);
+        this.aim(direction.x, direction.y, 0.025);
       } else this.aim(dx, dy, 5);
       this.dragging = null;
     });
@@ -78,7 +80,13 @@ export class InputController {
   get activeLimb(): Limb | null { return this.gestures.active?.limb ?? null; }
   get pendingLimb(): Limb | null { return this.gestures.pendingLimb; }
   chargeProgress(now: number): number { return this.gestures.progress(now); }
-  preview(now: number) { return this.gestures.preview(this.sim, this.direction, now); }
+  preview(now: number) { return this.gestures.preview(this.sim, this.renderer.toWallDirection(this.direction), now); }
+
+  prepare(now: number): void {
+    const limb = this.activeLimb;
+    const direction = this.renderer.toWallDirection(this.direction);
+    this.sim.setCharge(limb ? { limb, direction: v(direction.x, direction.y), amount: this.chargeProgress(now) } : null);
+  }
 
   step(): void {
     if (this.sim.phase !== 'Climbing') {
@@ -94,6 +102,7 @@ export class InputController {
     const aiming = this.aiming;
     const drag = this.dragging;
     this.gestures.clear();
+    this.sim.setCharge(null);
     this.heldButton = null;
     this.aiming = null;
     this.dragging = null;
@@ -145,8 +154,9 @@ export class InputController {
   }
 
   private finish(source: number | string): void {
-    if (this.hooks.enabled()) this.gestures.finish(this.sim, source, this.direction, performance.now());
+    if (this.hooks.enabled()) this.gestures.finish(this.sim, source, this.renderer.toWallDirection(this.direction), performance.now());
     else this.gestures.cancel(source);
+    this.sim.setCharge(null);
     this.hooks.changed();
   }
 

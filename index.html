@@ -7,13 +7,13 @@
   <title>攀岩实验场 · 抱石核心测试</title>
 </head>
 <body>
-  <main class="shell" id="game" data-overview="true">
+  <main class="shell" id="game" data-overview="true" data-dev="false">
     <header class="hud">
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
-      <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢接触状态"></div>
+      <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢体力"></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
-        <div class="hud-buttons"><button id="debug-open">调试</button></div>
+        <div class="hud-buttons"><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
       </div>
     </header>
 
@@ -70,7 +70,7 @@
   </div>
 
   <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
-    <header class="debug-header"><h2 id="debug-title">V0.2 姿态调试</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
+    <header class="debug-header"><h2 id="debug-title">开发者面板</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
     <p class="keyboard">方向键瞄准 · 按住 1–4 蓄力 · 松开出手</p>
     <div class="debug-actions">
       <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="pose-step" type="button">单步 1/30 秒</button><button id="reset" type="button">重置姿态</button>
@@ -89,7 +89,7 @@
         <figure class="pose-side"><canvas id="pose-side" width="250" height="168" aria-label="重力对齐的岩墙与人物侧视图"></canvas><figcaption>侧视 · 浅线标记离墙距离</figcaption></figure>
       </div>
       <div class="overlay-controls" role="group" aria-label="姿态叠层">
-        <label class="check"><input id="bones" type="checkbox">骨骼</label><label class="check"><input id="draw-targets" type="checkbox" checked>IK 目标</label><label class="check"><input id="draw-com" type="checkbox" checked>重心</label><label class="check"><input id="draw-mass" type="checkbox">各部件质量中心</label><label class="check"><input id="draw-gravity" type="checkbox">重力</label><label class="check"><input id="draw-contacts" type="checkbox">接触点与支撑轴</label><label class="check"><input id="draw-range" type="checkbox" checked>可达范围</label>
+        <label class="check"><input id="bones" type="checkbox">骨骼</label><label class="check"><input id="draw-targets" type="checkbox" checked>IK 目标</label><label class="check"><input id="draw-com" type="checkbox" checked>重心</label><label class="check"><input id="draw-mass" type="checkbox">各部件质量中心</label><label class="check"><input id="draw-gravity" type="checkbox">重力</label><label class="check"><input id="draw-contacts" type="checkbox">接触点与支撑轴</label><label class="check"><input id="draw-range" type="checkbox" checked>可达范围</label><label class="check"><input id="draw-motion" type="checkbox">实际动作轨迹</label>
       </div>
       <details class="force-details">
         <summary>四肢关节与误差</summary>
@@ -104,6 +104,16 @@
         <div class="condition"><label class="field-label" for="depth">骨盆离墙 Z <output id="depth-value">27.5 cm</output></label><input id="depth" type="range" min="11.5" max="90" step="0.5" value="27.5"><div class="range-ends"><span>贴近岩墙</span><button id="auto-depth" type="button">恢复自动</button></div></div>
         <div class="condition"><span class="field-label">骨盆与躯干微调</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft">左倾</button><button data-shift="leanRight">右倾</button><button data-shift="pitchIn">前倾</button><button data-shift="pitchOut">后仰</button></div></div>
       </div>
+      <details class="profile">
+        <summary>正式攀爬镜头与动作</summary>
+        <div class="fields developer-camera" id="camera-fields"></div>
+        <div class="form-actions developer-camera"><button id="camera-defaults" type="button">恢复镜头和动作默认值</button></div>
+        <p class="keyboard developer-camera" id="action-reference"></p>
+      </details>
+      <details class="profile">
+        <summary>后续负荷与体力接口</summary>
+        <p class="keyboard developer-camera" id="load-reference"></p>
+      </details>
       <details class="profile">
         <summary>指定三维目标</summary>
         <div class="reach-settings fields">

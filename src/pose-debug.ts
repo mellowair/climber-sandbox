@@ -6,6 +6,7 @@ import { drawPoseSide } from './pose-side.ts';
 import { poseFailureText } from './pose-solver.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { PoseActionPhase, Simulation } from './simulation.ts';
+import { ACTION_LABELS } from './climb-motion.ts';
 
 const phaseText: Record<PoseActionPhase, string> = {
   Preparing: '准备', Detaching: '解除原接触', Moving: '肢体移动', Following: '身体跟随', Contact: '确认接触', Settling: '稳定姿态',
@@ -26,7 +27,8 @@ export function mountPoseDebug(sim: Simulation) {
     });
   }
   const labels = ['骨盆 XYZ · m', '重心 XYZ · m', '重心速度 · m/s', '躯干 XYZ · m', '骨盆 / 肩部 / 重心 Z · m',
-    '墙角 / 横倾 / 俯仰', '重力方向 XYZ', '接触 / 支撑轴', '当前姿态', '最近求解', '最大骨长 / 接触误差 · m', '最大关节误差 · rad'];
+    '墙角 / 横倾 / 俯仰', '重力方向 XYZ', '接触 / 支撑轴', '当前姿态', '最近求解', '最大骨长 / 接触误差 · m', '最大关节误差 · rad',
+    '动作 / 发力方式', '峰值重心速度 · m/s', '启动速度 XYZ · m/s', '接触速度 XYZ · m/s'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -52,6 +54,7 @@ export function mountPoseDebug(sim: Simulation) {
     const posture = sim.posture;
     const check = sim.checkCurrentPose();
     const report = sim.poseReport;
+    const action = sim.actionTelemetry;
     const phase = sim.motion?.stage;
     const error = Math.max(0, ...Object.values(check.contactErrors));
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
@@ -60,7 +63,9 @@ export function mountPoseDebug(sim: Simulation) {
       vector(posture.gravity), `${posture.contacts.length} / ${posture.axes.length}`,
       check.reason ? poseFailureText[check.reason] : phase ? '可行 · ' + phaseText[phase] : '可行',
       report ? `${report.reason ? poseFailureText[report.reason] : '通过'} · ${report.milliseconds.toFixed(2)} ms · ${report.candidates} 候选 · Δ ${report.displacement.toFixed(3)} m` : '—',
-      `${check.boneError.toExponential(1)} / ${error.toExponential(1)}`, check.jointError.toExponential(1)];
+      `${check.boneError.toExponential(1)} / ${error.toExponential(1)}`, check.jointError.toExponential(1),
+      action.tier ? `${ACTION_LABELS[action.tier]} · ${action.drive === 'hand' ? '手部出手' : '脚部蹬伸'}` : '—',
+      action.peakSpeed.toFixed(3), vector(action.launchVelocity), vector(action.landingVelocity)];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];

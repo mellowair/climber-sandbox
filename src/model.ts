@@ -70,7 +70,7 @@ export type LimbState = {
   slipTime: number;
   impulse: number;
 };
-export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean };
+export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number };
 export type RouteData = {
   label: string;
   regionId?: string;
