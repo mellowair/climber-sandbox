@@ -3,7 +3,7 @@ import { spend, staminaRate } from './energy.ts';
 import { contactsAt, positionQuality, wallPoint } from './holds.ts';
 import { evaluateLoads, wallGravity } from './loads.ts';
 import type { LoadSnapshot, Support } from './loads.ts';
-import { add, blend, clamp, clamp01, distance, ease, length, mix, rad, scale, sub, unit, v } from './math.ts';
+import { add, blend, clamp, clamp01, distance, dot, ease, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, WallLayout } from './model.ts';
@@ -174,21 +174,32 @@ export class Simulation {
     return true;
   }
 
-  findContact(id: Limb, target: Vec3, adjustment: boolean): Contact | null {
+  findContact(id: Limb, target: Vec3, adjustment: boolean, leaving: ReadonlySet<Limb> = new Set()): Contact | null {
     const locked = this.limbs[id].contact;
     const candidates = contactsAt(this.wall.holds, id, target);
     return candidates.find((candidate) => {
       if (adjustment && candidate.hold.id !== locked?.hold.id) return false;
       return LIMBS.every((other) => {
-        if (id === other) return true;
+        if (id === other || leaving.has(other)) return true;
         const contact = this.limbs[other].contact;
         if (contact?.hold.id !== candidate.hold.id) return true;
-        return isHand(id) && isHand(other) && candidate.hold.match && distance(contact.point, candidate.point) >= MOVE.minSeparation;
+        return this.canShare(id, candidate, other, contact);
       });
     }) ?? null;
   }
 
   preview(intent: PlayerIntent, execute = false): Preview {
+    const plan = this.projectIntent(intent, execute);
+    if (plan.reason) return { ...plan, pose: null };
+    const pose = searchPose(this.pose, this.body, this.abilities, this.anchors(intent.limb), { [intent.limb]: plan.target }, sub(plan.target, plan.origin), this.depthTarget());
+    return { ...plan, pose, reason: pose ? '' : '现有支撑和关节限制下，该目标不可达。' };
+  }
+
+  private canShare(id: Limb, contact: Contact, other: Limb, otherContact: Contact): boolean {
+    return contact.hold.id !== otherContact.hold.id || (isHand(id) && isHand(other) && contact.hold.match && distance(contact.point, otherContact.point) >= MOVE.minSeparation);
+  }
+
+  private projectIntent(intent: PlayerIntent, execute: boolean, leaving?: ReadonlySet<Limb>): Omit<Preview, 'pose'> {
     const { limb: id, adjust } = intent;
     const chain = chainFor(this.body, this.abilities, this.pose, id);
     const origin = this.rig.limbs[id].end;
@@ -200,7 +211,7 @@ export class Simulation {
     const precision = 1 - this.abilities.Coordination / 125 + (1 - state.stamina / ENERGY.max) * 0.3;
     const overshoot = execute && !adjust ? clamp01((force - MOVE.overshootStarts) / (1 - MOVE.overshootStarts)) * MOVE.overshoot * precision : 0;
     const requested = add(origin, scale(direction, travel + overshoot));
-    const possibleContact = this.findContact(id, requested, adjust);
+    const possibleContact = this.findContact(id, requested, adjust, leaving);
     const target = possibleContact?.point ?? v(requested.x, requested.y, Math.max(0.095, mix(origin.z, this.pose.pelvis.z - MOVE.depthMovingOffset, 0.58)));
     const projectedRange = Math.sqrt(Math.max(0, max * max - (chain.anchor.z - target.z) ** 2));
     let reason = '';
@@ -212,9 +223,7 @@ export class Simulation {
     else if (adjust && !state.contact) reason = '微调需要已有接触。';
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
     else if (target.x < WORLD.minX || target.x > WORLD.maxX || target.y < WORLD.minY || target.y > WORLD.maxY) reason = '目标离开测试岩墙。';
-    const pose = reason ? null : searchPose(this.pose, this.body, this.abilities, this.anchors(id), { [id]: target }, sub(target, origin), this.depthTarget());
-    if (!reason && !pose) reason = '现有支撑和关节限制下，该目标不可达。';
-    return { origin, target, direction, distance: travel, possibleContact, pose, fromRoot: chain.anchor, projectedRange, reason };
+    return { origin, target, direction, distance: travel, possibleContact, fromRoot: chain.anchor, projectedRange, reason };
   }
 
   execute(intent: PlayerIntent): boolean {
@@ -228,6 +237,53 @@ export class Simulation {
       return false;
     }
     if (!intent.adjust && state.contact && this.supports().length <= 1) { this.say('静态换点需要保留其他支撑。可先移动自由肢体。', 'warn'); return false; }
+    this.startMotion(plan.pose, [[intent, plan]]);
+    this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}出手，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
+    return true;
+  }
+
+  executeTogether(intents: readonly PlayerIntent[]): boolean {
+    const [left, right] = intents;
+    if (this.paused || intents.length !== 2 || left.limb === right.limb) { this.say('同步动作需要两个不同肢体，且模拟处于运行状态。', 'warn'); return false; }
+    const leaving = new Set(intents.filter((intent) => !intent.adjust).map((intent) => intent.limb));
+    if (!this.supports().some(({ limb }) => !leaving.has(limb))) { this.say('同步出手期间必须保留支撑。', 'warn'); return false; }
+    const plans = [this.projectIntent(left, true, leaving), this.projectIntent(right, true, leaving)] as const;
+    for (const [index, plan] of plans.entries()) {
+      if (plan.reason) { this.say(`${LIMB_LABELS[intents[index].limb]}：${plan.reason}`, 'warn'); return false; }
+    }
+    const [a, b] = plans.map((plan) => plan.possibleContact);
+    if (a && b && !this.canShare(left.limb, a, right.limb, b)) { this.say('两个肢体的落点相互冲突。请分开微调或使用不同岩点。', 'warn'); return false; }
+    if (a && b && a.hold.id === b.hold.id && left.adjust && right.adjust) {
+      const start = sub(plans[0].origin, plans[1].origin);
+      const delta = sub(sub(a.point, b.point), start);
+      const t = dot(delta, delta) > 1e-9 ? clamp01(-dot(start, delta) / dot(delta, delta)) : 0;
+      if (length(add(start, scale(delta, t))) < MOVE.minSeparation) { this.say('同步微调路径相交，请分开执行。', 'warn'); return false; }
+    }
+    const anchors = this.anchors();
+    const goals: Targets = {};
+    let movement = v();
+    for (const [index, { limb }] of intents.entries()) {
+      delete anchors[limb];
+      const plan = plans[index];
+      goals[limb] = plan.target;
+      movement = add(movement, sub(plan.target, plan.origin));
+    }
+    const pose = searchPose(this.pose, this.body, this.abilities, anchors, goals, scale(movement, 0.5), this.depthTarget());
+    if (!pose) { this.say('当前支撑下两个目标无法同时到达。', 'warn'); return false; }
+    this.startMotion(pose, [[left, plans[0]], [right, plans[1]]]);
+    this.say(`${LIMB_LABELS[left.limb]}和${LIMB_LABELS[right.limb]}同步移动。`);
+    return true;
+  }
+
+  private startMotion(pose: Pose, commands: readonly (readonly [PlayerIntent, Omit<Preview, 'pose'>])[]): void {
+    const prepared = commands.map(([intent, plan]) => this.beginTrajectory(intent, plan));
+    this.motion = { start: this.pose, end: pose, elapsed: 0,
+      duration: Math.max(...prepared.map(({ duration }) => duration)), trajectories: prepared.map(({ trajectory }) => trajectory) };
+  }
+
+  private beginTrajectory(intent: PlayerIntent, plan: Omit<Preview, 'pose'>): { duration: number; trajectory: Trajectory } {
+    const id = intent.limb;
+    const state = this.limbs[id];
     const force = clamp01(intent.force);
     const hand = isHand(id);
     const coordination = mix(MOVE.costCoordination[0], MOVE.costCoordination[1], this.abilities.Coordination / 100);
@@ -238,12 +294,7 @@ export class Simulation {
     state.phase = intent.adjust ? 'Adjusting' : 'Moving';
     state.strain = 0;
     if (!intent.adjust) state.contact = null;
-    this.motion = {
-      start: this.pose, end: plan.pose, elapsed: 0, duration,
-      trajectories: [{ id, from: plan.origin, to: plan.target, contact: plan.possibleContact, adjusting: intent.adjust, impulse: intent.adjust ? 0 : impulsive * MOVE.impulse * coordination }],
-    };
-    this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}出手，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
-    return true;
+    return { duration, trajectory: { id, from: plan.origin, to: plan.target, contact: plan.possibleContact, adjusting: intent.adjust, impulse: intent.adjust ? 0 : impulsive * MOVE.impulse * coordination } };
   }
 
   release(id: Limb): boolean {
@@ -312,7 +363,14 @@ export class Simulation {
       const risk = Math.max(0, this.loads.limbs[id].ratio - 1);
       state.strain = clamp(state.strain + (risk > 0 ? risk * LOAD.instabilityMax : -LOAD.limbRecovery) * dt, 0, LOAD.instabilityMax);
       if (state.strain >= LOAD.instabilityMax) {
-        if (this.motion?.trajectories.some((path) => path.id === id)) this.motion = null;
+        if (this.motion?.trajectories.some((path) => path.id === id)) {
+          for (const trajectory of this.motion.trajectories) {
+            const moving = this.limbs[trajectory.id];
+            moving.phase = moving.contact ? 'Attached' : 'Free';
+            moving.point = this.rig.limbs[trajectory.id].end;
+          }
+          this.motion = null;
+        }
         this.detach(id);
         state.phase = 'Slipping';
         state.strain = LOAD.instabilityMax;
@@ -400,6 +458,8 @@ export class Simulation {
       this.pose = candidatePose;
     }
     if (progress < 1) return;
+    const outcomes: string[] = [];
+    let level: typeof this.notice.level = 'ok';
     for (const trajectory of motion.trajectories) {
       const { id, contact, to, impulse } = trajectory;
       const state = this.limbs[id];
@@ -407,7 +467,8 @@ export class Simulation {
       const attached = contact && solution.valid && distance(solution.end, contact.point) < POSE.positionTolerance;
       if (!attached && trajectory.adjusting && state.contact) {
         state.phase = 'Attached';
-        this.say(`${LIMB_LABELS[id]}微调受限，保留当前有效接触。`, 'warn');
+        outcomes.push(`${LIMB_LABELS[id]}微调受限，保留当前有效接触`);
+        level = 'warn';
         continue;
       }
       state.contact = attached ? contact : null;
@@ -415,8 +476,10 @@ export class Simulation {
       state.phase = attached ? 'Attached' : 'Free';
       state.impulse = impulse;
       state.strain *= 0.5;
-      this.say(attached ? `${LIMB_LABELS[id]}接触 ${contact.hold.id}，位置质量 ${Math.round(contact.quality * 100)}%。` : `${LIMB_LABELS[id]}未接触岩点，现可作为自由配重。`, attached ? 'ok' : 'info');
+      outcomes.push(attached ? `${LIMB_LABELS[id]}接触 ${contact.hold.id}，位置质量 ${Math.round(contact.quality * 100)}%` : `${LIMB_LABELS[id]}未接触岩点，现可作为自由配重`);
+      if (!attached && level === 'ok') level = 'info';
     }
+    this.say(`${outcomes.join('，')}。`, level);
     this.motion = null;
   }
 

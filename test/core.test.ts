@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ActionPlan } from '../src/action-plan.ts';
+import { Camera } from '../src/camera.ts';
 import { FixedClock } from '../src/clock.ts';
-import { LOAD, MASS, MOVE } from '../src/config.ts';
+import { LOAD, MASS, MOVE, WORLD } from '../src/config.ts';
 import { loadRate, staminaRate } from '../src/energy.ts';
 import { positionQuality, wallPoint } from '../src/holds.ts';
 import { directionQuality, solveWrench, wallGravity } from '../src/loads.ts';
@@ -309,4 +311,114 @@ test('stage D: two footholds can hold on a slab, but an unbalanced roof falls de
   }
   nearPoint(roof.pose.pelvis, again.pose.pelvis);
   near(roof.airTime, again.airTime);
+});
+
+test('landscape: overview frames every hold and pointer projection round trips across aspect ratios', () => {
+  const camera = new Camera(WORLD);
+  const hold = TEST_WALL.holds.find((item) => item.id === 'C02')!.position;
+  for (const [width, height] of [[1280, 720], [896, 366], [568, 320], [470, 340]]) {
+    camera.resize(width, height);
+    for (const item of TEST_WALL.holds) {
+      const projected = camera.project(item.position);
+      assert.ok(projected.x > 0 && projected.x < width && projected.y > 0 && projected.y < height);
+    }
+    const result = camera.unproject(camera.project(hold));
+    near(result.x, hold.x);
+    near(result.y, hold.y);
+  }
+  const start = camera.center.x;
+  camera.follow();
+  camera.update(1 / 60, v(.5, 1.8));
+  assert.ok(camera.center.x > start && camera.center.x < .5 && camera.zoom > 1);
+  camera.update(2, v(.5, 1.8));
+  assert.ok(camera.center.x > start + .1);
+  const subject = { minX: -.58, maxX: .78, minY: .24, maxY: 2.29 };
+  camera.update(0, v(.12, 1.55), true, subject);
+  const foot = camera.project({ x: subject.minX, y: subject.minY });
+  const hand = camera.project({ x: subject.maxX, y: subject.maxY });
+  assert.ok(foot.x > 0 && foot.y < camera.height && hand.x < camera.width && hand.y > 0);
+  camera.overview();
+  camera.update(1, v(.5, 2), true);
+  near(camera.zoom, 1);
+  const pivot = { x: camera.width * .53, y: camera.height * .44 };
+  const pivotWorld = camera.unproject(pivot);
+  camera.zoomAt(pivot, 1.2);
+  camera.update(0, v(), true);
+  near(camera.unproject(pivot).x, pivotWorld.x);
+  near(camera.unproject(pivot).y, pivotWorld.y);
+});
+
+test('landscape: following and resizing a view does not change fixed-step positions, contact, load or energy', () => {
+  const baseline = make();
+  const sim = make();
+  const camera = new Camera(WORLD);
+  camera.follow();
+  const target = TEST_WALL.holds.find((hold) => hold.id === 'C02')!.position;
+  assert.ok(baseline.execute(aimAt(baseline, 'rightHand', target)));
+  assert.ok(sim.execute(aimAt(sim, 'rightHand', target)));
+  for (let i = 0; i < 60; i++) {
+    const [width, height] = i % 3 === 0 ? [390, 844] : i % 3 === 1 ? [844, 390] : [1440, 900];
+    camera.resize(width, height);
+    sim.step(1 / 30);
+    camera.update(1 / 60, sim.rig.centerOfMass);
+    baseline.step(1 / 30);
+  }
+  assert.deepEqual(sim.pose, baseline.pose);
+  assert.deepEqual(sim.rig.centerOfMass, baseline.rig.centerOfMass);
+  assert.deepEqual(sim.loads.forces, baseline.loads.forces);
+  assert.deepEqual(sim.limbs, baseline.limbs);
+});
+
+test('landscape: synchronous pair reserves support, moves in one tick, and refuses a colliding pair', () => {
+  const sim = make();
+  const left = TEST_WALL.holds.find((hold) => hold.id === 'F03')!.position;
+  const right = TEST_WALL.holds.find((hold) => hold.id === 'F04')!.position;
+  const entries = [aimAt(sim, 'leftFoot', left), aimAt(sim, 'rightFoot', right)];
+  const hands = [sim.limbs.leftHand.contact!.point, sim.limbs.rightHand.contact!.point];
+  assert.ok(sim.executeTogether(entries), sim.notice.text);
+  assert.equal(sim.limbs.leftFoot.phase, 'Moving');
+  assert.equal(sim.limbs.rightFoot.phase, 'Moving');
+  for (let i = 0; i < 24; i++) {
+    sim.step(1 / 30);
+    nearPoint(sim.rig.limbs.leftHand.end, hands[0]);
+    nearPoint(sim.rig.limbs.rightHand.end, hands[1]);
+  }
+  assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'F03');
+  assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F04');
+  const blocked = make();
+  const shared = TEST_WALL.holds.find((hold) => hold.id === 'J03')!.position;
+  const collision = [aimAt(blocked, 'leftHand', shared), aimAt(blocked, 'rightHand', shared)];
+  assert.equal(blocked.executeTogether(collision), false);
+  assert.equal(blocked.limbs.leftHand.stamina, 100);
+  assert.equal(blocked.limbs.rightHand.contact?.hold.id, 'J02');
+  blocked.release('leftFoot');
+  blocked.release('rightFoot');
+  assert.equal(blocked.executeTogether(collision), false);
+  assert.match(blocked.notice.text, /保留支撑/);
+});
+
+test('landscape: sequence starts the second recorded intent after the first comes to rest', () => {
+  const sim = make();
+  const plan = new ActionPlan();
+  plan.setMode('sequence');
+  const left = TEST_WALL.holds.find((hold) => hold.id === 'F03')!.position;
+  const right = TEST_WALL.holds.find((hold) => hold.id === 'F04')!.position;
+  const first = aimAt(sim, 'leftFoot', left);
+  const second = aimAt(sim, 'rightFoot', right);
+  assert.ok(plan.record(sim, first));
+  assert.ok(plan.record(sim, second));
+  assert.ok(plan.execute(sim, second));
+  assert.equal(sim.limbs.leftFoot.phase, 'Moving');
+  assert.equal(sim.limbs.rightFoot.phase, 'Attached');
+  let reachedSecond = false;
+  for (let i = 0; i < 36; i++) {
+    sim.step(1 / 30);
+    plan.step(sim);
+    if (sim.limbs.rightFoot.phase === 'Moving') {
+      reachedSecond = true;
+      assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'F03');
+    }
+  }
+  assert.ok(reachedSecond);
+  assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F04');
 });

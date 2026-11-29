@@ -1,6 +1,7 @@
 import { WORLD } from './config.ts';
+import { Camera } from './camera.ts';
 import { positionQuality } from './holds.ts';
-import { length, rad, rotateZ, unit, v } from './math.ts';
+import { clamp, length, rad, rotateZ, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import type { Hold, HoldType, Limb } from './model.ts';
@@ -8,6 +9,7 @@ import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
 
 const OUTLINE = '#26383a';
+const TEXTURE = { width: 360, height: 292 };
 export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand: '#f0bd68', leftFoot: '#91b4dd', rightFoot: '#a0c79b' };
 const PALETTE: Record<HoldType, [string, string, string]> = {
   Jug: ['#4c775f', '#6f9b78', '#9dbc8d'], Crimp: ['#a2513c', '#c66c50', '#e79a66'],
@@ -61,6 +63,7 @@ function label(ctx: CanvasRenderingContext2D, text: string, point: Vec2, color: 
 }
 
 export class Renderer {
+  readonly camera = new Camera(WORLD);
   private ctx: CanvasRenderingContext2D;
   private background: HTMLCanvasElement;
   private qualityLayer: HTMLCanvasElement;
@@ -74,27 +77,54 @@ export class Renderer {
     this.skin = skin;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.ctx.imageSmoothingEnabled = false;
-    this.scale = Math.min((canvas.width - 37) / (WORLD.maxX - WORLD.minX), (canvas.height - 30) / (WORLD.maxY - WORLD.minY));
-    this.origin = { x: canvas.width / 2, y: canvas.height - 17 };
+    this.scale = Math.min((TEXTURE.width - 37) / (WORLD.maxX - WORLD.minX), (TEXTURE.height - 30) / (WORLD.maxY - WORLD.minY));
+    this.origin = { x: TEXTURE.width / 2, y: TEXTURE.height - 17 };
     this.background = document.createElement('canvas');
-    this.background.width = canvas.width;
-    this.background.height = canvas.height;
+    this.background.width = TEXTURE.width;
+    this.background.height = TEXTURE.height;
     this.qualityLayer = document.createElement('canvas');
-    this.qualityLayer.width = canvas.width;
-    this.qualityLayer.height = canvas.height;
+    this.qualityLayer.width = TEXTURE.width;
+    this.qualityLayer.height = TEXTURE.height;
     this.updateHolds(holds);
+    this.resize();
   }
 
-  project(point: Vec2): Vec2 { return { x: this.origin.x + point.x * this.scale, y: this.origin.y - point.y * this.scale }; }
+  private project(point: Vec2): Vec2 { return { x: this.origin.x + point.x * this.scale, y: this.origin.y - point.y * this.scale }; }
+
+  resize(): void {
+    const box = this.canvas.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return;
+    const pixelSize = clamp(box.width / TEXTURE.width, 1, 2);
+    const width = Math.round(box.width / pixelSize);
+    const height = Math.round(box.height / pixelSize);
+    if (this.canvas.width !== width) this.canvas.width = width;
+    if (this.canvas.height !== height) this.canvas.height = height;
+    this.ctx.imageSmoothingEnabled = false;
+    this.camera.resize(width, height);
+  }
+
+  track(rig: Skeleton, elapsed: number): void {
+    const points = [rig.head, rig.pelvis, ...LIMBS.flatMap((id) => [rig.limbs[id].joint, rig.limbs[id].end])];
+    const xs = points.map((point) => point.x);
+    const ys = points.map((point) => point.y);
+    this.camera.update(elapsed, rig.centerOfMass, false, { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) });
+  }
 
   unproject(clientX: number, clientY: number): Vec2 {
     const box = this.canvas.getBoundingClientRect();
     const x = (clientX - box.x) * this.canvas.width / box.width;
     const y = (clientY - box.y) * this.canvas.height / box.height;
-    return { x: (x - this.origin.x) / this.scale, y: (this.origin.y - y) / this.scale };
+    return this.camera.unproject({ x, y });
   }
 
   updateHolds(holds: readonly Hold[]): void {
+    this.camera.setBounds(holds.reduce((bounds, hold) => {
+      const radius = Math.hypot(hold.size.x, hold.size.y);
+      return {
+        minX: Math.min(bounds.minX, hold.position.x - radius), maxX: Math.max(bounds.maxX, hold.position.x + radius),
+        minY: Math.min(bounds.minY, hold.position.y - radius), maxY: Math.max(bounds.maxY, hold.position.y + radius),
+      };
+    }, { minX: WORLD.minX, maxX: WORLD.maxX, minY: WORLD.minY, maxY: WORLD.maxY }));
     const layer = this.background.getContext('2d')!;
     this.wall(layer);
     const quality = this.qualityLayer.getContext('2d')!;
@@ -115,18 +145,36 @@ export class Renderer {
     quality.globalAlpha = 1;
   }
 
-  draw(sim: Simulation, selected: Limb, aim: Preview, view: Overlays): void {
+  draw(sim: Simulation, selected: Limb, aim: Preview, view: Overlays, queued: readonly { limb: Limb; preview: Preview; order: number | null }[]): void {
     const ctx = this.ctx;
+    ctx.fillStyle = '#655e50';
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const pivot = this.camera.project({ x: 0, y: 0 });
+    const ratio = this.camera.scale / this.scale;
+    ctx.save();
+    ctx.translate(pivot.x - this.origin.x * ratio, pivot.y - this.origin.y * ratio);
+    ctx.scale(ratio, ratio);
     ctx.drawImage(this.background, 0, 0);
     if (view.quality) ctx.drawImage(this.qualityLayer, 0, 0);
-    if (sim.phase === 'Climbing' && !sim.motion) this.drawAim(aim, selected, view);
+    if (this.camera.mode === 'follow' && sim.phase === 'Climbing' && !sim.motion) {
+      this.drawAim(aim, selected, view);
+      if (view.targets) for (const { limb, preview, order } of queued) {
+        const at = this.project(preview.target);
+        const color = LIMB_COLOR[limb];
+        pixelRect(ctx, at.x - 4, at.y - 4, 8, 1, color);
+        pixelRect(ctx, at.x - 4, at.y + 3, 8, 1, color);
+        pixelRect(ctx, at.x - 4, at.y - 3, 1, 6, color);
+        pixelRect(ctx, at.x + 3, at.y - 3, 1, 6, color);
+        if (order) label(ctx, String(order), { x: at.x + 8, y: at.y - 6 }, OUTLINE);
+      }
+    }
     this.drawActor(sim.rig, view.bones);
     if (view.preferred) for (const hold of sim.wall.holds) this.arrow(this.project(hold.position), hold.preferredDirection, 15, '#553b71');
     for (const id of LIMBS) {
       const state = sim.limbs[id];
       const p = this.project(sim.rig.limbs[id].end);
       const color = state.phase === 'Slipping' ? '#f45342' : LIMB_COLOR[id];
-      if (id === selected || state.phase === 'Slipping') {
+      if ((id === selected && this.camera.mode === 'follow') || state.phase === 'Slipping') {
         pixelRect(ctx, p.x - 5, p.y - 5, 10, 1, color);
         pixelRect(ctx, p.x - 5, p.y + 4, 10, 1, color);
         pixelRect(ctx, p.x - 5, p.y - 4, 1, 8, color);
@@ -148,9 +196,10 @@ export class Renderer {
       pixelRect(ctx, mass.x, mass.y - 5, 1, 11, OUTLINE);
       pixelRect(ctx, mass.x - 1, mass.y - 1, 3, 3, '#d9de86');
     }
+    ctx.restore();
     if (view.gravity) {
-      this.arrow({ x: 33, y: 215 }, sim.loads.gravity, 26, '#734a3e');
-      label(ctx, 'G', { x: 24, y: 213 }, '#624337');
+      this.arrow({ x: 27, y: this.canvas.height - 52 }, sim.loads.gravity, 24, '#b64e3b');
+      label(ctx, 'G', { x: 18, y: this.canvas.height - 54 }, '#3a3128');
     }
   }
 
@@ -172,7 +221,7 @@ export class Renderer {
   }
 
   private wall(ctx: CanvasRenderingContext2D): void {
-    pixelRect(ctx, 0, 0, this.canvas.width, this.canvas.height, '#af9779');
+    pixelRect(ctx, 0, 0, TEXTURE.width, TEXTURE.height, '#af9779');
     const panel = (xy: number[][], color: string) => poly(ctx, xy.map(([x, y]) => ({ x, y })), color);
     panel([[0, 0], [101, 27], [105, 204], [42, 273], [0, 273]], '#aa8d72');
     panel([[0, 0], [190, 0], [221, 24], [142, 57], [101, 27]], '#d0b491');

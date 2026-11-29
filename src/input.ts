@@ -8,6 +8,7 @@ import type { Simulation } from './simulation.ts';
 
 const keys: Record<string, Vec2> = { ArrowUp: { x: 0, y: 1 }, ArrowDown: { x: 0, y: -1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 } };
 type Nodes = { stick: HTMLDivElement; range: HTMLInputElement; charge: HTMLButtonElement; canvas: HTMLCanvasElement };
+type Hooks = { enabled: () => boolean; changed: () => void; confirm: (intent: PlayerIntent, fromCharge: boolean) => boolean };
 
 export class InputController {
   selected: Limb = 'rightHand';
@@ -16,16 +17,16 @@ export class InputController {
   adjust = false;
   private sim: Simulation;
   private nodes: Nodes;
-  private changed: () => void;
+  private hooks: Hooks;
   private chargeState: { key: 'space' | number; previous: number; time: number } | null = null;
   private arrows = new Set<string>();
   private aiming: number | null = null;
   private dragging: { id: number; start: Vec2; previous: Vec2 } | null = null;
 
-  constructor(sim: Simulation, renderer: Renderer, nodes: Nodes, changed: () => void) {
+  constructor(sim: Simulation, renderer: Renderer, nodes: Nodes, hooks: Hooks) {
     this.sim = sim;
     this.nodes = nodes;
-    this.changed = changed;
+    this.hooks = hooks;
     const { canvas, stick, charge, range } = nodes;
     range.addEventListener('input', () => {
       this.cancelCharge();
@@ -33,7 +34,7 @@ export class InputController {
       this.changed();
     });
     stick.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || this.aiming !== null) return;
+      if (event.button !== 0 || this.aiming !== null || !this.hooks.enabled()) return;
       event.preventDefault();
       this.aiming = event.pointerId;
       stick.setPointerCapture(event.pointerId);
@@ -45,23 +46,24 @@ export class InputController {
     });
 
     canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || this.dragging) return;
+      if (event.button !== 0 || this.dragging || !this.hooks.enabled()) return;
       event.preventDefault();
-      this.dragging = { id: event.pointerId, start: renderer.unproject(event.clientX, event.clientY), previous: this.direction };
+      this.dragging = { id: event.pointerId, start: { x: event.clientX, y: event.clientY }, previous: this.direction };
       canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener('pointermove', (event) => {
       if (this.dragging?.id !== event.pointerId) return;
-      const point = renderer.unproject(event.clientX, event.clientY);
-      this.aim(point.x - this.dragging.start.x, point.y - this.dragging.start.y, 0.03);
+      this.aim(event.clientX - this.dragging.start.x, this.dragging.start.y - event.clientY, 5);
     });
     canvas.addEventListener('pointerup', (event) => {
       if (this.dragging?.id !== event.pointerId) return;
-      const point = renderer.unproject(event.clientX, event.clientY);
-      if (Math.hypot(point.x - this.dragging.start.x, point.y - this.dragging.start.y) <= 0.035) {
+      const dx = event.clientX - this.dragging.start.x;
+      const dy = this.dragging.start.y - event.clientY;
+      if (Math.hypot(dx, dy) <= 5) {
+        const point = renderer.unproject(event.clientX, event.clientY);
         const end = sim.rig.limbs[this.selected].end;
         this.aim(point.x - end.x, point.y - end.y, 0.025);
-      } else this.aim(point.x - this.dragging.start.x, point.y - this.dragging.start.y, 0.03);
+      } else this.aim(dx, dy, 5);
       this.dragging = null;
     });
     for (const name of ['pointercancel', 'lostpointercapture'] as const) canvas.addEventListener(name, (event) => {
@@ -80,11 +82,11 @@ export class InputController {
     for (const name of ['pointercancel', 'lostpointercapture'] as const) charge.addEventListener(name, (event) => {
       if (this.chargeState?.key === event.pointerId) this.cancelCharge();
     });
-    charge.addEventListener('click', (event) => { if (event.detail === 0) this.fire(); });
+    charge.addEventListener('click', (event) => { if (event.detail === 0) this.fire(true); });
 
     window.addEventListener('keydown', (event) => this.keydown(event));
     window.addEventListener('keyup', (event) => this.keyup(event));
-    window.addEventListener('blur', () => { this.arrows.clear(); this.cancelCharge(); this.dragging = null; this.aiming = null; });
+    window.addEventListener('blur', () => this.clearGestures());
   }
 
   intent(): PlayerIntent { return { limb: this.selected, direction: this.direction, force: this.force, adjust: this.adjust }; }
@@ -104,15 +106,16 @@ export class InputController {
     this.changed();
   }
 
-  fire(): boolean {
-    const worked = this.sim.execute(this.intent());
+  fire(fromCharge = false): boolean {
+    if (!this.hooks.enabled()) return false;
+    const worked = this.hooks.confirm(this.intent(), fromCharge);
     this.changed();
     return worked;
   }
 
   update(now: number): void {
     if (!this.chargeState) return;
-    if (this.sim.paused || this.sim.phase !== 'Climbing') { this.cancelCharge(); return; }
+    if (!this.hooks.enabled() || this.sim.paused || this.sim.phase !== 'Climbing') { this.cancelCharge(); return; }
     const next = clamp01((now - this.chargeState.time) / (MOVE.chargeSeconds * 1000));
     if (Math.abs(next - this.force) < 0.009) return;
     this.force = next;
@@ -125,6 +128,21 @@ export class InputController {
     this.chargeState = null;
     this.changed();
   }
+
+  clearGestures(): void {
+    const held = this.chargeState?.key;
+    this.cancelCharge();
+    this.arrows.clear();
+    const aim = this.aiming;
+    const drag = this.dragging;
+    this.aiming = null;
+    this.dragging = null;
+    if (typeof held === 'number' && this.nodes.charge.hasPointerCapture(held)) this.nodes.charge.releasePointerCapture(held);
+    if (aim !== null && this.nodes.stick.hasPointerCapture(aim)) this.nodes.stick.releasePointerCapture(aim);
+    if (drag && this.nodes.canvas.hasPointerCapture(drag.id)) this.nodes.canvas.releasePointerCapture(drag.id);
+  }
+
+  private changed(): void { this.hooks.changed(); }
 
   private aim(x: number, y: number, deadzone: number): void {
     if (Math.hypot(x, y) < deadzone) return;
@@ -139,7 +157,7 @@ export class InputController {
   }
 
   private beginCharge(key: 'space' | number): boolean {
-    if (this.sim.paused || this.sim.phase !== 'Climbing' || this.sim.motion || this.chargeState) return false;
+    if (!this.hooks.enabled() || this.sim.paused || this.sim.phase !== 'Climbing' || this.sim.motion || this.chargeState) return false;
     this.chargeState = { previous: this.force, key, time: performance.now() };
     this.force = 0;
     this.changed();
@@ -151,7 +169,7 @@ export class InputController {
     this.update(performance.now());
     if (!this.chargeState) return;
     this.chargeState = null;
-    this.fire();
+    this.fire(true);
   }
 
   private aimKeys(): void {
@@ -162,6 +180,7 @@ export class InputController {
   }
 
   private keydown(event: KeyboardEvent): void {
+    if (!this.hooks.enabled()) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLElement && event.target.isContentEditable) return;
     const buttonAction = event.target instanceof HTMLButtonElement && !event.target.matches('[data-limb]');
     if (keys[event.key]) {

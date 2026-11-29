@@ -7,69 +7,74 @@
   <title>攀岩实验场 · 抱石核心测试</title>
 </head>
 <body>
-  <main class="shell">
-    <header class="hero">
-      <div>
-        <div class="eyebrow"><span class="mark" aria-hidden="true"></span> BOULDERING LAB <span class="version">V0.1</span></div>
-        <h1>攀岩实验场</h1>
-        <p>控制四肢的方向与发力，观察接触、负荷和体力变化。</p>
+  <main class="shell" id="game" data-overview="true">
+    <header class="hud">
+      <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
+      <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢体力"></div>
+      <div class="hud-end">
+        <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
+        <div class="hud-buttons"><button id="overview" aria-pressed="true">全墙</button><button id="pause" aria-pressed="false">暂停</button><button id="reset">重置</button><button id="debug-open">调试</button></div>
       </div>
-      <div class="hero-actions"><button id="pause" class="secondary" aria-pressed="false">暂停模拟</button><button id="reset" class="secondary">重置姿态</button></div>
     </header>
 
-    <div class="workspace">
-      <section class="card stage" aria-labelledby="wall-title">
-        <header class="card-header"><h2 id="wall-title">测试岩墙</h2><div class="stage-tools"><span id="wall-type" class="pill">垂直墙 · 0°</span><label class="check"><input type="checkbox" id="bones">骨骼</label></div></header>
-        <div class="screen">
-          <canvas id="wall-canvas" width="360" height="292" aria-label="测试岩墙，可点选或拖动以设置出手方向"></canvas>
-          <div class="canvas-hud"><span id="sim-state">四点支撑</span><span id="sim-time">0.0s</span></div>
-          <div class="canvas-key" aria-hidden="true"><i></i> 预览落点 <i></i> 重心</div>
+    <div class="arena">
+      <section class="aim-zone pane" aria-labelledby="aim-title">
+        <div class="zone-heading"><h2 id="aim-title">方向</h2><output id="direction-value">34°</output></div>
+        <div class="preview-readout" aria-label="动作预览">
+          <div><span>移动</span><strong id="preview-distance">—</strong></div>
+          <div><span>岩点</span><strong id="preview-hold">—</strong></div>
+          <div><span>姿态</span><strong id="preview-status">预览</strong></div>
         </div>
-        <div class="stage-foot"><span id="notice" aria-live="polite">拖方向摇杆瞄准，再蓄力出手。</span><strong id="sim-fps">— FPS</strong></div>
+        <div id="stick" class="stick" aria-label="360 度方向摇杆，可使用键盘方向键" role="application" tabindex="0"><span></span></div>
+        <div class="aim-help">摇杆或点岩墙瞄准</div>
       </section>
 
-      <div class="sidebar">
-      <section class="card cockpit" aria-labelledby="controls-title">
-        <header class="card-header"><h2 id="controls-title">动作控制</h2><span class="pill" id="selected-limb">右手</span></header>
-        <div class="cockpit-body">
-          <div class="limb-choice" role="group" aria-label="选择肢体">
-            <button data-limb="leftHand" aria-pressed="false"><i class="limb-dot"></i>左手 <kbd>1</kbd></button>
-            <button data-limb="rightHand" aria-pressed="true"><i class="limb-dot"></i>右手 <kbd>2</kbd></button>
-            <button data-limb="leftFoot" aria-pressed="false"><i class="limb-dot"></i>左脚 <kbd>3</kbd></button>
-            <button data-limb="rightFoot" aria-pressed="false"><i class="limb-dot"></i>右脚 <kbd>4</kbd></button>
-          </div>
-          <div class="aim-tools">
-            <div class="stick-section">
-              <span class="field-label">出手方向 <output id="direction-value">↑</output></span>
-              <div id="stick" class="stick" aria-label="360 度方向摇杆，可使用键盘方向键" role="application" tabindex="0"><span></span></div>
-            </div>
-            <div class="force-section">
-              <label class="field-label" for="force-range">力度 <output id="force-value">45%</output></label>
-              <input id="force-range" type="range" min="0" max="100" step="1" value="45">
-              <button id="charge" class="charge" type="button" title="按住蓄力，松开执行。键盘可使用空格">按住蓄力</button>
-              <button id="execute" class="primary" type="button">执行动作</button>
-            </div>
-          </div>
-          <div class="preview-readout" aria-label="动作预览">
-            <div><span>预计移动</span><strong id="preview-distance">—</strong></div>
-            <div><span>可能接触</span><strong id="preview-hold">—</strong></div>
-            <div><span>姿态判定</span><strong id="preview-status">—</strong></div>
-          </div>
-          <div class="mode-actions">
-            <button id="adjust" aria-pressed="false">微调接触</button>
-            <button id="rest" aria-pressed="false">恢复标记</button>
-            <button id="release" class="danger">释放肢体</button>
-          </div>
-          <p class="aim-help">点按岩墙可瞄准，十字标记是预计落点。</p>
-          <p class="keyboard">方向键瞄准 · 空格蓄力 · Enter 执行</p>
+      <section class="stage" aria-label="游戏岩墙">
+        <canvas id="wall-canvas" width="640" height="360" aria-label="测试岩墙，可点按或拖动以设置出手方向"></canvas>
+        <div class="wall-tags"><span id="wall-title">动作测试岩墙</span><span id="sim-state">全墙预览</span></div>
+        <div class="wall-message" id="notice" aria-live="polite">查看全墙后开始攀爬。</div>
+      </section>
+
+      <section class="action-zone pane" aria-labelledby="controls-title">
+        <div class="zone-heading"><h2 id="controls-title">动作</h2><span id="selected-limb">右手</span></div>
+        <div class="limb-choice" role="group" aria-label="选择肢体">
+          <button data-limb="leftHand" aria-pressed="false"><i class="limb-dot"></i>左手 <kbd>1</kbd></button>
+          <button data-limb="rightHand" aria-pressed="true"><i class="limb-dot"></i>右手 <kbd>2</kbd></button>
+          <button data-limb="leftFoot" aria-pressed="false"><i class="limb-dot"></i>左脚 <kbd>3</kbd></button>
+          <button data-limb="rightFoot" aria-pressed="false"><i class="limb-dot"></i>右脚 <kbd>4</kbd></button>
+        </div>
+        <div class="force-section">
+          <label class="field-label" for="force-range">力度 <output id="force-value">45%</output></label>
+          <input id="force-range" type="range" min="0" max="100" step="1" value="45">
+        </div>
+        <div class="plan-modes" role="group" aria-label="动作模式">
+          <button data-mode="single" aria-pressed="true">单肢</button><button data-mode="sync" aria-pressed="false">同步</button><button data-mode="sequence" aria-pressed="false">顺序</button>
+        </div>
+        <div class="plan-line" id="plan-line" hidden><output id="plan-entries" aria-live="polite"></output><button id="clear-plan" type="button">清空</button></div>
+        <div class="execute-actions">
+          <button id="charge" class="charge" type="button">蓄力</button><button id="record" type="button" hidden>录入</button><button id="execute" class="primary" type="button">执行</button>
+        </div>
+        <div class="mode-actions">
+          <button id="adjust" aria-pressed="false">微调</button><button id="rest" aria-pressed="false">恢复</button><button id="release" class="danger">释放</button>
+        </div>
+        <div class="overview-sheet" id="overview-sheet">
+          <strong>线路预览</strong><span id="overview-summary">完整测试岩墙</span><button id="begin" class="primary" type="button">开始攀爬</button>
         </div>
       </section>
-      <section class="card telemetry" aria-labelledby="effort-title">
-        <header class="card-header"><h2 id="effort-title">四肢体力与负荷</h2><span id="global-state" class="pill">—</span></header>
-        <div id="limb-metrics" class="limb-metrics"></div>
-      </section>
-      </div>
     </div>
+  </main>
+
+  <div id="rotate-prompt" class="rotate-prompt" role="dialog" aria-modal="true" aria-labelledby="rotate-title" hidden>
+    <div class="rotate-card"><span class="rotate-icon" aria-hidden="true"></span><h2 id="rotate-title">请横过手机</h2><p id="rotate-help">横屏后可以双手同时操作摇杆和动作按钮。</p><button id="try-landscape" class="primary" type="button">尝试切换横屏</button></div>
+  </div>
+
+  <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
+    <header class="debug-header"><h2 id="debug-title">攀岩调试</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
+    <p class="keyboard">1–4 选肢体 · 方向键瞄准 · 空格蓄力 · Enter 执行</p>
+    <section class="card telemetry" aria-labelledby="effort-title">
+      <header class="card-header"><h2 id="effort-title">四肢负荷</h2></header>
+      <div id="limb-details" class="limb-details"></div>
+    </section>
 
     <section class="card readouts" aria-labelledby="readouts-title">
       <header class="card-header"><h2 id="readouts-title">实时计算</h2></header>
@@ -77,7 +82,7 @@
       <details class="force-details">
         <summary>查看受力向量与关节角度</summary>
         <div class="overlay-controls" role="group" aria-label="调试画布叠层">
-          <label class="check"><input id="draw-targets" type="checkbox" checked>IK 目标</label><label class="check"><input id="draw-com" type="checkbox" checked>重心</label><label class="check"><input id="draw-gravity" type="checkbox">重力</label><label class="check"><input id="draw-support" type="checkbox">实际支撑力</label><label class="check"><input id="draw-preferred" type="checkbox">最佳受力方向</label><label class="check"><input id="draw-quality" type="checkbox">接触质量区域</label><label class="check"><input id="draw-range" type="checkbox" checked>可达范围</label>
+          <label class="check"><input id="bones" type="checkbox">骨骼</label><label class="check"><input id="draw-targets" type="checkbox" checked>IK 目标</label><label class="check"><input id="draw-com" type="checkbox" checked>重心</label><label class="check"><input id="draw-gravity" type="checkbox">重力</label><label class="check"><input id="draw-support" type="checkbox">实际支撑力</label><label class="check"><input id="draw-preferred" type="checkbox">最佳受力方向</label><label class="check"><input id="draw-quality" type="checkbox">接触质量区域</label><label class="check"><input id="draw-range" type="checkbox" checked>可达范围</label>
         </div>
         <div class="force-scroll" tabindex="0" aria-label="受力明细，可横向滚动"><table><thead><tr><th>肢体</th><th>状态 / 岩点</th><th>目标 XYZ</th><th>实际末端 XYZ</th><th>接触 XYZ</th><th>基础质量</th><th>位置质量</th><th>最佳方向 XYZ</th><th>实际方向 XYZ</th><th>方向偏差</th><th>方向系数</th><th>支撑力 XYZ</th><th>关节角</th><th>肌肉负荷</th><th>体力 / 秒</th><th>失稳值</th></tr></thead><tbody id="force-rows"></tbody></table></div>
       </details>
@@ -96,6 +101,7 @@
           <div><h3>能力属性</h3><div id="ability-fields" class="fields"></div></div>
           <div><h3>身体参数</h3><div id="body-fields" class="fields"></div></div>
           <div class="form-actions"><button class="primary" type="submit">应用并重置姿态</button><button id="default-profile" type="button">恢复默认参数</button></div>
+          <div id="profile-note" role="status"></div>
         </form>
       </details>
       <details class="profile">
@@ -108,7 +114,7 @@
         </form>
       </details>
     </section>
-  </main>
+  </dialog>
   <noscript>启用 JavaScript 后即可操作攀岩实验场。</noscript>
   <script type="module" src="/src/main.ts"></script>
 </body>
