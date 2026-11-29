@@ -1,5 +1,5 @@
 import { POSE, RIG, WORLD } from './config.ts';
-import { add, blend, clamp, distance, mix, rad, scale, v } from './math.ts';
+import { add, blend, clamp, distance, finitePoint, mix, rad, scale, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { Abilities, Body, LimbMap, Pose } from './model.ts';
@@ -17,6 +17,7 @@ export function boundedPose(pose: Pose): Pose {
 }
 
 export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets: Targets): boolean {
+  if (!finitePoint(pose.pelvis) || !Number.isFinite(pose.lean) || !Number.isFinite(pose.pitch)) return false;
   const bodyFrame = frame(pose, body);
   if (Math.min(bodyFrame.pelvis.z, bodyFrame.chest.z, bodyFrame.head.z) < RIG.bodyThickness * bodyFrame.size) return false;
   return LIMBS.every((id) => {
@@ -26,6 +27,7 @@ export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets:
 }
 
 export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets): { pose: Pose; limited: boolean } {
+  if (!finitePoint(to.pelvis) || !Number.isFinite(to.lean) || !Number.isFinite(to.pitch)) return { pose: from, limited: true };
   const target = boundedPose(to);
   const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)), Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)));
   for (let i = 1; i <= slices; i++) {

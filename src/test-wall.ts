@@ -15,6 +15,7 @@ function hold(id: string, type: HoldType, x: number, y: number, z: number, optio
 
 export const TEST_WALL: WallLayout = {
   label: '动作测试岩墙',
+  regionId: 'test-wall',
   initialPose: DEFAULT_VIEW,
   initialContacts: {
     leftHand: { holdId: 'J01', local: { x: 0, y: 0 } },

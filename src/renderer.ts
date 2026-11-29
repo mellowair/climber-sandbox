@@ -4,6 +4,7 @@ import { positionQuality } from './holds.ts';
 import { clamp, length, rad, rotateZ, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
+import { gravityDirection } from './wall-geometry.ts';
 import type { Hold, HoldType, Limb } from './model.ts';
 import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
@@ -20,7 +21,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; support: boolean; preferred: boolean; quality: boolean; range: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; quality?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -157,7 +158,13 @@ export class Renderer {
     ctx.drawImage(this.background, 0, 0);
     if (view.quality) ctx.drawImage(this.qualityLayer, 0, 0);
     this.drawActor(sim.rig, view.bones);
-    if (view.preferred) for (const hold of sim.wall.holds) this.arrow(this.project(hold.position), hold.preferredDirection, 15, '#553b71');
+    if (view.contacts) {
+      const fixed = Object.values(sim.anchors()).map((point) => this.project(point));
+      for (const [i, from] of fixed.entries()) {
+        for (const to of fixed.slice(i + 1)) line(ctx, from, to, 1, '#507555');
+        pixelRect(ctx, from.x - 3, from.y - 3, 7, 7, '#c6d591');
+      }
+    }
     for (const id of LIMBS) {
       const state = sim.limbs[id];
       const p = this.project(sim.rig.limbs[id].end);
@@ -176,9 +183,24 @@ export class Renderer {
           pixelRect(ctx, target.x, target.y - 3, 1, 7, color);
         }
       }
-      if (view.support && state.contact) this.arrow(this.project(state.contact.point), sim.loads.forces[id], Math.min(53, 9 + length(sim.loads.forces[id]) * 0.68), '#1d5750');
     }
     if (aim && this.camera.mode === 'follow' && sim.phase === 'Climbing') this.drawAim(aim, selected, view);
+    else if (view.bones && view.range) {
+      const { root, maxReach, end } = sim.rig.limbs[selected];
+      const { x, y } = this.project(root);
+      const radius = Math.sqrt(Math.max(0, maxReach ** 2 - (root.z - end.z) ** 2)) * this.scale;
+      ctx.save();
+      ctx.setLineDash([3, 4]);
+      ctx.strokeStyle = '#41685e';
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (view.mass) for (const part of sim.rig.massPoints) {
+      const { x, y } = this.project(part.position);
+      pixelRect(ctx, x - 1, y - 1, 3, 3, '#e9ab69');
+    }
     if (view.com) {
       const mass = this.project(sim.rig.centerOfMass);
       pixelRect(ctx, mass.x - 5, mass.y, 11, 1, OUTLINE);
@@ -187,7 +209,7 @@ export class Renderer {
     }
     ctx.restore();
     if (view.gravity) {
-      this.arrow({ x: 27, y: this.canvas.height - 52 }, sim.loads.gravity, 24, '#b64e3b');
+      this.arrow({ x: 27, y: this.canvas.height - 52 }, gravityDirection(sim.wallAngle), 24, '#b64e3b');
       label(ctx, 'G', { x: 18, y: this.canvas.height - 54 }, '#3a3128');
     }
   }

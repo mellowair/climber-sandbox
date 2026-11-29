@@ -14,7 +14,10 @@ export const DEFAULT_BODY: Body = {
 
 export const WORLD = { minX: -1.42, maxX: 1.42, minY: 0, maxY: 2.58, minWallDeg: -45, maxWallDeg: 90, initialWallDeg: 0 };
 export const CLOCK = { stepsPerSecond: 30, maxStepsPerFrame: 5 };
-export const MASS = { head: 0.10, torso: 0.50, arm: 0.05, leg: 0.15, upper: 0.52, lower: 0.35, end: 0.13 };
+export const MASS = {
+  head: 0.10, torso: 0.50, arm: 0.05, leg: 0.15, upper: 0.52, lower: 0.35, end: 0.13,
+  pelvisShare: 0.25, headCenter: 1, torsoCenter: 0.49 / 0.75, upperCenter: 0.48, lowerCenter: 0.47, endCenter: 0.5,
+};
 export const RIG = {
   shoulderHalf: 0.183, hipHalf: 0.105, torso: 0.468, neck: 0.156, palm: 0.075, foot: 0.115,
   bodyThickness: 0.083, reachTolerance: 0.00001, flexibilityNeutral: 60, flexibilityRange: 0.15,
@@ -26,6 +29,17 @@ export const POSE = {
   depthInertia: 0.055, depthSpring: 0.0075, searchStep: [0.045, 0.085, 0.15, 0.235, 0.32],
   positionTolerance: 0.00005, pathSpaceStep: 0.024, leanCost: 0.65, depthCost: 0.9,
   manualStep: 0.028, manualLean: 3, pitchOnOverhang: 9, pitchFollow: 0.12, leanFollow: 0.16, searchDepth: 0.065,
+};
+
+export const POSE_STAGE = {
+  contactTolerance: 0.00001, boneTolerance: 0.0000001, jointTolerance: 0.000001,
+  maxCandidates: 420, tickCandidates: 28, tickRadius: 0.028, tickDepth: 0.018,
+  prepareSeconds: 1 / CLOCK.stepsPerSecond, settleSeconds: 2 / CLOCK.stepsPerSecond,
+  maxPelvisStep: 0.065, maxEndpointStep: 0.14, maxJointStep: 0.16,
+  maxAngleStep: 7, pathSubdivisions: 5,
+  follow: 0.24, forceFollow: 0.08, angleVariants: [0, -9, 9, -17, 17],
+  referenceHoldDepth: 0.08, depthSensitivity: 0.32, wallDepthInfluence: 0.022,
+  cost: { position: 4, rotation: 0.55, depth: 1.6, joint: 0.33, direction: 0.25 },
 };
 
 export const MOVE = {

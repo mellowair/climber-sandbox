@@ -72,6 +72,7 @@ export type LimbState = {
 export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean };
 export type WallLayout = {
   label: string;
+  regionId?: string;
   holds: readonly Hold[];
   initialPose: Pose;
   initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;

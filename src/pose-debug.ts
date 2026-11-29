@@ -1,0 +1,81 @@
+import { deg } from './math.ts';
+import type { Vec3 } from './math.ts';
+import { limbMap, LIMBS } from './model.ts';
+import type { Limb } from './model.ts';
+import { drawPoseSide } from './pose-side.ts';
+import { poseFailureText } from './pose-solver.ts';
+import { LIMB_LABELS } from './simulation.ts';
+import type { PoseActionPhase, Simulation } from './simulation.ts';
+
+const phaseText: Record<PoseActionPhase, string> = {
+  Preparing: '准备', Detaching: '解除原接触', Moving: '肢体移动', Following: '身体跟随', Contact: '确认接触', Settling: '稳定姿态',
+};
+const assign = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
+const vector = (point: Vec3, precision = 3) => [point.x, point.y, point.z].map((n) => n.toFixed(precision)).join(' / ');
+
+export function mountPoseDebug(sim: Simulation) {
+  const metrics = document.querySelector('#physics-metrics')!;
+  const rows = document.querySelector('#force-rows')!;
+  const canvas = document.querySelector<HTMLCanvasElement>('#pose-side')!;
+  const input = (id: string) => document.querySelector<HTMLInputElement>(id)!;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-debug-reach]')) {
+    button.addEventListener('click', () => {
+      const limb = input('#debug-limb').value as Limb;
+      sim.debugReach(limb, { x: input('#reach-x').valueAsNumber, y: input('#reach-y').valueAsNumber, z: input('#reach-z').valueAsNumber },
+        button.dataset.debugReach === 'grip' ? 'grip' : 'free');
+    });
+  }
+  const labels = ['骨盆 XYZ · m', '重心 XYZ · m', '重心速度 · m/s', '躯干 XYZ · m', '骨盆 / 肩部 / 重心 Z · m',
+    '墙角 / 横倾 / 俯仰', '重力方向 XYZ', '接触 / 支撑轴', '当前姿态', '最近求解', '最大骨长 / 接触误差 · m', '最大关节误差 · rad'];
+  const outputs = labels.map((label) => {
+    const block = document.createElement('div');
+    const caption = document.createElement('span');
+    const output = document.createElement('strong');
+    caption.textContent = label;
+    output.dataset.metric = label;
+    block.append(caption, output);
+    metrics.append(block);
+    return output;
+  });
+  const cells = limbMap((id) => {
+    const row = document.createElement('tr');
+    const label = document.createElement('th');
+    label.textContent = LIMB_LABELS[id];
+    label.scope = 'row';
+    const values = Array.from({ length: 10 }, () => document.createElement('td'));
+    row.append(label, ...values);
+    rows.append(row);
+    return values;
+  });
+
+  return (fps: number) => {
+    const posture = sim.posture;
+    const check = sim.checkCurrentPose();
+    const report = sim.poseReport;
+    const phase = sim.motion?.stage;
+    const error = Math.max(0, ...Object.values(check.contactErrors));
+    const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
+      [posture.depths.pelvis, posture.depths.shoulders[0], posture.depths.center].map((n) => n.toFixed(3)).join(' / '),
+      [posture.wallAngle, deg(posture.lean), deg(posture.pitch)].map((n) => n.toFixed(1) + '°').join(' / '),
+      vector(posture.gravity), `${posture.contacts.length} / ${posture.axes.length}`,
+      check.reason ? poseFailureText[check.reason] : phase ? '可行 · ' + phaseText[phase] : '可行',
+      report ? `${report.reason ? poseFailureText[report.reason] : '通过'} · ${report.milliseconds.toFixed(2)} ms · ${report.candidates} 候选 · Δ ${report.displacement.toFixed(3)} m` : '—',
+      `${check.boneError.toExponential(1)} / ${error.toExponential(1)}`, check.jointError.toExponential(1)];
+    outputs.forEach((output, index) => assign(output, values[index]));
+    for (const id of LIMBS) {
+      const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];
+      const contact = sim.limbs[id].contact;
+      const target = sim.motion?.trajectories.find((item) => item.id === id)?.to ?? contact?.point ?? sim.limbs[id].point;
+      const data = [contact?.hold.id ?? state, vector(target), vector(end), vector(root), vector(joint), vector(wrist),
+        lengths.map((n) => n.toFixed(4)).join(' / '), `${(extension * 100).toFixed(1)}% · ${minReach.toFixed(3)}–${maxReach.toFixed(3)} m`,
+        `${deg(baseAngle).toFixed(1)}° / ${deg(bend).toFixed(1)}°`, check.contactErrors[id]?.toExponential(1) ?? '—'];
+      cells[id].forEach((cell, index) => assign(cell, data[index]));
+    }
+    assign(document.querySelector('#sim-fps')!, fps ? `${Math.round(fps)} FPS` : '— FPS');
+    const state = document.querySelector<HTMLElement>('#global-state')!;
+    assign(state, check.feasible ? '姿态可行' : '姿态异常');
+    state.dataset.tone = check.feasible ? 'normal' : 'warn';
+    drawPoseSide(canvas, sim, { com: input('#draw-com').checked, mass: input('#draw-mass').checked,
+      gravity: input('#draw-gravity').checked, contacts: input('#draw-contacts').checked, bones: input('#bones').checked });
+  };
+}

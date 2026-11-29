@@ -10,7 +10,7 @@
   <main class="shell" id="game" data-overview="true">
     <header class="hud">
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
-      <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢体力"></div>
+      <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢接触状态"></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
         <div class="hud-buttons"><button id="debug-open">调试</button></div>
@@ -57,27 +57,30 @@
   </div>
 
   <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
-    <header class="debug-header"><h2 id="debug-title">攀岩调试</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
+    <header class="debug-header"><h2 id="debug-title">V0.2 姿态调试</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
     <p class="keyboard">方向键瞄准 · 按住 1–4 蓄力 · 松开出手</p>
     <div class="debug-actions">
-      <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="reset" type="button">重置姿态</button>
+      <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="pose-step" type="button">单步 1/30 秒</button><button id="reset" type="button">重置姿态</button>
       <label for="debug-limb">调试肢体</label><select id="debug-limb"><option value="leftHand">左手</option><option value="rightHand" selected>右手</option><option value="leftFoot">左脚</option><option value="rightFoot">右脚</option></select>
-      <button id="rest" type="button" aria-pressed="false">恢复标记</button><button id="release" type="button" class="danger">释放接触</button><span id="debug-action-note" role="status"></span>
+      <button id="release" type="button" class="danger">释放接触</button><span id="debug-action-note" role="status"></span>
     </div>
     <section class="card telemetry" aria-labelledby="effort-title">
-      <header class="card-header"><h2 id="effort-title">四肢负荷</h2></header>
+      <header class="card-header"><h2 id="effort-title">肢体接触</h2></header>
       <div id="limb-details" class="limb-details"></div>
     </section>
 
     <section class="card readouts" aria-labelledby="readouts-title">
-      <header class="card-header"><h2 id="readouts-title">实时计算</h2></header>
-      <div class="physics-metrics" id="physics-metrics"></div>
+      <header class="card-header"><h2 id="readouts-title">实时姿态</h2></header>
+      <div class="pose-readouts">
+        <div class="physics-metrics" id="physics-metrics"></div>
+        <figure class="pose-side"><canvas id="pose-side" width="250" height="168" aria-label="重力对齐的岩墙与人物侧视图"></canvas><figcaption>侧视 · 浅线标记离墙距离</figcaption></figure>
+      </div>
+      <div class="overlay-controls" role="group" aria-label="姿态叠层">
+        <label class="check"><input id="bones" type="checkbox">骨骼</label><label class="check"><input id="draw-targets" type="checkbox" checked>IK 目标</label><label class="check"><input id="draw-com" type="checkbox" checked>重心</label><label class="check"><input id="draw-mass" type="checkbox">各部件质量中心</label><label class="check"><input id="draw-gravity" type="checkbox">重力</label><label class="check"><input id="draw-contacts" type="checkbox">接触点与支撑轴</label><label class="check"><input id="draw-range" type="checkbox" checked>可达范围</label>
+      </div>
       <details class="force-details">
-        <summary>查看受力向量与关节角度</summary>
-        <div class="overlay-controls" role="group" aria-label="调试画布叠层">
-          <label class="check"><input id="bones" type="checkbox">骨骼</label><label class="check"><input id="draw-targets" type="checkbox" checked>IK 目标</label><label class="check"><input id="draw-com" type="checkbox" checked>重心</label><label class="check"><input id="draw-gravity" type="checkbox">重力</label><label class="check"><input id="draw-support" type="checkbox">实际支撑力</label><label class="check"><input id="draw-preferred" type="checkbox">最佳受力方向</label><label class="check"><input id="draw-quality" type="checkbox">接触质量区域</label><label class="check"><input id="draw-range" type="checkbox" checked>可达范围</label>
-        </div>
-        <div class="force-scroll" tabindex="0" aria-label="受力明细，可横向滚动"><table><thead><tr><th>肢体</th><th>状态 / 岩点</th><th>目标 XYZ</th><th>实际末端 XYZ</th><th>接触 XYZ</th><th>基础质量</th><th>位置质量</th><th>最佳方向 XYZ</th><th>实际方向 XYZ</th><th>方向偏差</th><th>方向系数</th><th>支撑力 XYZ</th><th>关节角</th><th>肌肉负荷</th><th>体力 / 秒</th><th>失稳值</th></tr></thead><tbody id="force-rows"></tbody></table></div>
+        <summary>四肢关节与误差</summary>
+        <div class="force-scroll" tabindex="0" aria-label="姿态明细，可横向滚动"><table><thead><tr><th>肢体</th><th>状态 / 岩点</th><th>目标 XYZ</th><th>实际末端 XYZ</th><th>肩髋 XYZ</th><th>肘膝 XYZ</th><th>腕踝 XYZ</th><th>分段骨长 · m</th><th>伸展 / 可达</th><th>肩髋 / 肘膝</th><th>接触误差 · m</th></tr></thead><tbody id="force-rows"></tbody></table></div>
       </details>
     </section>
 
@@ -86,8 +89,15 @@
       <div class="conditions">
         <div class="condition"><label class="field-label" for="angle">墙面角度 <output id="angle-value">0°</output></label><input id="angle" type="range" min="-45" max="90" step="1" value="0"><div class="range-ends"><span>Slab −45°</span><span>屋檐 90°</span></div></div>
         <div class="condition"><label class="field-label" for="depth">骨盆离墙 Z <output id="depth-value">27.5 cm</output></label><input id="depth" type="range" min="11.5" max="90" step="0.5" value="27.5"><div class="range-ends"><span>贴近岩墙</span><button id="auto-depth" type="button">恢复自动</button></div></div>
-        <div class="condition"><span class="field-label">重心微移</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft" aria-label="向左倾斜">↶</button><button data-shift="leanRight" aria-label="向右倾斜">↷</button></div></div>
+        <div class="condition"><span class="field-label">骨盆与躯干微调</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft">左倾</button><button data-shift="leanRight">右倾</button><button data-shift="pitchIn">前倾</button><button data-shift="pitchOut">后仰</button></div></div>
       </div>
+      <details class="profile">
+        <summary>指定三维目标</summary>
+        <div class="reach-settings fields">
+          <label>X · m<input id="reach-x" type="number" step="0.01" value="-0.28"></label><label>Y · m<input id="reach-y" type="number" step="0.01" value="0.60"></label><label>Z · m<input id="reach-z" type="number" step="0.01" min="0" value="0.19"></label>
+          <button type="button" data-debug-reach="free">移至自由点</button><button type="button" data-debug-reach="grip">尝试接触岩点</button>
+        </div>
+      </details>
       <details class="profile">
         <summary>角色属性与身体参数</summary>
         <form id="profile-form">

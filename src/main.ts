@@ -1,11 +1,11 @@
 import './styles.css';
 import { FixedClock } from './clock.ts';
-import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
-import { staminaRate } from './energy.ts';
+import { DEFAULT_ABILITIES, DEFAULT_BODY, POSE, WORLD } from './config.ts';
+import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
 import { wireLandscape } from './landscape.ts';
-import { deg, length, rad, v } from './math.ts';
+import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { ABILITIES, LIMBS, limbMap } from './model.ts';
 import type { Abilities, Ability, Body, Limb, LimbPhase } from './model.ts';
@@ -18,10 +18,9 @@ import { TEST_WALL } from './test-wall.ts';
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
 const pct = (value: number) => `${Math.round(value * 100)}%`;
-const vector = (point: Vec3, precision = 2) => [point.x, point.y, point.z].map((n) => n.toFixed(precision)).join(' / ');
 const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自由', Moving: '出手', Adjusting: '微调', Slipping: '脱落中' };
 
-const sim = new Simulation(TEST_WALL);
+const sim = new Simulation(TEST_WALL, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall.holds);
@@ -45,13 +44,13 @@ const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
-const rest = get<HTMLButtonElement>('rest');
+const refreshPoseDebug = mountPoseDebug(sim);
 const release = get<HTMLButtonElement>('release');
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
-  support: get<HTMLInputElement>('draw-support'), preferred: get<HTMLInputElement>('draw-preferred'), quality: get<HTMLInputElement>('draw-quality'), range: get<HTMLInputElement>('draw-range') };
+  mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range') };
 const angle = get<HTMLInputElement>('angle');
 const depth = get<HTMLInputElement>('depth');
 const autoDepth = get<HTMLButtonElement>('auto-depth');
@@ -68,8 +67,6 @@ const wallType = get('wall-type');
 const depthValue = get('depth-value');
 const simState = get('sim-state');
 const simTime = get('sim-time');
-const simFps = get('sim-fps');
-const globalState = get('global-state');
 const poseButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-shift]'));
 
 angle.min = String(WORLD.minWallDeg);
@@ -121,15 +118,16 @@ function closeDebug(): void {
 }
 get<HTMLButtonElement>('debug-close').addEventListener('click', closeDebug);
 dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebug(); });
-rest.addEventListener('click', () => { sim.toggleRest(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
+get<HTMLButtonElement>('pose-step').addEventListener('click', () => { sim.stepPose(); previewDirty = true; });
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
 angle.addEventListener('input', () => { sim.setWallAngle(angle.valueAsNumber); previewDirty = true; });
 depth.addEventListener('input', () => { sim.setDepth(depth.valueAsNumber / 100); previewDirty = true; });
 autoDepth.addEventListener('click', () => { sim.setDepth(null); previewDirty = true; });
 const halfStep = POSE.manualStep;
-const shifts: Record<string, [Vec3, number]> = {
+const shifts: Record<string, [Vec3, number, number?]> = {
   left: [v(-halfStep), 0], right: [v(halfStep), 0], up: [v(0, halfStep), 0], down: [v(0, -halfStep), 0],
   leanLeft: [v(), rad(POSE.manualLean)], leanRight: [v(), -rad(POSE.manualLean)],
+  pitchIn: [v(), 0, -rad(POSE.manualLean)], pitchOut: [v(), 0, rad(POSE.manualLean)],
 };
 for (const button of poseButtons) button.addEventListener('click', () => { sim.shiftBody(...shifts[button.dataset.shift!]); previewDirty = true; });
 
@@ -194,39 +192,16 @@ const cards = limbMap((id) => {
   const hud = document.createElement('div');
   hud.className = 'hud-limb';
   hud.dataset.limb = id;
-  hud.innerHTML = `<div><span>${LIMB_LABELS[id]}</span><strong data-energy>100</strong></div><div class="meter" aria-hidden="true"><i></i></div>`;
+  hud.innerHTML = `<div><span>${LIMB_LABELS[id]}</span><strong data-contact>—</strong></div><div class="meter" aria-hidden="true"><i></i></div>`;
   get('limb-metrics').append(hud);
   const card = document.createElement('article');
   card.className = 'limb-stat';
   card.dataset.limb = id;
-  card.innerHTML = `<header><strong><i class="limb-dot"></i>${LIMB_LABELS[id]}</strong><span data-phase></span></header><div class="limb-load">体力 <b data-detail-energy></b> · 负荷 <b data-load></b> / 能力 <b data-capacity></b> <b data-ratio></b></div>`;
+  card.innerHTML = `<header><strong><i class="limb-dot"></i>${LIMB_LABELS[id]}</strong><span data-phase></span></header>`;
   get('limb-details').append(card);
-  const row = document.createElement('tr');
-  const label = document.createElement('th');
-  label.scope = 'row';
-  label.textContent = LIMB_LABELS[id];
-  row.append(label);
-  const cells = Array.from({ length: 15 }, () => document.createElement('td'));
-  row.append(...cells);
-  get('force-rows').append(row);
-  return { hud, card, cells, phase: card.querySelector<HTMLElement>('[data-phase]')!, energy: hud.querySelector<HTMLElement>('[data-energy]')!, meter: hud.querySelector<HTMLElement>('.meter i')!,
-    detailEnergy: card.querySelector<HTMLElement>('[data-detail-energy]')!, demand: card.querySelector<HTMLElement>('[data-load]')!, capacity: card.querySelector<HTMLElement>('[data-capacity]')!, ratio: card.querySelector<HTMLElement>('[data-ratio]')! };
+  return { hud, card, phase: card.querySelector<HTMLElement>('[data-phase]')!, contact: hud.querySelector<HTMLElement>('[data-contact]')!,
+    meter: hud.querySelector<HTMLElement>('.meter i')! };
 });
-
-function metric(label: string): HTMLElement {
-  const block = document.createElement('div');
-  const caption = document.createElement('span');
-  caption.textContent = label;
-  const output = document.createElement('strong');
-  block.append(caption, output);
-  get('physics-metrics').append(block);
-  return output;
-}
-const stats = {
-  center: metric('重心 XYZ · m'), pelvis: metric('骨盆 XYZ · m'), body: metric('躯干 XYZ · m'), depth: metric('骨盆 / 躯干 Z · cm'),
-  gravity: metric('重力 XYZ · U'), forceError: metric('剩余力 · U'), momentError: metric('剩余力矩 · U·m'), total: metric('接触合力幅值之和 / 重量 · U'),
-  tension: metric('身体张力 / 横倾 / 俯仰'), unstable: metric('全身失稳值'), motion: metric('当前动作'), speed: metric('移动速度 · m/s'),
-};
 
 function updateCharge(now: number): void {
   const progress = input.chargeProgress(now);
@@ -250,7 +225,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   for (const button of limbButtons) button.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
   text(pause, sim.paused ? '继续模拟' : '暂停模拟');
-  pause.disabled = overviewMode;
+
   overview.setAttribute('aria-pressed', String(overviewMode));
   overview.disabled = overviewMode;
   game.dataset.session = String(overviewMode || ended);
@@ -258,9 +233,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(sessionTitle, ended ? '本次攀爬结束' : '线路预览');
   text(sessionSummary, ended ? '回到起始姿态，再试一次。' : wallSummary);
   text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
-  rest.setAttribute('aria-pressed', String(debugState.resting));
-  rest.disabled = changing || debugState.phase === 'Slipping';
-  release.disabled = changing || sim.paused || !debugState.contact;
+  release.disabled = changing || !debugState.contact;
   stick.setAttribute('aria-disabled', String(!ready));
   text(gestureHint, input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲` : '短按微调 · 按住蓄力，松开出手');
   depth.disabled = changing;
@@ -282,49 +255,22 @@ function updateInterface(aim: Preview | null, fps: number): void {
   wallType.title = currentAngle < 0 ? 'Slab 平衡墙' : currentAngle === 0 ? '垂直墙' : currentAngle === 90 ? '水平屋檐' : '仰角墙';
   if (document.activeElement !== depth) depth.value = String((sim.manualDepth ?? sim.pose.pelvis.z) * 100);
   text(depthValue, `${(sim.pose.pelvis.z * 100).toFixed(1)} cm`);
-  text(simFps, fps ? `${Math.round(fps)} FPS` : '— FPS');
   const count = LIMBS.filter((id) => sim.limbs[id].contact).length;
   text(simState, overviewMode ? '全墙预览' : sim.paused ? '已暂停' : sim.phase === 'Falling' ? '掉落中' : sim.phase === 'Ground' ? '尝试结束' : `${count} 点支撑`);
   text(simTime, `${sim.time.toFixed(1)}s`);
-  text(globalState, `稳定性 ${pct(Math.min(sim.loads.stability, 1 - sim.unstable / LOAD.instabilityMax))}`);
-  globalState.dataset.tone = sim.loads.stability < 0.6 ? 'warn' : 'normal';
   for (const id of LIMBS) {
     const state = sim.limbs[id];
-    const load = sim.loads.limbs[id];
-    const chain = sim.rig.limbs[id];
     const panel = cards[id];
     panel.card.dataset.focus = String(id === selection);
     panel.hud.dataset.focus = String(id === selection);
-    text(panel.phase, `${state.contact?.hold.id ?? meterHeading[state.phase]}${state.phase === 'Adjusting' || state.phase === 'Slipping' ? ` · ${meterHeading[state.phase]}` : ''}${state.resting ? ' · 休' : ''}`);
-    text(panel.energy, `${Math.round(state.stamina)}`);
-    text(panel.detailEnergy, state.stamina.toFixed(1));
-    panel.meter.style.transform = `scaleX(${state.stamina / ENERGY.max})`;
-    text(panel.demand, load.demand.toFixed(1));
-    text(panel.capacity, load.capacity.toFixed(1));
-    text(panel.ratio, `· ${pct(load.ratio)}`);
-    const target = sim.motion?.trajectories.find((item) => item.id === id)?.to ?? state.contact?.point ?? state.point;
-    const rawRate = staminaRate(id, state, load, sim.abilities);
-    const rate = !gameplayAllowed() || sim.phase !== 'Climbing' || (state.stamina === ENERGY.max && rawRate > 0) || (state.stamina === 0 && rawRate < 0) ? 0 : rawRate;
-    const values = [state.contact ? `${meterHeading[state.phase]} · ${state.contact.hold.id}` : meterHeading[state.phase], vector(target), vector(chain.end), state.contact ? vector(state.contact.point) : '—',
-      state.contact ? load.holdQuality.toFixed(2) : '—', state.contact ? pct(load.positionQuality) : '—', load.preferredDirection ? vector(load.preferredDirection) : '—',
-      load.actualDirection ? vector(load.actualDirection) : '—', load.angleErrorDeg === null ? '—' : `${load.angleErrorDeg.toFixed(1)}°`, state.contact ? pct(load.directionQuality) : '—',
-      vector(load.force, 1), `${Math.round(deg(chain.baseAngle))}° / ${Math.round(deg(chain.flex))}°`, load.muscle.toFixed(1),
-      rate.toFixed(2), state.strain.toFixed(1)];
-    panel.cells.forEach((cell, index) => text(cell, values[index]));
+    text(panel.phase, state.contact ? state.contact.hold.id + (state.phase === 'Adjusting' ? ' · 微调' : '') : meterHeading[state.phase]);
+    text(panel.contact, state.contact?.hold.id ?? '—');
+    panel.meter.style.transform = `scaleX(${state.contact ? 1 : 0})`;
   }
-  text(stats.center, vector(sim.rig.centerOfMass));
-  text(stats.pelvis, vector(sim.pose.pelvis));
-  text(stats.body, vector(sim.rig.chest));
-  text(stats.depth, `${(sim.pose.pelvis.z * 100).toFixed(1)} / ${(sim.rig.chest.z * 100).toFixed(1)}`);
-  text(stats.gravity, vector(sim.loads.gravity, 1));
-  text(stats.forceError, `${sim.loads.forceError.toFixed(2)} · ${pct(sim.loads.normalizedForce)}`);
-  text(stats.momentError, `${sim.loads.momentError.toFixed(2)} · ${pct(sim.loads.normalizedMoment)}`);
-  text(stats.total, `${sim.loads.externalMagnitude.toFixed(1)} / ${length(sim.loads.gravity).toFixed(1)}`);
-  text(stats.tension, `${sim.loads.tension.toFixed(1)} / ${Math.round(deg(sim.pose.lean))}° / ${Math.round(deg(sim.pose.pitch))}°`);
-  text(stats.unstable, sim.unstable.toFixed(1));
-  const move = sim.motion?.trajectories[0];
-  text(stats.motion, overviewMode ? '全墙预览' : move ? `${sim.motion!.trajectories.length === 2 ? '同步' : LIMB_LABELS[move.id]}${move.adjusting ? '微调' : '出手'} · ${sim.kinematics.actionTime.toFixed(2)}s` : sim.phase === 'Climbing' ? '保持姿态' : sim.phase === 'Falling' ? `掉落 · ${sim.airTime.toFixed(2)}s` : '已落地');
-  text(stats.speed, vector(sim.kinematics.velocity));
+  if (dialog.open) {
+    text(debugNote, sim.notice.text);
+    refreshPoseDebug(fps);
+  }
 }
 
 let preview: Preview | null = null;

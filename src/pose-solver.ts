@@ -1,0 +1,175 @@
+import { POSE, POSE_STAGE, RIG } from './config.ts';
+import { add, angleBetween, blend, clamp, distance, dot, finitePoint, rad, scale, sub, unit, v } from './math.ts';
+import type { MassProfile } from './center-of-mass.ts';
+import type { Vec3 } from './math.ts';
+import { LIMBS, limbMap } from './model.ts';
+import type { Abilities, Body, LimbMap, Pose } from './model.ts';
+import { blendPose, boundedPose, limitPose } from './pose.ts';
+import type { Targets } from './pose.ts';
+import { chainFor, frame, solveSkeleton } from './rig.ts';
+import type { Skeleton } from './rig.ts';
+
+export type PoseFailure = 'invalid-input' | 'wall-clearance' | 'fixed-contact' | 'target-reach' | 'bone-or-joint' | 'motion-boundary';
+export const poseFailureText: Record<PoseFailure, string> = {
+  'invalid-input': '姿态参数或目标坐标无效',
+  'wall-clearance': '身体或关节受到墙面边界限制',
+  'fixed-contact': '无法同时保持其余固定接触',
+  'target-reach': '目标超出当前四肢可达范围或关节限位',
+  'bone-or-joint': '骨骼长度或关节范围不满足约束',
+  'motion-boundary': '动作路径或移动幅度超出连续姿态约束',
+};
+export type PoseCheck = {
+  rig: Skeleton; feasible: boolean; reason: PoseFailure | null; contactErrors: TargetsError;
+  boneError: number; jointError: number;
+};
+type TargetsError = Partial<LimbMap<number>>;
+export type PoseResult = PoseCheck & { pose: Pose; displacement: number; candidates: number; milliseconds: number };
+type Context = {
+  current: Pose; previous: Skeleton; body: Body; abilities: Abilities; anchors: Targets;
+  free: LimbMap<Vec3>; goals: Targets; mass: MassProfile;
+};
+export type PoseRequest = Context & { direction: Vec3; force: number; wallAngle: number; depth: number };
+type TickRequest = Context & { requested: Pose };
+
+const stage = POSE_STAGE;
+const dirs = [v(0, 1), v(1), v(0, -1), v(-1), v(.707, .707), v(-.707, .707), v(.707, -.707), v(-.707, -.707)];
+const offsets = (n: number) => [0, -n, n];
+
+export function checkPose(context: Context, pose: Pose, solved?: Skeleton): PoseCheck {
+  const { previous, body, abilities, anchors, free, goals } = context;
+  const contactErrors: TargetsError = {};
+  let boneError = 0;
+  let jointError = 0;
+  let reason: PoseFailure | null = null;
+  const validInput = finitePoint(pose.pelvis) && Number.isFinite(pose.lean) && Number.isFinite(pose.pitch)
+    && LIMBS.every((id) => finitePoint(anchors[id] ?? goals[id] ?? free[id]));
+  if (!validInput) return { rig: previous, feasible: false, reason: 'invalid-input', contactErrors, boneError, jointError };
+  const basis = frame(pose, body);
+  const rig = solved ?? solveSkeleton(body, abilities, pose, limbMap((id) => anchors[id] ?? goals[id] ?? free[id]), previous, context.mass);
+  if ([rig.pelvis, rig.chest, rig.head].some((part) => part.z < RIG.bodyThickness * basis.size)) reason = 'wall-clearance';
+  for (const id of LIMBS) {
+    const { root, joint, wrist, end, flex, baseAngle, valid } = rig.limbs[id];
+    const chain = chainFor(body, abilities, pose, id, basis);
+    if (![root, joint, wrist, end].every(finitePoint) || !Number.isFinite(flex + baseAngle)) {
+      return { rig: previous, feasible: false, reason: 'invalid-input', contactErrors, boneError, jointError };
+    }
+    const lengths = [distance(root, joint), distance(joint, wrist), distance(wrist, end)];
+    boneError = Math.max(boneError, ...lengths.map((value, i) => Math.abs(value - chain.lengths[i])));
+    jointError = Math.max(jointError, chain.minFlex - flex, flex - chain.maxFlex, baseAngle - chain.baseLimit);
+    if (Math.min(root.z, joint.z, wrist.z, end.z) < 0) reason ??= 'wall-clearance';
+    const target = anchors[id] ?? goals[id];
+    if (target) {
+      const error = distance(end, target);
+      if (anchors[id]) contactErrors[id] = error;
+      if (!valid || error > stage.contactTolerance) {
+        if (anchors[id] && reason !== 'wall-clearance') reason = 'fixed-contact';
+        else reason ??= 'target-reach';
+      }
+    }
+  }
+  if (boneError > stage.boneTolerance || jointError > stage.jointTolerance) reason ??= 'bone-or-joint';
+  return { rig, feasible: reason === null, reason, contactErrors, boneError, jointError };
+}
+
+export function solvePose(input: PoseRequest): PoseResult {
+  const started = performance.now();
+  const { current, direction, force, wallAngle, depth, body, abilities, anchors } = input;
+  let candidates = 0;
+  const finish = (pose: Pose, result: PoseCheck, reason = result.reason): PoseResult =>
+    ({ ...result, feasible: reason === null, reason, pose, displacement: distance(current.pelvis, pose.pelvis), candidates, milliseconds: performance.now() - started });
+  const initial = checkPose({ ...input, goals: {} }, current);
+  if (!finitePoint(direction) || ![force, wallAngle, depth].every(Number.isFinite) || Object.values(input.goals).some((point) => !finitePoint(point))) {
+    return finish(current, initial, 'invalid-input');
+  }
+  const movement = LIMBS.reduce((sum, id) => input.goals[id] ? add(sum, sub(input.goals[id]!, input.previous.limbs[id].end)) : sum, v());
+  const follow = stage.follow + clamp(force, 0, 1) * stage.forceFollow;
+  const preferred = boundedPose({
+    pelvis: add(current.pelvis, v(movement.x * follow, movement.y * follow, clamp(depth - current.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
+    lean: current.lean - movement.x * POSE.leanFollow,
+    pitch: current.pitch + movement.y * POSE.pitchFollow * Math.cos(rad(wallAngle)),
+  });
+  let best: { pose: Pose; check: PoseCheck; cost: number } | undefined;
+  let fixedFeasible = false;
+  let pathBlocked = false;
+  const tryPose = (candidate: Pose) => {
+    if (candidates >= stage.maxCandidates) return;
+    candidates++;
+    const check = checkPose(input, candidate);
+    if (!check.feasible) {
+      if (check.reason === 'target-reach' && checkPose({ ...input, goals: {} }, candidate).feasible) fixedFeasible = true;
+      return;
+    }
+    fixedFeasible = true;
+    if (limitPose(current, candidate, body, abilities, anchors).limited) { pathBlocked = true; return; }
+    const delta = sub(candidate.pelvis, current.pelvis);
+    const continuity = LIMBS.reduce((sum, id) => {
+      const before = input.previous.limbs[id];
+      const after = check.rig.limbs[id];
+      return sum + angleBetween(sub(before.joint, before.root), sub(after.joint, after.root));
+    }, 0) / LIMBS.length;
+    const cost = distance(candidate.pelvis, preferred.pelvis) * stage.cost.position
+      + (Math.abs(candidate.lean - preferred.lean) + Math.abs(candidate.pitch - preferred.pitch)) * stage.cost.rotation
+      + Math.abs(candidate.pelvis.z - preferred.pelvis.z) * stage.cost.depth + continuity * stage.cost.joint
+      + Math.max(0, -dot(delta, unit(direction, v()))) * stage.cost.direction;
+    if (!best || cost < best.cost) best = { pose: candidate, check, cost };
+  };
+  tryPose(preferred);
+  tryPose(current);
+  const radii = best ? [0, POSE.searchStep[0]] : [0, ...POSE.searchStep];
+  for (const variant of stage.angleVariants) {
+    for (const radius of radii) {
+      if (candidates >= stage.maxCandidates) break;
+      for (const directionOffset of radius ? dirs : [v()]) {
+        for (const dz of radius ? offsets(radius * .65) : offsets(POSE.searchDepth)) {
+          const pelvis = add(preferred.pelvis, add(scale(directionOffset, radius), v(0, 0, dz)));
+          tryPose(boundedPose({ pelvis, lean: preferred.lean + rad(variant), pitch: preferred.pitch }));
+          if (variant) tryPose(boundedPose({ pelvis, lean: preferred.lean, pitch: preferred.pitch + rad(variant) }));
+        }
+      }
+    }
+    if (best && (candidates > 100 || variant !== 0)) break;
+  }
+  return best ? finish(best.pose, best.check) : finish(current, initial,
+    pathBlocked ? 'motion-boundary' : fixedFeasible ? 'target-reach' : (initial.reason ?? 'fixed-contact'));
+}
+
+/** Re-solve both fixed contacts and moving endpoints over the current fixed step. */
+export function solvePoseTick(input: TickRequest): PoseResult {
+  const started = performance.now();
+  const { current, previous, body, abilities, anchors } = input;
+  const next = boundedPose(input.requested);
+  let candidates = 0;
+  let reason: PoseFailure = 'motion-boundary';
+  const finish = (pose: Pose, check: PoseCheck, failure = check.reason): PoseResult =>
+    ({ ...check, feasible: failure === null, reason: failure, pose, displacement: distance(pose.pelvis, current.pelvis), candidates, milliseconds: performance.now() - started });
+  const fallback = checkPose({ ...input, goals: {} }, current);
+  if (!finitePoint(input.requested.pelvis) || !Number.isFinite(input.requested.lean + input.requested.pitch)
+    || Object.values(input.goals).some((target) => !finitePoint(target))) return finish(current, fallback, 'invalid-input');
+  const travel = distance(next.pelvis, current.pelvis);
+  const angle = Math.max(Math.abs(next.lean - current.lean), Math.abs(next.pitch - current.pitch));
+  const requested = limitPose(current, blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle)), body, abilities, anchors).pose;
+  const variants = [requested, current, blendPose(current, requested, .5),
+    ...dirs.flatMap((dir) => offsets(stage.tickDepth).map((dz) => boundedPose({ ...requested, pelvis: add(requested.pelvis, add(scale(dir, stage.tickRadius), v(0, 0, dz))) })))];
+  for (const candidate of variants) {
+    if (++candidates > stage.tickCandidates) break;
+    if (distance(candidate.pelvis, current.pelvis) > stage.maxPelvisStep + stage.contactTolerance || limitPose(current, candidate, body, abilities, anchors).limited) continue;
+    let last = previous;
+    let accepted: PoseCheck | undefined;
+    for (let i = 1; i <= stage.pathSubdivisions; i++) {
+      const progress = i / stage.pathSubdivisions;
+      const goals: Targets = {};
+      for (const id of LIMBS) if (input.goals[id]) goals[id] = blend(previous.limbs[id].end, input.goals[id]!, progress);
+      const check = checkPose({ ...input, goals, previous: last }, blendPose(current, candidate, progress));
+      if (!check.feasible) { reason = check.reason!; break; }
+      if (LIMBS.some((id) => distance(check.rig.limbs[id].joint, last.limbs[id].joint) > stage.maxJointStep / stage.pathSubdivisions
+          || distance(check.rig.limbs[id].end, last.limbs[id].end) > stage.maxEndpointStep / stage.pathSubdivisions)) {
+        reason = 'motion-boundary';
+        break;
+      }
+      accepted = check;
+      last = check.rig;
+      if (i === stage.pathSubdivisions) return finish(candidate, accepted);
+    }
+  }
+  return finish(current, fallback, reason);
+}

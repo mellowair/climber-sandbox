@@ -1,5 +1,7 @@
 import { DEFAULT_BODY, MASS, RIG } from './config.ts';
-import { add, angleBetween, blend, clamp, dot, length, rad, rotateZ, scale, sub, unit, v } from './math.ts';
+import { add, angleBetween, clamp, dot, length, rad, rotateZ, scale, sub, unit, v } from './math.ts';
+import { bodyMass } from './center-of-mass.ts';
+import type { MassPoint, MassProfile } from './center-of-mass.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS, side } from './model.ts';
 import type { Abilities, Body, Limb, LimbMap, Pose } from './model.ts';
@@ -15,6 +17,7 @@ export type LimbSolution = {
 export type Bone = { parent: string | null; start: Vec3; end: Vec3; imageAnchor: Vec3 };
 export type Skeleton = {
   pelvis: Vec3; chest: Vec3; head: Vec3; centerOfMass: Vec3; limbs: LimbMap<LimbSolution>; bones: Record<string, Bone>;
+  massPoints: MassPoint[]; limbCenters: LimbMap<Vec3>;
 };
 
 type Frame = { pelvis: Vec3; chest: Vec3; head: Vec3; up: Vec3; right: Vec3; size: number };
@@ -64,7 +67,9 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
   const reachAt = (angle: number) => Math.sqrt(first * first + distal * distal + 2 * first * distal * Math.cos(angle));
   const minReach = reachAt(chain.maxFlex);
   const maxReach = reachAt(chain.minFlex);
-  const delta = sub(requested, chain.anchor);
+  const offset = sub(requested, chain.anchor);
+  const unreachableNumber = !Number.isFinite(length(offset)) || length(offset) > Number.MAX_SAFE_INTEGER;
+  const delta = unreachableNumber ? scale(chain.rest, maxReach) : offset;
   const requestedReach = length(delta);
   const reach = clamp(requestedReach, minReach, maxReach);
   const axis = unit(delta, chain.rest);
@@ -89,11 +94,11 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
       ? add(scale(clampedAxis, Math.cos(flex)), scale(plane, Math.sin(flex))) : distalAxis;
     const wrist = add(joint, scale(lowerAxis, second));
     const end = add(wrist, scale(lowerAxis, tip));
-    const error = length(sub(end, requested));
+    const error = unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested));
     const clearance = Math.max(0, -Math.min(joint.z, wrist.z, end.z));
     const valid = clearance < RIG.reachTolerance && error < RIG.reachTolerance && baseAngle <= chain.baseLimit + 1e-8;
     const continuity = fromBend ? angleBetween(sub(joint, chain.anchor), fromBend) : 0;
-    const cost = (valid ? 0 : 100 + error * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
+    const cost = (valid ? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
     if (cost < resultCost) {
       result = { root: chain.anchor, joint, wrist, end, reach: reach / (first + distal), flex, baseAngle: legalBase, valid, error, minReach, maxReach };
       resultCost = cost;
@@ -110,10 +115,11 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
   const wrist = add(joint, scale(lower, second));
   const end = add(wrist, scale(lower, tip));
   return { root: chain.anchor, joint, wrist, end, reach: length(sub(end, chain.anchor)) / (first + distal),
-    flex, baseAngle: angleBetween(safeAxis, chain.rest), valid: false, error: length(sub(end, requested)), minReach, maxReach };
+    flex, baseAngle: angleBetween(safeAxis, chain.rest), valid: false,
+    error: unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested)), minReach, maxReach };
 }
 
-export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton): Skeleton {
+export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton, mass: MassProfile = MASS): Skeleton {
   const current = frame(pose, body);
   const { pelvis, chest, head } = current;
   const limbs = limbMap((id) => {
@@ -125,14 +131,11 @@ export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targ
   bone('pelvis', null, pelvis, pelvis);
   bone('torso', 'pelvis', pelvis, chest);
   bone('head', 'torso', chest, head);
-  let centerOfMass = add(scale(head, MASS.head), scale(blend(pelvis, chest, 0.49), MASS.torso));
   for (const id of LIMBS) {
     const { root, joint, wrist, end } = limbs[id];
     bone(`${id}Upper`, isHand(id) ? 'torso' : 'pelvis', root, joint);
     bone(`${id}Lower`, `${id}Upper`, joint, wrist);
     bone(`${id}End`, `${id}Lower`, wrist, end);
-    const limbCenter = add(add(scale(blend(root, joint, 0.48), MASS.upper), scale(blend(joint, wrist, 0.47), MASS.lower)), scale(blend(wrist, end, 0.5), MASS.end));
-    centerOfMass = add(centerOfMass, scale(limbCenter, isHand(id) ? MASS.arm : MASS.leg));
   }
-  return { pelvis, chest, head, centerOfMass, limbs, bones };
+  return { pelvis, chest, head, limbs, bones, ...bodyMass(bones, mass) };
 }

@@ -1,6 +1,7 @@
 export type Vec2 = { x: number; y: number };
 export type Vec3 = Vec2 & { z: number };
 export const v = (x = 0, y = 0, z = 0): Vec3 => ({ x, y, z });
+export const finitePoint = ({ x, y, z }: Vec3): boolean => [x, y, z].every(Number.isFinite);
 export const add = (a: Vec3, b: Vec3): Vec3 => v(a.x + b.x, a.y + b.y, a.z + b.z);
 export const sub = (a: Vec3, b: Vec3): Vec3 => v(a.x - b.x, a.y - b.y, a.z - b.z);
 export const scale = (a: Vec3, n: number): Vec3 => v(a.x * n, a.y * n, a.z * n);

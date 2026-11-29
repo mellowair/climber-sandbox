@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ActionPlan } from '../src/action-plan.ts';
 import { Camera } from '../src/camera.ts';
 import { FixedClock } from '../src/clock.ts';
-import { CLIMB_INPUT, LOAD, MASS, MOVE, WORLD } from '../src/config.ts';
+import { CLIMB_INPUT, LOAD, MASS, MOVE, POSE_STAGE, WORLD } from '../src/config.ts';
 import { LimbGestures } from '../src/limb-gestures.ts';
 import { loadRate, staminaRate } from '../src/energy.ts';
 import { positionQuality, wallPoint } from '../src/holds.ts';
@@ -15,6 +15,7 @@ import type { Limb } from '../src/model.ts';
 import { chainFor, solveLimb } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
 import { TEST_WALL } from '../src/test-wall.ts';
+import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
 
 const near = (a: number, b: number, epsilon = 1e-5) => assert.ok(Math.abs(a - b) <= epsilon, `${a} must equal ${b} ± ${epsilon}`);
 const nearPoint = (a: Vec3, b: Vec3, epsilon = 1e-5) => near(distance(a, b), 0, epsilon);
@@ -536,4 +537,208 @@ test('five controls: cancel, expire, or reject once and accept the next delibera
   advance(sim, .4);
   assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'F01');
   assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F02');
+});
+
+test('V0.2 B1: follow a reach in fixed steps while every other contact remains pinned', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  const fixed = sim.anchors('rightHand');
+  const initial = sim.pose;
+  const intent = aimAt(sim, 'rightHand', sim.wall.holds.find((hold) => hold.id === 'C02')!.position);
+  assert.ok(sim.preview(intent).pose);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'J02');
+  assert.ok(sim.execute(intent, CLIMB_INPUT.transitionSeconds), sim.notice.text);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'J02');
+  const stages = new Set();
+  for (let i = 0; i < 24; i++) {
+    stages.add(sim.motion?.stage);
+    sim.step(1 / 30);
+    const check = sim.checkCurrentPose();
+    assert.ok(check.feasible, check.reason ?? undefined);
+    assert.ok(check.boneError <= POSE_STAGE.boneTolerance);
+    assert.ok(check.jointError <= POSE_STAGE.jointTolerance);
+    for (const id of LIMBS) if (fixed[id]) nearPoint(sim.rig.limbs[id].end, fixed[id], POSE_STAGE.contactTolerance);
+  }
+  assert.deepEqual([...stages], ['Preparing', 'Detaching', 'Moving', 'Following', 'Contact', 'Settling', undefined]);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'C02', sim.notice.text);
+  assert.ok(sim.pose.pelvis.y > initial.pelvis.y + .02);
+  assert.ok(sim.pose.pelvis.x > initial.pelvis.x + .015);
+  assert.notEqual(sim.pose.lean, initial.lean);
+  assert.deepEqual(LIMBS.map((id) => sim.limbs[id].stamina), [100, 100, 100, 100]);
+});
+
+test('V0.2 B1: high foot and impossible targets preserve lengths and fixed contacts', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  const fixed = sim.anchors('leftFoot');
+  const target = sim.wall.holds.find((hold) => hold.id === 'F03')!.position;
+  assert.ok(sim.execute(aimAt(sim, 'leftFoot', target)));
+  advance(sim, .8);
+  assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'F03', sim.notice.text);
+  assert.equal(sim.debugReach('leftFoot', v(20, 18, .1), 'grip'), false);
+  assert.equal(sim.lastReach, 'miss');
+  assert.ok(sim.poseReport?.reason);
+  for (const id of LIMBS) if (fixed[id]) nearPoint(sim.rig.limbs[id].end, fixed[id], POSE_STAGE.contactTolerance);
+  assert.ok(sim.checkCurrentPose().feasible);
+});
+
+test('V0.2 B2: intentional free-leg changes move the weighted center in both directions', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  assert.ok(sim.release('leftFoot'));
+  assert.ok(sim.release('rightFoot'));
+  const fixed = sim.anchors();
+  const before = sim.rig.centerOfMass;
+  assert.ok(sim.debugReach('rightFoot', v(-.28, .60, .19), 'free'), sim.notice.text);
+  advance(sim, .8);
+  assert.equal(sim.lastReach, 'free', sim.notice.text);
+  const crossed = sim.rig.centerOfMass;
+  assert.ok(crossed.x < before.x - .02);
+  assert.ok(sim.debugReach('rightFoot', v(.47, .60, .19), 'free'), sim.notice.text);
+  advance(sim, .8);
+  assert.equal(sim.lastReach, 'free', sim.notice.text);
+  assert.ok(sim.rig.centerOfMass.x > crossed.x + .025);
+  assert.ok(sim.checkCurrentPose().feasible);
+  for (const id of LIMBS) if (fixed[id]) nearPoint(sim.rig.limbs[id].end, fixed[id]);
+  assert.ok(sim.debugReach('rightFoot', v(.42, .62, .19), 'grip'));
+  advance(sim, .8);
+  assert.equal(sim.lastReach, 'miss');
+});
+
+test('V0.2 B2: all 15 mass centers normalize custom weights and respond to redistribution', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  assert.equal(sim.rig.massPoints.length, 15);
+  const before = sim.rig.centerOfMass;
+  assert.ok(sim.setMass({ ...MASS, head: 1, torso: 5, arm: .5, leg: 1.5 }));
+  nearPoint(sim.rig.centerOfMass, before);
+  assert.ok(sim.setMass({ ...MASS, head: 2, torso: 0, arm: 0, leg: 0 }));
+  nearPoint(sim.rig.centerOfMass, sim.rig.head);
+  assert.equal(sim.setMass({ ...MASS, head: NaN }), false);
+  nearPoint(sim.rig.centerOfMass, sim.rig.head);
+});
+
+test('V0.2 B2: geometry accepts all initial pin subsets with no load-based detachment', () => {
+  for (let mask = 0; mask < 1 << LIMBS.length; mask++) {
+    const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+    for (const [i, id] of LIMBS.entries()) if (!(mask & (1 << i))) assert.ok(sim.release(id));
+    const anchors = sim.anchors();
+    advance(sim, 2);
+    assert.deepEqual(sim.anchors(), anchors);
+    assert.equal(sim.phase, 'Climbing');
+    assert.ok(sim.checkCurrentPose().feasible);
+  }
+});
+
+test('V0.2 B3: local gravity is unit length and rotates continuously into vertical on the side view', () => {
+  for (let angle = -45; angle <= 90; angle += .5) {
+    const g = gravityDirection(angle);
+    near(length(g), 1, 1e-12);
+    near(g.y, -Math.cos(rad(angle)), 1e-12);
+    near(g.z, Math.sin(rad(angle)), 1e-12);
+    const side = wallSide(g, angle);
+    near(side.x, 0, 1e-12);
+    near(side.y, -1, 1e-12);
+    nearPoint(g, gravityDirection(angle + .00001), 1e-6);
+  }
+  near(distance(v(1, 2, 3), v(4, 6, 15)), 13);
+});
+
+test('V0.2 B3: manual depth changes world reach and body depth without shifting holds', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  const anchors = sim.anchors();
+  const right = sim.rig.limbs.rightHand;
+  const before = sim.rig.centerOfMass.z;
+  assert.ok(sim.setDepth(sim.pose.pelvis.z + .045), sim.notice.text);
+  assert.ok(sim.rig.limbs.rightHand.reach > right.reach);
+  assert.ok(sim.rig.centerOfMass.z > before + .02);
+  sim.setWallAngle(90);
+  nearPoint(gravityDirection(sim.wallAngle), v(0, 0, 1));
+  for (const id of LIMBS) nearPoint(sim.rig.limbs[id].end, anchors[id]!);
+});
+
+test('V0.2 B4: buffered hand-to-foot movement flows from the actual pose at every screen size', () => {
+  const play = (resize: boolean) => {
+    const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+    const input = new LimbGestures();
+    const cam = new Camera(WORLD);
+    cam.follow();
+    const hand = TEST_WALL.holds.find((hold) => hold.id === 'C02')!.position;
+    const foot = TEST_WALL.holds.find((hold) => hold.id === 'F04')!.position;
+    const finish = chargeFor(sim, 'rightHand', hand);
+    input.begin('rightHand', 1, 0);
+    assert.ok(input.finish(sim, 1, aimAt(sim, 'rightHand', hand).direction, finish));
+    input.begin('rightFoot', 2, finish + 20);
+    assert.ok(input.finish(sim, 2, aimAt(sim, 'rightFoot', foot).direction, finish + 20 + chargeFor(sim, 'rightFoot', foot)));
+    const hands = sim.anchors();
+    let footPhase = false;
+    for (let i = 0; i < 45; i++) {
+      const previous = sim.pose;
+      sim.step(1 / 30);
+      const nextFoot = sim.motion?.trajectories[0].id === 'rightFoot';
+      if (nextFoot && !footPhase) assert.deepEqual(sim.motion?.start, sim.pose);
+      footPhase ||= nextFoot;
+      input.step(sim);
+      const { width, height } = [{ width: 568, height: 320 }, { width: 932, height: 430 }, { width: 1440, height: 900 }][i % 3];
+      if (resize) cam.resize(width, height);
+      cam.update(1 / 60, sim.rig.centerOfMass);
+      assert.ok(distance(sim.pose.pelvis, previous.pelvis) <= POSE_STAGE.maxPelvisStep + 1e-7);
+      nearPoint(sim.rig.limbs.leftHand.end, hands.leftHand!);
+      nearPoint(sim.rig.limbs.leftFoot.end, hands.leftFoot!);
+    }
+    assert.ok(footPhase);
+    assert.equal(input.pendingLimb, null);
+    assert.equal(sim.motion, null);
+    assert.equal(sim.limbs.rightHand.contact?.hold.id, 'C02', sim.notice.text);
+    assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F04', sim.notice.text);
+    return sim.posture;
+  };
+  assert.deepEqual(play(true), play(false));
+});
+
+test('V0.2 B4: posture metrics expose contact pairs and true COM derivatives, with safe pause and constraint recovery', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  const initial = sim.posture;
+  const initialTime = sim.time;
+  sim.paused = true;
+  assert.ok(sim.shiftBody(v(.028, 0), rad(3), rad(-3)), sim.notice.text);
+  sim.step(1 / 30);
+  assert.equal(sim.time, initialTime);
+  sim.stepPose();
+  assert.equal(sim.paused, true);
+  near(sim.time - initialTime, 1 / 30);
+  const current = sim.posture;
+  nearPoint(current.centerVelocity, scale(sub(current.center, initial.center), 30));
+  assert.equal(current.axes.length, 6);
+  for (const axis of current.axes) {
+    near(length(axis.direction), 1);
+    near(length(sub(axis.points[0], axis.points[1])), axis.meters);
+    near(axis.direction.x * axis.centerArm.x + axis.direction.y * axis.centerArm.y + axis.direction.z * axis.centerArm.z, 0);
+  }
+  assert.deepEqual(sim.anchors(), Object.fromEntries(initial.contacts.map((item) => [item.limb, item.point])));
+  const accepted = sim.pose;
+  assert.equal(sim.shiftBody(v(Infinity)), false);
+  assert.equal(sim.poseReport?.reason, 'invalid-input');
+  assert.deepEqual(sim.pose, accepted);
+  sim.setWallAngle(NaN);
+  assert.equal(sim.wallAngle, 0);
+  assert.ok(sim.release('rightFoot'));
+  assert.ok(sim.posture.limbs.rightFoot.free);
+  assert.equal(sim.posture.axes.length, 3);
+  assert.ok(sim.checkCurrentPose().feasible);
+});
+
+test('V0.2 B4: out-of-reach grip recovery keeps the original hand, and invalid steps do not advance time', () => {
+  const outer = { ...TEST_WALL.holds[0], id: 'outer', position: v(1.38, 2.52, .07) };
+  const sim = new Simulation({ ...TEST_WALL, holds: [...TEST_WALL.holds, outer] }, { geometryOnly: true });
+  assert.equal(sim.debugReach('rightHand', outer.position, 'grip'), false);
+  assert.equal(sim.lastReach, 'limited');
+  assert.equal(sim.poseReport?.reason, 'target-reach');
+  assert.ok(sim.poseReport!.candidates <= POSE_STAGE.maxCandidates);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'J02');
+  assert.equal(sim.debugReach('rightHand', v(Infinity), 'free'), false);
+  const extreme = solveLimb(chainFor(sim.body, sim.abilities, sim.pose, 'rightHand'), v(1e308, 1e308, 1e308));
+  assert.equal(extreme.valid, false);
+  assert.ok(Number.isFinite(extreme.error));
+  sim.step(NaN);
+  sim.step(-.5);
+  assert.equal(sim.time, 0);
+  sim.step(30);
+  near(sim.time, 1 / 30);
 });
