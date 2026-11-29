@@ -2,11 +2,11 @@ import { CLOCK, DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, MASS, MOVE, POSE,
 import { bodyMass, validMass } from './center-of-mass.ts';
 import type { MassProfile } from './center-of-mass.ts';
 import { spend, staminaRate } from './energy.ts';
-import { contactsAt, positionQuality, wallPoint } from './holds.ts';
+import { contactsAt, contactsAtWorld, panelContact, positionQuality, wallPoint } from './holds.ts';
 import { evaluateLoads, wallGravity } from './loads.ts';
 import type { LoadSnapshot, Support } from './loads.ts';
 import { add, blend, clamp, clamp01, distance, dot, ease, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
-import type { Vec3 } from './math.ts';
+import type { Vec2, Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, RouteData } from './model.ts';
 import { blendPose, boundedPose, legalPose, limitPose, searchPose } from './pose.ts';
@@ -16,11 +16,13 @@ import type { PoseResult } from './pose-solver.ts';
 import { postureMetrics } from './posture-metrics.ts';
 import { chainFor, solveLimb, solveSkeleton } from './rig.ts';
 import type { Skeleton } from './rig.ts';
-import { holdVolume, limbObstacle, reachPathObstacle, reachPathPoint } from './route-geometry.ts';
+import { holdVolume, limbObstacle, reachPathObstacle, reachPathPoint, traceHoldPath } from './route-geometry.ts';
 import type { HoldVolume, PathObstacle } from './route-geometry.ts';
 import { depthPreference, wallAngle } from './wall-geometry.ts';
 import { CHARGE_ACTIONS, actionProfile, burstFollow, burstTravel, coilPose } from './climb-motion.ts';
 import type { ActionProfile, ActionTier } from './climb-motion.ts';
+import { followStrip, nearestPanel, stripAlong, stripPoint, tracePanels, wallBounds, wallFrames } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
@@ -28,19 +30,28 @@ export type Preview = {
   obstacle?: PathObstacle;
   adjusting?: boolean;
   tier?: ActionTier;
+  normal?: Vec3;
+  region?: SegmentFrame;
+  stationary?: boolean;
 };
 
-type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number; goal?: 'free' | 'grip' };
+type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number; goal?: 'free' | 'grip'; normal?: Vec3 };
 export type PoseActionPhase = 'Preparing' | 'Detaching' | 'Moving' | 'Following' | 'Contact' | 'Settling';
 type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number; transition?: number; stage?: PoseActionPhase;
   profile?: ActionProfile; ready?: boolean; cushion?: Pose; freeStart?: Targets };
 type Charging = { limb: Limb; direction: Vec3; amount: number };
 export type ReachOutcome = 'attached' | 'free' | 'miss' | 'limited';
 export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
+export const STATIC_MOVE = { maxSpeed: 1.08, footSpeed: .90, deadZone: .10, responsePower: 1.55, adjustment: .075,
+  freeDepth: .18, dockGap: .16, dockStep: .028, dockTolerance: .0025, liftStep: .024, avoidLift: .038, lowerStep: .011 };
+export type ClimbInputState = 'Idle' | 'StaticMoving' | 'StaticAdjusting' | 'DynamicCharging' | 'DynamicExecuting' | 'Contacting' | 'FreeLimb' | 'Recovering';
+type StaticControl = { id: Limb; from: Vec3; direction: Vec2; moved: boolean; region?: string; along?: number };
 
 export class Simulation {
   readonly wall: RouteData;
   private volumes: HoldVolume[];
+  private panels: SegmentFrame[];
+  get wallPanels(): readonly SegmentFrame[] { return this.panels; }
   get holdVolumes(): readonly HoldVolume[] { return this.volumes; }
   body: Body = { ...DEFAULT_BODY };
   abilities: Abilities = { ...DEFAULT_ABILITIES };
@@ -49,7 +60,7 @@ export class Simulation {
   pose: Pose;
   rig: Skeleton;
   loads: LoadSnapshot;
-  get wallAngle(): number { return this.wall.wallAngle; }
+  get wallAngle(): number { return this.panelAt(this.rig?.centerOfMass ?? this.wall.initialPose.pelvis)?.segment.angle ?? this.wall.wallAngle; }
   phase: 'Climbing' | 'Falling' | 'Ground' = 'Climbing';
   paused = false;
   notice = { text: '拖方向摇杆瞄准，再蓄力出手。', level: 'info' as 'info' | 'warn' | 'ok' };
@@ -69,21 +80,41 @@ export class Simulation {
   actionSpeed = 1;
   private charging: Charging | null = null;
   private chargeBase: Pose | null = null;
+  private staticControl: StaticControl | null = null;
+  private staticDock: { id: Limb; contact: Contact } | null = null;
+  private staticOutcome: ClimbInputState = 'Idle';
   private lastAction: { profile: ActionProfile; peakSpeed: number; launchVelocity: Vec3; landingVelocity: Vec3;
+    force: number; charge: number; startCenter: Vec3; limbVelocity: Vec3; contactVelocity: Vec3; impactSpeed: number;
     trace: { center: Vec3; endpoint: Vec3 }[] } | null = null;
 
   constructor(wall: RouteData, options: { geometryOnly?: boolean } = {}) {
-    this.geometryOnly = options.geometryOnly ?? false;
+    this.geometryOnly = Boolean(wall.segments?.length) || (options.geometryOnly ?? false);
     this.wall = structuredClone(wall);
     this.wall.wallAngle = wallAngle(wall.wallAngle);
-    this.volumes = this.wall.holds.map(holdVolume);
-    this.pose = wall.initialPose;
-    this.rig = solveSkeleton(this.body, this.abilities, this.pose, limbMap(() => v()));
+    this.panels = wallFrames(this.wall);
+    this.wall.bounds = wallBounds(this.panels, this.wall.bounds);
+    this.volumes = this.wall.holds.map((hold) => this.volume(hold));
+    this.pose = this.wall.initialPose;
+    this.rig = solveSkeleton(this.body, this.abilities, this.pose, limbMap(() => v()), undefined, this.mass, this.panels);
     this.loads = this.computeLoads();
     if (!this.reset()) throw new Error('Starting wall data and default rig are incompatible');
   }
 
   say(text: string, level: typeof this.notice.level = 'info'): void { this.notice = { text, level }; }
+
+  panelAt(point: Vec3, preferred?: string): SegmentFrame | undefined { return nearestPanel(this.panels, point, preferred); }
+  inputPanel(id: Limb): SegmentFrame | undefined {
+    const region = this.staticControl?.id === id ? this.staticControl.region : this.limbs[id].contact?.hold.wallRegion;
+    return this.panels.find((panel) => panel.segment.id === region) ?? this.panelAt(this.rig.limbs[id].end);
+  }
+
+  private volume(hold: Hold): HoldVolume {
+    const panel = this.panels.find((item) => item.segment.id === hold.wallRegion);
+    if (this.panels.length && !panel) throw new Error(`Hold ${hold.id} has no wall segment ${hold.wallRegion}`);
+    return holdVolume(hold, panel);
+  }
+
+  private contactOn(volume: HoldVolume, point: Vec3) { return panelContact(volume, volume.panel?.local(point) ?? point); }
 
   reset(body = this.body, abilities = this.abilities): boolean {
     if (!Object.values(body).every((value) => value > 0 && value <= Number.MAX_SAFE_INTEGER)
@@ -95,15 +126,15 @@ export class Simulation {
       const initial = this.wall.initialContacts[id];
       const hold = this.wall.holds.find((item) => item.id === initial.holdId);
       if (!hold || !(isHand(id) ? hold.hands : hold.feet)) throw new Error(`Invalid starting hold for ${id}`);
-      const point = wallPoint(hold, initial.local);
-      const quality = positionQuality(hold, point);
-      if (quality === null) throw new Error(`Invalid starting anchor for ${id}`);
-      return { hold, point, quality };
+      const local = wallPoint(hold, initial.local);
+      const contact = panelContact(this.volumes.find((item) => item.id === hold.id)!, local);
+      if (!contact) throw new Error(`Invalid starting anchor for ${id}`);
+      return contact;
     });
     const targets = limbMap((id) => contacts[id].point);
     const fit = (candidate: Pose) => {
-      if (!legalPose(candidate, body, abilities, targets)) return null;
-      const rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass);
+      if (!legalPose(candidate, body, abilities, targets, this.panels)) return null;
+      const rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass, this.panels);
       return this.geometryOnly && limbObstacle(this.volumes, rig) ? null : rig;
     };
     let pose = boundedPose(this.wall.initialPose, this.wall.bounds);
@@ -132,6 +163,9 @@ export class Simulation {
     this.limbs = limbMap((id) => ({ phase: 'Attached', point: contacts[id].point, contact: contacts[id], resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
     this.manualDepth = null;
     this.motion = null;
+    this.staticControl = null;
+    this.staticDock = null;
+    this.staticOutcome = 'Idle';
     this.charging = null;
     this.chargeBase = null;
     this.lastAction = null;
@@ -161,21 +195,39 @@ export class Simulation {
     if (!this.geometryOnly) this.loads = this.computeLoads();
   }
 
+  setSegmentAngle(id: string, degrees: number): boolean {
+    const before = this.wall.segments;
+    if (!before?.some((segment) => segment.id === id)) return false;
+    const panels = this.panels, volumes = this.volumes, bounds = this.wall.bounds;
+    this.wall.segments = before.map((segment) => segment.id === id ? { ...segment, angle: wallAngle(degrees, segment.angle) } : segment);
+    this.panels = wallFrames(this.wall);
+    this.volumes = this.wall.holds.map((hold) => this.volume(hold));
+    this.wall.bounds = wallBounds(this.panels, bounds);
+    if (this.reset()) return true;
+    this.wall.segments = before;
+    this.panels = panels;
+    this.volumes = volumes;
+    this.wall.bounds = bounds;
+    return false;
+  }
+
   setDepth(depth: number | null): boolean {
     if (depth !== null && !Number.isFinite(depth)) return false;
-    if (depth !== null && (this.phase !== 'Climbing' || this.motion)) {
+    if (depth !== null && (this.phase !== 'Climbing' || this.motion || this.staticControl || this.staticDock)) {
       this.say('等待当前动作结束后再调整身体。', 'warn');
       return false;
     }
     this.manualDepth = depth === null ? null : clamp(depth, POSE.minDepth, POSE.maxDepth);
     if (depth === null) { this.say('离墙距离已恢复自动计算。'); return true; }
-    const moved = this.shiftBody(v(0, 0, this.manualDepth! - this.pose.pelvis.z));
-    if (this.geometryOnly) this.manualDepth = this.pose.pelvis.z;
+    const panel = this.panelAt(this.pose.pelvis);
+    const clearance = panel?.local(this.pose.pelvis).z ?? this.pose.pelvis.z;
+    const moved = this.shiftBody(scale(panel?.normal ?? v(0, 0, 1), this.manualDepth! - clearance));
+    if (this.geometryOnly) this.manualDepth = this.panelAt(this.pose.pelvis)?.local(this.pose.pelvis).z ?? this.pose.pelvis.z;
     return moved;
   }
 
   shiftBody(delta: Vec3, leanDelta = 0, pitchDelta = 0): boolean {
-    if (this.phase !== 'Climbing' || this.motion) { this.say('等待当前动作结束后再调整身体。', 'warn'); return false; }
+    if (this.phase !== 'Climbing' || this.motion || this.staticControl || this.staticDock) { this.say('等待当前动作结束后再调整身体。', 'warn'); return false; }
     const request = { pelvis: add(this.pose.pelvis, delta), lean: this.pose.lean + leanDelta, pitch: this.pose.pitch + pitchDelta };
     if (this.geometryOnly) return this.moveBody(request);
     const result = limitPose(this.pose, request, this.body, this.abilities, this.anchors());
@@ -193,10 +245,11 @@ export class Simulation {
   }
 
   editHold(id: string, patch: Partial<Omit<Hold, 'id'>>): boolean {
-    if (this.motion) { this.say('等待动作结束后再编辑岩点。', 'warn'); return false; }
+    if (this.motion || this.staticControl || this.staticDock) { this.say('等待动作结束后再编辑岩点。', 'warn'); return false; }
     const hold = this.wall.holds.find((item) => item.id === id);
     if (!hold) return false;
     const next = { ...hold, ...patch };
+    if (this.panels.length && !this.panels.some((panel) => panel.segment.id === next.wallRegion)) return false;
     const base = next.baseDepth ?? 0;
     if (![...Object.values(next.position), next.size.x, next.size.y, base, next.rotationDeg,
       next.effective.x, next.effective.y, length(next.preferredDirection)].every(Number.isFinite)
@@ -208,7 +261,7 @@ export class Simulation {
     const affectedStart = LIMBS.filter((limb) => this.wall.initialContacts[limb].holdId === id);
     const changesStart = affectedStart.some((limb) => {
       const point = wallPoint(next, this.wall.initialContacts[limb].local);
-      return !(isHand(limb) ? next.hands : next.feet) || positionQuality(next, point) === null
+      return next.wallRegion !== hold.wallRegion || next.onRoute === false || !(isHand(limb) ? next.hands : next.feet) || positionQuality(next, point) === null
         || distance(point, wallPoint(hold, this.wall.initialContacts[limb].local)) > RIGID_CONTACT_EPSILON;
     });
     if (changesStart) {
@@ -216,12 +269,13 @@ export class Simulation {
       this.say('起始岩点的位置和可用部位由测试墙配置固定，可现场改变质量及受力方向。', 'warn');
       return false;
     }
-    const volume = holdVolume(next);
+    const volume = this.volume(next);
     if (this.geometryOnly && limbObstacle([volume], this.rig)) {
       this.say('调整后的岩点会穿过当前肢体，请先移动肢体。', 'warn');
       return false;
     }
     Object.assign(hold, next);
+    this.panels = wallFrames(this.wall);
     this.volumes = this.volumes.map((item) => item.id === id ? { ...volume, hold } : item);
     let released = 0;
     let kept = false;
@@ -229,11 +283,11 @@ export class Simulation {
     for (const limb of occupied) {
       const state = this.limbs[limb];
       const point = state.contact!.point;
-      const quality = positionQuality(hold, point);
-      if (quality === null || Math.abs(point.z - hold.position.z) > RIGID_CONTACT_EPSILON || !(isHand(limb) ? hold.hands : hold.feet) || (kept && !hold.match)) {
+      const nextContact = this.contactOn({ ...volume, hold }, point);
+      if (!nextContact || next.onRoute === false || distance(nextContact.point, point) > RIGID_CONTACT_EPSILON || !(isHand(limb) ? hold.hands : hold.feet) || (kept && !hold.match)) {
         this.detach(limb);
         released++;
-      } else { state.contact = { hold, point, quality }; kept = true; }
+      } else { state.contact = nextContact; kept = true; }
     }
     this.refreshRig();
     this.loads = this.computeLoads({});
@@ -242,9 +296,9 @@ export class Simulation {
     return true;
   }
 
-  findContact(id: Limb, target: Vec3, adjustment: boolean, leaving: ReadonlySet<Limb> = new Set()): Contact | null {
+  findContact(id: Limb, target: Vec3, adjustment: boolean, leaving: ReadonlySet<Limb> = new Set(), gap = .27): Contact | null {
     const locked = this.limbs[id].contact;
-    const candidates = contactsAt(this.wall.holds, id, target);
+    const candidates = this.panels.length ? contactsAtWorld(this.volumes, id, target, gap) : contactsAt(this.wall.holds, id, target);
     return candidates.find((candidate) => {
       if (adjustment && candidate.hold.id !== locked?.hold.id) return false;
       return LIMBS.every((other) => {
@@ -272,16 +326,24 @@ export class Simulation {
     const { limb: id, adjust } = intent;
     const chain = chainFor(this.body, this.abilities, this.pose, id);
     const origin = this.rig.limbs[id].end;
-    const direction = unit(v(intent.direction.x, intent.direction.y), v());
+    const localDirection = unit(v(intent.direction.x, intent.direction.y), v());
     const force = clamp01(intent.force);
     const state = this.limbs[id];
     const max = chain.lengths.reduce((sum, n) => sum + n, 0);
     const travel = (adjust ? MOVE.adjustmentTravel : max * MOVE.normalTravel) * force;
     const precision = 1 - this.abilities.Coordination / 125 + (1 - state.stamina / ENERGY.max) * 0.3;
     const overshoot = execute && !adjust ? clamp01((force - MOVE.overshootStarts) / (1 - MOVE.overshootStarts)) * MOVE.overshoot * precision : 0;
-    const requested = add(origin, scale(direction, travel + overshoot));
+    const panel = this.panelAt(origin, state.contact?.hold.wallRegion);
+    const direction = panel ? panel.vector(localDirection) : localDirection;
+    const local = panel?.local(origin);
+    const span = travel + overshoot;
+    const proposed = panel && local ? stripPoint(this.panels, panel.start + local.y + localDirection.y * span,
+      local.x + localDirection.x * span, Math.max(local.z, .085)) : null;
+    const requested = proposed?.point ?? add(origin, scale(direction, span));
     const possibleContact = this.findContact(id, requested, adjust, leaving);
-    const target = possibleContact?.point ?? v(requested.x, requested.y, Math.max(0.095, mix(origin.z, this.pose.pelvis.z - MOVE.depthMovingOffset, 0.58)));
+    const target = possibleContact?.point ?? (proposed ? proposed.panel.at({ ...proposed.panel.local(requested), z: Math.max(.13, local!.z) })
+      : v(requested.x, requested.y, Math.max(0.095, mix(origin.z, this.pose.pelvis.z - MOVE.depthMovingOffset, 0.58))));
+    const normal = proposed && panel ? unit(add(panel.normal, proposed.panel.normal), panel.normal) : undefined;
     const projectedRange = Math.sqrt(Math.max(0, max * max - (chain.anchor.z - target.z) ** 2));
     let reason = '';
     if (this.phase !== 'Climbing') reason = '请重置姿态后再次出手。';
@@ -292,14 +354,14 @@ export class Simulation {
     else if (adjust && !state.contact) reason = '微调需要已有接触。';
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
     else if (target.x < this.wall.bounds.minX || target.x > this.wall.bounds.maxX || target.y < this.wall.bounds.minY || target.y > this.wall.bounds.maxY) reason = '目标离开测试岩墙。';
-    return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason,
-      adjusting: adjust, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
+    return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason, normal,
+      adjusting: adjust, region: proposed?.panel, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
   }
 
   execute(intent: PlayerIntent, transition?: number): boolean {
     const id = intent.limb;
     const state = this.limbs[id];
-    if (this.paused) { this.say('继续模拟后才能执行动作。', 'warn'); return false; }
+    if (this.paused || this.staticControl || this.staticDock) { this.say('请结束静态操作后再执行动态动作。', 'warn'); return false; }
     const plan = this.preview(intent, true);
     if (!plan.pose) {
       if (this.geometryOnly) this.lastReach = 'limited';
@@ -355,6 +417,8 @@ export class Simulation {
     this.charging = null;
     this.chargeBase = null;
     if (profile) this.lastAction = { profile, peakSpeed: 0, launchVelocity: v(), landingVelocity: v(),
+      force: intent.force, charge: intent.charge ?? intent.force, startCenter: this.rig.centerOfMass,
+      limbVelocity: v(), contactVelocity: v(), impactSpeed: 0,
       trace: [{ center: this.rig.centerOfMass, endpoint: plan.origin }] };
     const duration = Math.max(...prepared.map((entry) => entry.duration));
     const speed = profile ? clamp(this.actionSpeed, .5, 1.5) : 1;
@@ -376,7 +440,7 @@ export class Simulation {
     const coordination = mix(MOVE.costCoordination[0], MOVE.costCoordination[1], this.abilities.Coordination / 100);
     const impulsive = clamp01((force - MOVE.impulseStart) / (1 - MOVE.impulseStart));
     const duration = intent.adjust ? MOVE.adjustmentDuration : mix(MOVE.maxDuration, MOVE.minDuration, force) * mix(MOVE.durationPower[0], MOVE.durationPower[1], this.abilities.Power / 100);
-    if (this.geometryOnly) return { duration, trajectory: { id, from: plan.origin, to: plan.target, contact: plan.possibleContact, adjusting: intent.adjust, impulse: 0 } };
+    if (this.geometryOnly) return { duration, trajectory: { id, from: plan.origin, to: plan.target, contact: plan.possibleContact, adjusting: intent.adjust, impulse: 0, normal: plan.normal } };
     spend(state, intent.adjust ? MOVE.adjustmentCost * (0.75 + force / 2) : (hand ? MOVE.handCost : MOVE.footCost) * (MOVE.costBase + force ** MOVE.costExponent) * coordination);
     state.resting = false;
     state.phase = intent.adjust ? 'Adjusting' : 'Moving';
@@ -387,7 +451,7 @@ export class Simulation {
 
   release(id: Limb): boolean {
     const state = this.limbs[id];
-    if ((!this.geometryOnly && this.paused) || (this.geometryOnly && this.motion) || this.phase !== 'Climbing' || state.phase === 'Moving' || state.phase === 'Adjusting') { this.say('当前无法释放该肢体。', 'warn'); return false; }
+    if ((!this.geometryOnly && this.paused) || (this.geometryOnly && (this.motion || this.staticControl || this.staticDock)) || this.phase !== 'Climbing' || state.phase === 'Moving' || state.phase === 'Adjusting') { this.say('当前无法释放该肢体。', 'warn'); return false; }
     if (!state.contact) { this.say(`${LIMB_LABELS[id]}已经处于自由状态。`); return false; }
     this.detach(id);
     this.say(`${LIMB_LABELS[id]}已释放，可将自由肢体伸出作配重。`);
@@ -486,7 +550,8 @@ export class Simulation {
   }
 
   get posture() {
-    return postureMetrics(this.pose, this.rig, this.limbs, { id: this.wall.regionId ?? 'wall', angleDeg: this.wallAngle }, this.centerVelocity);
+    const panel = this.panelAt(this.rig.centerOfMass);
+    return postureMetrics(this.pose, this.rig, this.limbs, { id: panel?.segment.id ?? this.wall.regionId ?? 'wall', angleDeg: this.wallAngle }, this.centerVelocity, this.panels);
   }
 
   get actionTelemetry() {
@@ -497,6 +562,11 @@ export class Simulation {
       direction: (this.motion ? profile : charge ?? profile)?.direction ?? v(), phase: this.motion?.stage ?? (charging ? 'Charge' : null),
       centerVelocity: this.centerVelocity, pelvisVelocity: this.velocity, peakSpeed: this.lastAction?.peakSpeed ?? 0,
       launchVelocity: this.lastAction?.launchVelocity ?? v(), landingVelocity: this.lastAction?.landingVelocity ?? v(),
+      force: this.lastAction?.force ?? 0, charge: this.lastAction?.charge ?? 0,
+      centerChange: this.lastAction ? sub(this.rig.centerOfMass, this.lastAction.startCenter) : v(),
+      limbVelocity: this.lastAction?.limbVelocity ?? v(), contactVelocity: this.lastAction?.contactVelocity ?? v(),
+      impactSpeed: this.lastAction?.impactSpeed ?? 0,
+      supporting: LIMBS.filter((id) => this.limbs[id].contact),
       supportingFeet: LIMBS.filter((id) => !isHand(id) && this.limbs[id].contact),
       trace: this.lastAction?.trace ?? [],
     };
@@ -514,7 +584,7 @@ export class Simulation {
   private poseContext(anchors = this.anchors(), goals: Targets = {}) {
     const free = limbMap((id) => this.limbs[id].point);
     return { current: this.pose, previous: this.rig, body: this.body, abilities: this.abilities, anchors, free, goals, mass: this.mass,
-      volumes: this.volumes, bounds: this.wall.bounds };
+      volumes: this.volumes, bounds: this.wall.bounds, panels: this.panels };
   }
 
   setMass(profile: MassProfile): boolean {
@@ -534,7 +604,7 @@ export class Simulation {
   }
 
   debugReach(id: Limb, target: Vec3, goal: 'free' | 'grip'): boolean {
-    if (!this.geometryOnly || this.motion || !finitePoint(target) || !Number.isFinite(length(target)) || target.z < 0) {
+    if (!this.geometryOnly || this.motion || this.staticControl || this.staticDock || !finitePoint(target) || !Number.isFinite(length(target)) || target.z < (this.wall.bounds.minZ ?? 0)) {
       this.say('等待当前动作结束，并输入有效的墙外目标。', 'warn');
       return false;
     }
@@ -560,7 +630,7 @@ export class Simulation {
     const context = this.poseContext(this.anchors(id), { [id]: plan.target });
     const request = { ...context, direction: plan.direction, force, wallAngle: this.wallAngle,
       depth: this.depthTarget() };
-    const obstacle = reachPathObstacle(this.volumes, plan.origin, plan.target, adjusting);
+    const obstacle = reachPathObstacle(this.volumes, plan.origin, plan.target, adjusting, plan.normal, this.panels);
     if (obstacle) {
       if (record) this.poseReport = { ...this.checkCurrentPose(), pose: this.pose, feasible: false, reason: 'hold-obstacle',
         obstacleId: obstacle.holdId, displacement: 0, candidates: 0, milliseconds: 0 };
@@ -573,8 +643,8 @@ export class Simulation {
       const chain = chainFor(this.body, this.abilities, this.pose, id);
       for (const fraction of [0.75, 0.5, 0.25, 0.125]) {
         const partial = add(plan.origin, scale(desired, fraction));
-        if (distance(partial, plan.origin) < POSE_STAGE.contactTolerance || !solveLimb(chain, partial).valid
-          || reachPathObstacle(this.volumes, plan.origin, partial, adjusting)) continue;
+        if (distance(partial, plan.origin) < POSE_STAGE.contactTolerance || !solveLimb(chain, partial, undefined, this.panels).valid
+          || reachPathObstacle(this.volumes, plan.origin, partial, adjusting, plan.normal, this.panels)) continue;
         target = partial;
         result = solvePose({ ...request, goals: { [id]: target } });
         if (result.feasible) break;
@@ -593,7 +663,7 @@ export class Simulation {
     const started = performance.now();
     const start = this.pose;
     const context = this.poseContext();
-    const limit = limitPose(start, request, this.body, this.abilities, context.anchors, this.wall.bounds);
+    const limit = limitPose(start, request, this.body, this.abilities, context.anchors, this.wall.bounds, this.panels);
     const span = Math.max(1, Math.ceil(distance(start.pelvis, limit.pose.pelvis) / POSE.pathSpaceStep),
       Math.ceil(Math.max(Math.abs(start.lean - limit.pose.lean), Math.abs(start.pitch - limit.pose.pitch)) / rad(3)));
     let accepted = start;
@@ -620,20 +690,196 @@ export class Simulation {
   private stepGeometry(dt: number): void {
     const prior = this.pose;
     const motion = this.motion;
+    const limb = motion?.trajectories[0].id;
+    const beforeEnd = limb && this.rig.limbs[limb].end;
     if (motion) this.stepGeometryMotion(motion, dt);
+    else if (this.staticControl) this.stepStatic(dt);
+    else if (this.staticDock) this.stepDock();
     else this.stepCharge(dt);
     this.velocity = scale(sub(this.pose.pelvis, prior.pelvis), 1 / dt);
     this.angularVelocity = (this.pose.lean - prior.lean) / dt;
     this.centerVelocity = scale(sub(this.rig.centerOfMass, this.sampledCenter), 1 / dt);
     this.sampledCenter = this.rig.centerOfMass;
-    if (motion && this.lastAction) {
+    if (motion && limb && beforeEnd && this.lastAction) {
+      const endpoint = this.rig.limbs[limb].end;
+      this.lastAction.limbVelocity = scale(sub(endpoint, beforeEnd), 1 / dt);
       const speed = length(this.centerVelocity);
       this.lastAction.peakSpeed = Math.max(this.lastAction.peakSpeed, speed);
       if (motion.stage === 'Moving' && speed > length(this.lastAction.launchVelocity)) this.lastAction.launchVelocity = this.centerVelocity;
-      if (motion.stage === 'Contact') this.lastAction.landingVelocity = this.centerVelocity;
+      if (motion.stage === 'Contact') {
+        this.lastAction.landingVelocity = this.centerVelocity;
+        this.lastAction.contactVelocity = this.lastAction.limbVelocity;
+        const normal = this.limbs[limb].contact?.normal;
+        this.lastAction.impactSpeed = normal ? Math.max(0, -dot(this.lastAction.contactVelocity, normal)) : 0;
+      }
       if (this.lastAction.trace.length < 90) this.lastAction.trace.push({ center: this.rig.centerOfMass,
         endpoint: this.rig.limbs[motion.trajectories[0].id].end });
     }
+  }
+
+  get actionState(): ClimbInputState {
+    if (this.motion) return this.motion.stage === 'Contact' ? 'Contacting'
+      : this.motion.stage === 'Settling' ? 'Recovering' : 'DynamicExecuting';
+    if (this.staticDock) return 'Contacting';
+    if (this.staticControl?.moved) return this.limbs[this.staticControl.id].phase === 'Adjusting' ? 'StaticAdjusting' : 'StaticMoving';
+    if (this.charging) return 'DynamicCharging';
+    return this.staticControl ? 'Idle' : this.staticOutcome;
+  }
+
+  get staticLimb(): Limb | null { return this.staticControl?.id ?? this.staticDock?.id ?? null; }
+
+  beginStatic(id: Limb): boolean {
+    if (!this.geometryOnly || this.paused || this.motion || this.charging || this.staticControl || this.staticDock || this.phase !== 'Climbing') return false;
+    this.chargeBase = null;
+    const from = this.rig.limbs[id].end;
+    const panel = this.inputPanel(id);
+    this.staticControl = { id, from, direction: v(), moved: false, region: panel?.segment.id,
+      along: panel ? stripAlong(this.panels, panel, from) : undefined };
+    this.staticOutcome = 'Idle';
+    return true;
+  }
+
+  aimStatic(direction: Vec2): void {
+    if (this.staticControl) this.staticControl.direction = direction;
+  }
+
+  endStatic(acquire = true): void {
+    const control = this.staticControl;
+    if (!control) return;
+    this.staticControl = null;
+    const { id } = control;
+    const state = this.limbs[id];
+    if (state.contact) {
+      state.phase = 'Attached';
+      this.staticOutcome = 'Idle';
+      return;
+    }
+    const point = this.rig.limbs[id].end;
+    const contact = acquire ? this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap) : null;
+    if (contact && distance(point, contact.point) <= STATIC_MOVE.dockGap) {
+      this.staticDock = { id, contact };
+      return;
+    }
+    state.phase = 'Free';
+    this.staticOutcome = 'FreeLimb';
+    this.lastReach = 'free';
+  }
+
+  staticPreview(): Preview | null {
+    const id = this.staticLimb;
+    if (!id) return null;
+    const { root, end, maxReach } = this.rig.limbs[id];
+    const candidate = this.staticDock?.contact ?? this.findContact(id, end, false, undefined, STATIC_MOVE.dockGap);
+    const panel = this.panelAt(end, this.staticControl?.region);
+    const reachNormal = panel?.normal ?? v(0,0,1);
+    const depthDelta = dot(sub(root, end), reachNormal);
+    const range = Math.sqrt(Math.max(0, maxReach ** 2 - depthDelta ** 2));
+    return { origin: end, target: candidate?.point ?? end, direction: v(), distance: 0, possibleContact: candidate,
+      pose: this.pose, fromRoot: root, projectedRange: range, reason: '', adjusting: true, normal: reachNormal,
+      region: panel, stationary: true };
+  }
+
+  private stepStatic(dt: number): void {
+    const control = this.staticControl!;
+    const { id, direction } = control;
+    const magnitude = Math.min(1, Math.hypot(direction.x, direction.y));
+    if (magnitude <= STATIC_MOVE.deadZone) return;
+    const ratio = ((magnitude - STATIC_MOVE.deadZone) / (1 - STATIC_MOVE.deadZone)) ** STATIC_MOVE.responsePower;
+    const distanceStep = (isHand(id) ? STATIC_MOVE.maxSpeed : STATIC_MOVE.footSpeed) * ratio * dt;
+    const delta = scale(unit(v(direction.x, direction.y), v()), distanceStep);
+    const from = this.rig.limbs[id].end;
+    const state = this.limbs[id];
+    const panel = this.inputPanel(id);
+    const tangent = panel ? panel.vector(delta) : delta;
+    const flat = add(from, tangent);
+    const candidate = state.contact && distance(control.from, flat) <= STATIC_MOVE.adjustment
+      ? this.findContact(id, flat, true) : null;
+    const { minX, maxX, minY, maxY } = this.wall.bounds;
+    const local = panel?.local(from);
+    const depth = local ? local.z + clamp(STATIC_MOVE.freeDepth - local.z, -STATIC_MOVE.lowerStep, STATIC_MOVE.liftStep) : 0;
+    const free = panel && local && control.along !== undefined ? followStrip(this.panels, control.along, from,
+      clamp(local.x + delta.x, -panel.segment.width / 2, panel.segment.width / 2), delta.y, depth,
+      Math.hypot(distanceStep, STATIC_MOVE.liftStep)) : { panel: undefined,
+      along: undefined,
+      point: v(clamp(flat.x, minX, maxX), clamp(flat.y, minY, maxY), Math.max(from.z, Math.min(STATIC_MOVE.freeDepth, from.z + STATIC_MOVE.liftStep))) };
+    const target = candidate?.point ?? free.point;
+    if (distance(from, target) < .00001) return;
+    for (const fraction of [1, .5]) {
+      const wanted = blend(from, target, fraction);
+      const adjusted = candidate ? this.findContact(id, wanted, true) : null;
+      let goal = adjusted?.point ?? wanted;
+      let advanceAlong = fraction;
+      const update = () => {
+        state.contact = adjusted;
+        state.phase = adjusted ? 'Adjusting' : 'Moving';
+      };
+      if (!this.applyStaticGoal(id, goal, free.panel ?? panel, update)) {
+        const obstacle = this.poseReport?.obstacleId;
+        if (adjusted || !obstacle || !this.volumes.some((volume) => volume.id === obstacle)) continue;
+        const normal = (free.panel ?? panel)?.normal ?? v(0,0,1);
+        goal = add(wanted, scale(normal, STATIC_MOVE.avoidLift));
+        if (!this.applyStaticGoal(id, goal, free.panel ?? panel, update)) {
+          if ((local?.z ?? from.z) > .32) continue;
+          goal = add(from, scale(normal, STATIC_MOVE.liftStep));
+          if (!this.applyStaticGoal(id, goal, panel, update)) continue;
+          advanceAlong = 0;
+        }
+      }
+      if (adjusted && panel) control.along = stripAlong(this.panels, panel, goal);
+      else if (control.along !== undefined && free.along !== undefined) control.along = mix(control.along, free.along, advanceAlong);
+      const at = control.along;
+      control.region = adjusted?.hold.wallRegion ?? (at === undefined ? undefined :
+        (this.panels.find((part) => at <= part.end) ?? free.panel)?.segment.id);
+      control.moved = true;
+      if (this.notice.level === 'warn') this.say('静态移动中。');
+      return;
+    }
+    const obstacle = this.poseReport?.obstacleId;
+    this.say(obstacle ? (this.panels.some((item) => item.segment.id === obstacle) ? '墙面挡住了移动。' : '岩点体积挡住了移动。')
+      : '静态可达范围已到。', 'warn');
+  }
+
+  private applyStaticGoal(id: Limb, goal: Vec3, panel: SegmentFrame | undefined, beforeAccept: () => void): boolean {
+    const from = this.rig.limbs[id].end;
+    const obstacle = tracePanels(this.panels, from, goal) ?? traceHoldPath(this.volumes, from, goal)?.holdId;
+    if (obstacle) {
+      this.poseReport = { ...this.checkCurrentPose(), pose: this.pose, feasible: false, reason: 'hold-obstacle',
+        obstacleId: obstacle, displacement: 0, candidates: 0, milliseconds: 0 };
+      return false;
+    }
+    const delta = sub(goal, from);
+    const angle = panel?.segment.angle ?? this.wallAngle;
+    const pitch = panel ? clamp(rad(angle * .54), -.12, .85) : this.pose.pitch;
+    const requested = {
+      pelvis: add(this.pose.pelvis, v(delta.x * .34, delta.y * .47, delta.z * .38)),
+      lean: clamp(this.pose.lean - delta.x * .17, -.28, .28),
+      pitch: mix(this.pose.pitch, pitch, .12),
+    };
+    const result = solvePoseTick({ ...this.poseContext(this.anchors(id), { [id]: goal }), requested, candidateLimit: 10 });
+    this.poseReport = result;
+    if (!result.feasible) return false;
+    beforeAccept();
+    this.acceptPose(result);
+    return true;
+  }
+
+  private stepDock(): void {
+    const { id, contact } = this.staticDock!;
+    const state = this.limbs[id];
+    const from = this.rig.limbs[id].end;
+    const span = distance(from, contact.point);
+    const landed = span <= STATIC_MOVE.dockStep + STATIC_MOVE.dockTolerance;
+    const goal = landed ? contact.point : blend(from, contact.point, STATIC_MOVE.dockStep / span);
+    const success = this.applyStaticGoal(id, goal, this.panelAt(goal, contact.hold.wallRegion), () => {
+      if (landed) state.contact = contact;
+      state.phase = landed ? 'Attached' : 'Moving';
+    });
+    if (success && !landed) return;
+    this.staticDock = null;
+    this.staticOutcome = success ? 'Idle' : 'FreeLimb';
+    this.lastReach = success ? 'attached' : 'limited';
+    state.phase = success ? 'Attached' : 'Free';
+    this.say(success ? `${LIMB_LABELS[id]}接触 ${contact.hold.id}。` : '接触姿态受限，肢体保持自由。', success ? 'ok' : 'warn');
   }
 
   private bodySubstep(target: Pose, fraction: number): void {
@@ -701,10 +947,10 @@ export class Simulation {
     const rhythm = burst ? burstTravel(progress, profile) : null;
     const t = rhythm?.limb ?? (motion.transition === undefined ? ease(progress) : easedMotion(motion.elapsed, motion.duration, motion.transition));
     motion.stage = progress < 0.5 ? 'Moving' : 'Following';
-    const target = reachPathPoint(from, to, t, adjusting);
+    const target = reachPathPoint(from, to, t, adjusting, trajectory.normal);
     const follow = blendPose(motion.start, motion.end, rhythm?.body ?? t);
     const requested = burst && rhythm ? burstFollow(follow, profile, rhythm.extension) : follow;
-    const quality = adjusting && contact ? positionQuality(contact.hold, target) : null;
+    const adjusted = adjusting && contact ? this.contactOn(this.volumes.find((volume) => volume.id === contact.hold.id)!, target) : null;
     const context = this.poseContext(this.anchors(id), { [id]: target });
     if (burst && rhythm && motion.freeStart) for (const other of LIMBS) {
       const start = motion.freeStart[other];
@@ -714,10 +960,8 @@ export class Simulation {
     }
     const result = solvePoseTick({ ...context, requested });
     this.poseReport = result;
-    if (result.feasible && (!adjusting || quality !== null)) {
-      if (adjusting && contact && quality !== null) {
-        state.contact = { hold: contact.hold, point: target, quality };
-      }
+    if (result.feasible && (!adjusting || adjusted)) {
+      if (adjusted) state.contact = adjusted;
       this.acceptPose(result);
     }
     if (progress < 1) return;
@@ -725,6 +969,7 @@ export class Simulation {
     state.contact = reached && contact ? contact : adjusting ? state.contact : null;
     state.phase = state.contact ? 'Attached' : 'Free';
     state.point = state.contact?.point ?? this.rig.limbs[id].end;
+    this.staticOutcome = state.contact ? 'Idle' : 'FreeLimb';
     this.lastReach = !reached ? 'limited' : state.contact ? 'attached' : trajectory.goal === 'grip' ? 'miss' : 'free';
     const messages: Record<ReachOutcome, string> = {
       attached: `${LIMB_LABELS[id]}接触 ${state.contact?.hold.id}。`,
@@ -753,10 +998,15 @@ export class Simulation {
 
   private refreshRig(): void {
     const targets = limbMap((id) => this.limbs[id].contact?.point ?? this.limbs[id].point);
-    this.rig = solveSkeleton(this.body, this.abilities, this.pose, targets, this.rig, this.mass);
+    this.rig = solveSkeleton(this.body, this.abilities, this.pose, targets, this.rig, this.mass, this.panels);
   }
 
   private depthTarget(): number {
+    const panel = this.panelAt(this.pose.pelvis);
+    if (panel) {
+      const local = panel.local(this.pose.pelvis);
+      return panel.at({ ...local, z: this.manualDepth ?? clamp(local.z, POSE.minDepth, POSE.maxDepth) }).z;
+    }
     if (this.manualDepth !== null) return this.manualDepth;
     if (this.geometryOnly) return depthPreference(this.pose.pelvis, this.wallAngle, Object.values(this.anchors()), this.manualDepth);
     const angleFactor = Math.sin(rad(this.wallAngle));

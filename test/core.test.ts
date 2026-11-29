@@ -7,15 +7,16 @@ import { FixedClock } from '../src/clock.ts';
 import { CLIMB_INPUT, LOAD, MASS, MOVE, POSE_STAGE, WORLD } from '../src/config.ts';
 import { LimbGestures } from '../src/limb-gestures.ts';
 import { loadRate, staminaRate } from '../src/energy.ts';
-import { positionQuality, wallPoint } from '../src/holds.ts';
+import { contactsAtWorld, positionQuality, wallPoint } from '../src/holds.ts';
 import { directionQuality, solveWrench, wallGravity } from '../src/loads.ts';
-import { add, blend, distance, length, rad, scale, sub, unit, v } from '../src/math.ts';
+import { add, blend, distance, dot, length, rad, scale, sub, unit, v } from '../src/math.ts';
 import type { Vec3 } from '../src/math.ts';
 import { LIMBS } from '../src/model.ts';
 import type { Limb } from '../src/model.ts';
 import { chainFor, solveLimb } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
-import { TEST_WALL } from '../src/test-wall.ts';
+import { GYM_ROUTE, TEST_WALL } from '../src/test-wall.ts';
+import { tracePanels } from '../src/wall-segments.ts';
 import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
 import { holdVolume, routeLandmarks, traceHoldPath } from '../src/route-geometry.ts';
 import { applyRouteAngle, holdMeshGeometry } from '../src/route-preview.ts';
@@ -937,4 +938,176 @@ test('maximum charge can finish with a free hand, and maintains both other foot 
   assert.ok(height - origin > .10);
   assert.ok(length(sim.actionTelemetry.launchVelocity) > .45);
   assert.equal(sim.phase, 'Climbing');
+});
+
+test('combined wall joins on both edges and shares exact metre geometry with Three.js', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  assert.ok(sim.geometryOnly);
+  assert.deepEqual(sim.wallPanels.map(({ segment }) => segment.angle), [-12, 0, 15, 45, 90]);
+  assert.ok(sim.wall.holds.length >= 50);
+  assert.equal(new Set(sim.wall.holds.map((hold) => hold.type)).size, 9);
+  near(sim.wallPanels[0].segment.width, 5.6);
+  assert.ok(sim.wallPanels.at(-1)!.finish.y >= 4 && sim.wallPanels.at(-1)!.finish.y <= 4.5);
+  for (const [i, panel] of sim.wallPanels.entries()) {
+    if (i) {
+      nearPoint(panel.face[0], sim.wallPanels[i - 1].face[3], 1e-10);
+      nearPoint(panel.face[1], sim.wallPanels[i - 1].face[2], 1e-10);
+    }
+    const local = v(.13, panel.segment.length * .55, .22);
+    nearPoint(panel.local(panel.at(local)), local);
+    near(length(panel.normal), 1);
+    near(dot(panel.up, panel.normal), 0);
+  }
+  const roof = sim.wallPanels.at(-1)!;
+  nearPoint(roof.normal, v(0, -1, 0));
+  const volume = sim.holdVolumes.find((item) => item.id === 'R01')!;
+  const mesh = holdMeshGeometry(volume);
+  const position = mesh.getAttribute('position');
+  assert.ok(volume.face.some((p) => distance(p, v(position.getX(0), position.getY(0), position.getZ(0))) < 1e-6));
+  assert.ok(volume.face.every((p) => Math.abs(roof.local(p).z - volume.hold.position.z) < 1e-10));
+  assert.equal(tracePanels(sim.wallPanels, roof.at(v(0, .4, .2)), roof.at(v(0, .4, -.1))), 'roof');
+  assert.deepEqual(sim.posture.gravity, v(0,-1,0));
+  assert.deepEqual(new Set(sim.posture.contacts.map((contact) => contact.regionId)), new Set(['slab','vertical']));
+  for (const contact of sim.posture.contacts) assert.ok(contact.error <= POSE_STAGE.contactTolerance);
+  assert.deepEqual(new Set(sim.wall.holds.flatMap((hold) => hold.extensions.technique ?? [])), new Set(['Sidepull', 'Undercling', 'Gaston']));
+  const inactive = sim.holdVolumes.find((item) => item.hold.onRoute === false)!;
+  assert.equal(contactsAtWorld([inactive], 'leftHand', inactive.point, .16).length, 0);
+  assert.ok(traceHoldPath([inactive], inactive.panel!.at({ ...inactive.hold.position, z: inactive.front + .02 }),
+    inactive.panel!.at({ ...inactive.hold.position, z: inactive.back + .01 })));
+  mesh.dispose();
+});
+
+function steerStatic(sim: Simulation, limb: Limb, holdId: string, onStep = () => {}) {
+  const volume = sim.holdVolumes.find((hold) => hold.id === holdId)!;
+  for (let i = 0; i < 75; i++) {
+    const current = sim.rig.limbs[limb].end;
+    const panel = sim.inputPanel(limb)!;
+    const local = panel.local(current);
+    const target = volume.hold.position;
+    const delta = v(target.x - local.x, volume.panel!.start + target.y - panel.start - local.y);
+    const error = length(delta);
+    if (sim.staticPreview()?.possibleContact?.hold.id === holdId && error < .038) return;
+    sim.aimStatic(scale(unit(delta, v()), Math.max(.22, Math.min(1, error * 7))));
+    sim.stepPose();
+    onStep();
+  }
+  assert.fail(`Static reach stalled at ${holdId} · ${sim.poseReport?.reason} ${sim.poseReport?.obstacleId ?? ''}`);
+}
+
+test('static analogue moves climb continuously from slab to roof without dropping the other anchors', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const route = [
+    ['leftHand','C01'],['rightHand','C02'],['leftFoot','F03'],['rightFoot','F04'],['leftFoot','F05'],['rightFoot','F06'],
+    ['leftHand','H01'],['rightHand','E01'],['leftFoot','F07'],['rightFoot','F08'],['leftHand','J07'],['leftFoot','F09'],
+    ['rightHand','J04'],['rightFoot','F10'],['leftHand','C03'],['leftFoot','F14'],['rightHand','J06'],['rightFoot','F11'],
+    ['leftHand','J05'],['leftFoot','F12'],['rightHand','S02'],['rightFoot','F13'],['rightHand','R03'],
+  ] as const;
+  const before = sim.rig.centerOfMass.y;
+  const panels = new Set(sim.posture.contacts.map((contact) => contact.regionId));
+  const camera = new Camera(sim.wall.bounds);
+  camera.follow();
+  const observed = { referenceHeight: 1.4, velocity: v(), heading: v(), burst: 0 };
+  camera.update(0, sim.rig.centerOfMass, true, undefined, observed);
+  const framing = camera.center.y;
+  for (const [limb, hold] of route) {
+    const anchors = sim.anchors(limb);
+    const check = () => {
+      for (const id of LIMBS) if (anchors[id]) nearPoint(sim.rig.limbs[id].end, anchors[id]!);
+      const verify = sim.checkCurrentPose();
+      assert.ok(verify.feasible, verify.reason ?? undefined);
+      assert.ok(verify.boneError < POSE_STAGE.boneTolerance);
+      camera.update(1 / 30, sim.rig.centerOfMass, false, undefined, { ...observed, velocity: sim.centerVelocity });
+    };
+    assert.ok(sim.beginStatic(limb));
+    steerStatic(sim, limb, hold, check);
+    assert.equal(sim.limbs[limb].contact, null, 'passing over a hold does not bind on its own');
+    sim.endStatic();
+    assert.equal(sim.actionState, 'Contacting');
+    for (let i = 0; i < 12 && sim.staticLimb; i++) { sim.stepPose(); check(); }
+    assert.equal(sim.limbs[limb].contact?.hold.id, hold, sim.notice.text);
+    panels.add(sim.limbs[limb].contact!.hold.wallRegion);
+  }
+  assert.equal(panels.size, 5);
+  assert.equal(sim.limbs.rightHand.contact!.hold.wallRegion, 'roof');
+  assert.ok(sim.wall.finishHoldIds.includes(sim.limbs.rightHand.contact!.hold.id));
+  assert.equal(sim.limbs.leftHand.contact!.hold.wallRegion, 'steep');
+  assert.ok(sim.rig.centerOfMass.y > before + 1.7);
+  assert.ok(camera.center.y > framing + 1);
+  assert.deepEqual(LIMBS.map((id) => sim.limbs[id].stamina), [100,100,100,100]);
+});
+
+test('no joystick input keeps contact; small input adjusts, reverses, and can be repeated', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const id = 'rightHand';
+  const origin = sim.limbs[id].contact!.point;
+  const anchors = sim.anchors(id);
+  assert.ok(sim.beginStatic(id));
+  advance(sim, .15);
+  assert.equal(sim.actionState, 'Idle');
+  nearPoint(sim.rig.limbs[id].end, origin);
+  sim.aimStatic(v(.32));
+  advance(sim, .20);
+  assert.equal(sim.actionState, 'StaticAdjusting');
+  const displaced = sim.rig.limbs[id].end;
+  assert.ok(displaced.x > origin.x + .017);
+  sim.aimStatic(v());
+  advance(sim, .15);
+  nearPoint(sim.rig.limbs[id].end, displaced);
+  sim.aimStatic(v(-.32));
+  advance(sim, .20);
+  nearPoint(sim.rig.limbs[id].end, origin);
+  sim.endStatic();
+  assert.equal(sim.limbs[id].contact?.hold.id, 'J02');
+  assert.ok(sim.beginStatic(id));
+  sim.aimStatic(v(.24));
+  advance(sim, .2);
+  sim.endStatic();
+  assert.equal(sim.limbs[id].contact?.hold.id, 'J02');
+  assert.ok(sim.rig.limbs[id].end.x > origin.x + .006);
+  for (const id of LIMBS) if (anchors[id]) nearPoint(sim.rig.limbs[id].end, anchors[id]!);
+});
+
+test('static can cancel to free space and reaches a constrained boundary without becoming dynamic', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const target = 'rightHand';
+  assert.ok(sim.beginStatic(target));
+  assert.equal(sim.execute({limb:target, direction:v(1), force:1, adjust:false, dynamic:true}), false);
+  const anchors = sim.anchors(target);
+  sim.aimStatic(v(1, .3));
+  let blocked = false;
+  for (let i=0;i<55;i++) {
+    sim.stepPose();
+    blocked ||= sim.poseReport?.feasible === false;
+    assert.ok(sim.checkCurrentPose().feasible);
+    for (const id of LIMBS) if (anchors[id]) nearPoint(sim.rig.limbs[id].end, anchors[id]!);
+    assert.equal(sim.motion,null);
+  }
+  assert.ok(blocked);
+  sim.endStatic(false);
+  assert.equal(sim.limbs[target].contact, null);
+  assert.equal(sim.actionState, 'FreeLimb');
+});
+
+test('a dedicated charged gesture runs a burst with measured motion data on the segmented wall', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const power = new LimbGestures(true);
+  const feet = [sim.limbs.leftFoot.contact!.point, sim.limbs.rightFoot.contact!.point];
+  assert.ok(power.begin('rightHand', 'Power', 0));
+  sim.setCharge({ limb:'rightHand', direction:v(0,1), amount:.95 });
+  advance(sim,.2);
+  assert.equal(sim.actionState,'DynamicCharging');
+  assert.equal(sim.beginStatic('leftFoot'),false);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id,'J02');
+  assert.ok(power.finish(sim,'Power',v(0,1),1150),sim.notice.text);
+  for (let i=0;i<42&&sim.motion;i++) {
+    sim.stepPose();
+    nearPoint(sim.rig.limbs.leftFoot.end,feet[0]);
+    nearPoint(sim.rig.limbs.rightFoot.end,feet[1]);
+  }
+  const stats = sim.actionTelemetry;
+  assert.equal(stats.tier,'burst');
+  assert.ok(stats.force > .92 && stats.charge > .93);
+  assert.ok(stats.peakSpeed > .35 && length(stats.centerChange) > .045);
+  assert.ok(Number.isFinite(stats.impactSpeed) && stats.supportingFeet.length === 2);
+  assert.equal(sim.motion,null);
 });

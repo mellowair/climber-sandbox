@@ -28,7 +28,8 @@ export function mountPoseDebug(sim: Simulation) {
   }
   const labels = ['骨盆 XYZ · m', '重心 XYZ · m', '重心速度 · m/s', '躯干 XYZ · m', '骨盆 / 肩部 / 重心 Z · m',
     '墙角 / 横倾 / 俯仰', '重力方向 XYZ', '接触 / 支撑轴', '当前姿态', '最近求解', '最大骨长 / 接触误差 · m', '最大关节误差 · rad',
-    '动作 / 发力方式', '峰值重心速度 · m/s', '启动速度 XYZ · m/s', '接触速度 XYZ · m/s'];
+    '动作 / 发力方式', '峰值重心速度 · m/s', '启动速度 XYZ · m/s', '重心接触速度 XYZ · m/s',
+    '力度 / 蓄力', '肢体接触速度 XYZ · m/s', '法向冲击代理 · m/s', '动态重心位移 XYZ · m'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -65,7 +66,9 @@ export function mountPoseDebug(sim: Simulation) {
       report ? `${report.reason ? poseFailureText[report.reason] : '通过'} · ${report.milliseconds.toFixed(2)} ms · ${report.candidates} 候选 · Δ ${report.displacement.toFixed(3)} m` : '—',
       `${check.boneError.toExponential(1)} / ${error.toExponential(1)}`, check.jointError.toExponential(1),
       action.tier ? `${ACTION_LABELS[action.tier]} · ${action.drive === 'hand' ? '手部出手' : '脚部蹬伸'}` : '—',
-      action.peakSpeed.toFixed(3), vector(action.launchVelocity), vector(action.landingVelocity)];
+      action.peakSpeed.toFixed(3), vector(action.launchVelocity), vector(action.landingVelocity),
+      `${(action.force * 100).toFixed(0)}% / ${(action.charge * 100).toFixed(0)}%`, vector(action.contactVelocity),
+      action.impactSpeed.toFixed(3), vector(action.centerChange)];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];

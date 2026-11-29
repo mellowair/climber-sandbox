@@ -35,7 +35,7 @@
           <div><span>姿态</span><strong id="preview-status">预览</strong></div>
         </div>
         <div id="stick" class="stick" aria-label="360 度方向摇杆，可使用键盘方向键" role="application" tabindex="0"><span></span></div>
-        <div class="aim-help">摇杆或点岩墙瞄准</div>
+        <div class="aim-help">按住肢体，推动摇杆</div>
       </section>
 
       <section class="stage" aria-label="游戏岩墙">
@@ -48,16 +48,20 @@
 
       <section class="action-zone pane" aria-labelledby="controls-title">
         <div class="zone-heading"><h2 id="controls-title">肢体</h2><output id="charge-readout" aria-label="蓄力进度">—</output></div>
-        <div class="limb-choice" role="group" aria-label="按住肢体蓄力，松开发力">
+        <div class="limb-choice" role="group" aria-label="按住肢体后，推动摇杆实时移动">
           <button class="limb-button" type="button" data-limb="leftHand" disabled><span>左手 <kbd>1</kbd></span></button>
           <button class="limb-button" type="button" data-limb="rightHand" disabled><span>右手 <kbd>2</kbd></span></button>
           <button class="limb-button" type="button" data-limb="leftFoot" disabled><span>左脚 <kbd>3</kbd></span></button>
           <button class="limb-button" type="button" data-limb="rightFoot" disabled><span>右脚 <kbd>4</kbd></span></button>
         </div>
-        <p class="gesture-hint" id="gesture-hint">短按微调 · 按住蓄力，松开出手</p>
+        <button id="power" class="power-button" type="button" aria-pressed="false" disabled>
+          <span>爆发 <kbd>P</kbd></span><output id="power-progress" hidden></output>
+        </button>
+        <p class="gesture-hint" id="gesture-hint">按住肢体，推摇杆移动</p>
+        <output id="live-move" class="live-move" aria-hidden="true"></output>
         <div class="overview-sheet" id="overview-sheet">
           <strong id="session-title">线路预览</strong><span id="overview-summary">完整测试岩墙</span>
-          <div class="route-legend" aria-label="岩点标记"><span><i></i>起步</span><span><i></i>结束</span></div>
+          <div class="route-legend" aria-label="岩点标记"><span><i></i>起步</span><span><i></i>结束</span><span class="route-active"><i></i>线路岩点</span><span class="route-inactive"><i></i>非线路</span></div>
           <output class="route-hold-data" id="route-hold-data" aria-live="polite">点按岩点查看尺寸</output>
           <button id="begin" class="primary" type="button">开始攀爬</button>
         </div>
@@ -71,7 +75,7 @@
 
   <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
     <header class="debug-header"><h2 id="debug-title">开发者面板</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
-    <p class="keyboard">方向键瞄准 · 按住 1–4 蓄力 · 松开出手</p>
+    <p class="keyboard">按住 1–4 + 方向键静态移动 · P 为爆发键</p>
     <div class="debug-actions">
       <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="pose-step" type="button">单步 1/30 秒</button><button id="reset" type="button">重置姿态</button>
       <label for="debug-limb">调试肢体</label><select id="debug-limb"><option value="leftHand">左手</option><option value="rightHand" selected>右手</option><option value="leftFoot">左脚</option><option value="rightFoot">右脚</option></select>
@@ -100,12 +104,14 @@
     <section class="card tuning" aria-labelledby="settings-title">
       <header class="card-header"><h2 id="settings-title">测试设置</h2></header>
       <div class="conditions">
-        <div class="condition"><label class="field-label" for="angle">墙面角度 <output id="angle-value">0°</output></label><input id="angle" type="range" min="-45" max="90" step="1" value="0"><div class="range-ends"><span>Slab −45°</span><span>屋檐 90°</span></div></div>
+        <div class="condition"><label class="field-label" for="angle">墙段角度 <output id="angle-value">0°</output></label><select id="wall-segment" aria-label="选择测试墙段"></select><input id="angle" type="range" min="-45" max="90" step="1" value="0"><div class="range-ends"><span>平衡墙 −45°</span><span>屋檐 90°</span></div></div>
         <div class="condition"><label class="field-label" for="depth">骨盆离墙 Z <output id="depth-value">27.5 cm</output></label><input id="depth" type="range" min="11.5" max="90" step="0.5" value="27.5"><div class="range-ends"><span>贴近岩墙</span><button id="auto-depth" type="button">恢复自动</button></div></div>
         <div class="condition"><span class="field-label">骨盆与躯干微调</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft">左倾</button><button data-shift="leanRight">右倾</button><button data-shift="pitchIn">前倾</button><button data-shift="pitchOut">后仰</button></div></div>
       </div>
       <details class="profile">
         <summary>正式攀爬镜头与动作</summary>
+        <div class="form-actions developer-camera"><label for="power-scheme">爆发操作</label>
+          <select id="power-scheme"><option value="hold">A · 按住爆发键蓄力</option><option value="toggle">B · 点爆发键，下一次肢体蓄力</option></select></div>
         <div class="fields developer-camera" id="camera-fields"></div>
         <div class="form-actions developer-camera"><button id="camera-defaults" type="button">恢复镜头和动作默认值</button></div>
         <p class="keyboard developer-camera" id="action-reference"></p>

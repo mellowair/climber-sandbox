@@ -1,6 +1,6 @@
 import {
   AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, Float32BufferAttribute, GridHelper, Group,
-  Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, Raycaster, RingGeometry, Scene, TOUCH, Vector2, Vector3, WebGLRenderer,
+  Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, Raycaster, RingGeometry, Scene, TOUCH, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { rad } from './math.ts';
@@ -8,17 +8,22 @@ import type { Vec3 } from './math.ts';
 import type { HoldType, RouteData } from './model.ts';
 import { routeLandmarks } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
+import { wallFrames } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
 export type RouteView = 'front' | 'side' | 'oblique';
 
 const colors: Record<HoldType, number> = {
   Jug: 0x8db584, Crimp: 0xd28361, Sloper: 0xaa7992, Pinch: 0x9aaccd,
-  Pocket: 0xc4a456, Edge: 0x9da83d, Foothold: 0x78a0bb, Volume: 0x485b60,
+  Pocket: 0xc4a456, Edge: 0x9da83d, Foothold: 0x78a0bb, Macro: 0xb58064, Volume: 0x485b60,
 };
 const markerColors = { start: 0x9debb1, finish: 0xffce75 };
 const directions: Record<RouteView, [number, number, number]> = {
-  front: [0, 0, 1], side: [1, .01, .11], oblique: [.65, .26, 1],
+  front: [0, 0, 1], side: [1, .01, .11], oblique: [.65, -.12, 1],
 };
+const panelColors = [0xada28a, 0xbea987, 0xb79a7d, 0xa68773, 0x927e6f];
+const space = ({ x, y, z }: Vec3) => new Vector3(x, y, z);
+const panelBasis = (panel: SegmentFrame) => new Matrix4().makeBasis(space(panel.right), space(panel.up), space(panel.normal));
 
 export function holdMeshGeometry({ face, base }: HoldVolume): BufferGeometry {
   const vertices: number[] = [];
@@ -52,6 +57,7 @@ export class RoutePreview3D {
   private readonly scene = new Scene();
   private readonly wall = new Group();
   private readonly rocks = new Group();
+  private readonly slabs = new Group();
   private readonly camera = new PerspectiveCamera(37, 1, .03, 65);
   private readonly controls: OrbitControls;
   private readonly grid: GridHelper;
@@ -59,6 +65,7 @@ export class RoutePreview3D {
   private readonly center = new Vector3();
   private readonly ray = new Raycaster();
   private readonly rayTargets: Mesh[] = [];
+  private readonly rockTargets: Mesh[] = [];
   private selected: string | null = null;
   private dirty = true;
   private view: RouteView | null = 'oblique';
@@ -99,12 +106,13 @@ export class RoutePreview3D {
     slab.position.set(this.center.x, this.center.y, -.09);
     slab.receiveShadow = true;
     this.rayTargets.push(slab);
-    this.wall.add(slab, this.rocks);
+    this.wall.add(this.slabs, this.rocks);
+    this.slabs.add(slab);
     const panelMaterial = new MeshStandardMaterial({ color: '#a09171', roughness: .9 });
     for (const x of [minX + (maxX - minX) / 3, maxX - (maxX - minX) / 3]) {
       const seam = new Mesh(new BoxGeometry(.008, maxY - minY, .002), panelMaterial);
       seam.position.set(x, this.center.y, .001);
-      this.wall.add(seam);
+      this.slabs.add(seam);
     }
     const gridSpan = Math.max(maxX - minX, maxY - minY) * 2.25;
     this.grid = new GridHelper(gridSpan, 20, 0x5a786a, 0x314f42);
@@ -123,7 +131,8 @@ export class RoutePreview3D {
       }
     });
     this.camera.lookAt(this.center);
-    this.setAngle(route.wallAngle);
+    if (route.segments?.length) this.syncPanels(wallFrames(route));
+    else this.setAngle(route.wallAngle);
     this.syncHolds(volumes);
     this.bindPick(canvas, onPick);
   }
@@ -141,7 +150,7 @@ export class RoutePreview3D {
         const rect = canvas.getBoundingClientRect();
         const pointer = new Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
         this.ray.setFromCamera(pointer, this.camera);
-        const hit = this.ray.intersectObjects(this.rayTargets, false)[0];
+        const hit = this.ray.intersectObjects([...this.rayTargets, ...this.rockTargets], false)[0];
         this.selected = hit?.object.name || null;
         this.highlight();
         onPick(this.selected);
@@ -151,7 +160,7 @@ export class RoutePreview3D {
   }
 
   private highlight(): void {
-    for (const mesh of this.rayTargets.slice(1)) {
+    for (const mesh of this.rockTargets) {
       const materials = mesh.material as MeshStandardMaterial[];
       for (const material of materials) material.emissive.setHex(mesh.name === this.selected ? 0x53351c : 0);
     }
@@ -171,6 +180,35 @@ export class RoutePreview3D {
     this.dirty = true;
   }
 
+  syncPanels(panels: readonly SegmentFrame[]): void {
+    const materials = new Set<MeshStandardMaterial>();
+    this.slabs.traverse((object) => {
+      if (!(object instanceof Mesh)) return;
+      object.geometry.dispose();
+      for (const material of (Array.isArray(object.material) ? object.material : [object.material])) materials.add(material);
+    });
+    materials.forEach((material) => material.dispose());
+    this.slabs.clear();
+    this.rayTargets.length = 0;
+    const points = panels.flatMap((panel) => panel.face);
+    const z = points.map((point) => point.z);
+    const { minX, maxX, minY, maxY } = this.route.bounds;
+    this.center.set((minX + maxX) / 2, (minY + maxY - .24) / 2, (Math.min(...z) + Math.max(...z)) / 2);
+    for (const [i, panel] of panels.entries()) {
+      const { width, length, thickness } = panel.segment;
+      const color = new Color(panelColors[i % panelColors.length]);
+      const slab = new Mesh(new BoxGeometry(width, length, thickness),
+        new MeshStandardMaterial({ color, roughness: .9 }));
+      slab.position.copy(space(panel.at({ x: 0, y: length / 2, z: -thickness / 2 })));
+      slab.setRotationFromMatrix(panelBasis(panel));
+      slab.receiveShadow = true;
+      this.slabs.add(slab);
+      this.rayTargets.push(slab);
+    }
+    this.angle = NaN;
+    this.setAngle(0);
+  }
+
   syncHolds(volumes: readonly HoldVolume[]): void {
     this.rocks.traverse((object) => {
       if (!(object instanceof Mesh)) return;
@@ -179,11 +217,12 @@ export class RoutePreview3D {
       for (const material of materials) material.dispose();
     });
     this.rocks.clear();
-    this.rayTargets.length = 1;
+    this.rockTargets.length = 0;
     const landmarks = routeLandmarks(this.route);
     for (const volume of volumes) {
       const { hold } = volume;
       const color = new Color(colors[hold.type]);
+      if (hold.onRoute === false) color.lerp(new Color(0x6b665e), .72).multiplyScalar(.69);
       const mesh = new Mesh(holdMeshGeometry(volume), [
         new MeshStandardMaterial({ color, roughness: .86, flatShading: true }),
         new MeshStandardMaterial({ color: color.clone().multiplyScalar(.53), roughness: .92, flatShading: true }),
@@ -192,21 +231,24 @@ export class RoutePreview3D {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.rocks.add(mesh);
-      this.rayTargets.push(mesh);
-      const p = hold.position;
-      if (hold.type === 'Volume') {
+      this.rockTargets.push(mesh);
+      const p = space(volume.point), normal = space(volume.normal);
+      const basis = volume.panel ? panelBasis(volume.panel) : new Matrix4();
+      if (hold.type === 'Volume' || hold.type === 'Macro') {
         const trim = new Mesh(new BoxGeometry(hold.size.x * 1.28, .009, .003),
           new MeshBasicMaterial({ color: '#a6bcba' }));
-        trim.position.set(p.x, p.y, p.z + .002);
-        trim.rotation.z = rad(hold.rotationDeg);
+        trim.position.copy(p).addScaledVector(normal, .002);
+        trim.setRotationFromMatrix(basis);
+        trim.rotateZ(rad(hold.rotationDeg));
         this.rocks.add(trim);
       }
       const mark = landmarks.get(hold.id);
-      if (!mark) continue;
-      const radius = Math.hypot(hold.size.x, hold.size.y) + .034;
-      const halo = new Mesh(new RingGeometry(radius - .013, radius, 36),
-        new MeshBasicMaterial({ color: markerColors[mark] }));
-      halo.position.set(p.x, p.y, p.z + .012);
+      if (!mark && (!this.route.segments || hold.onRoute === false)) continue;
+      const radius = Math.hypot(hold.size.x, hold.size.y) + (mark ? .032 : .016);
+      const halo = new Mesh(new RingGeometry(radius - (mark ? .013 : .006), radius, 32),
+        new MeshBasicMaterial({ color: mark ? markerColors[mark] : 0xe4c291 }));
+      halo.position.copy(p).addScaledVector(normal, .012);
+      halo.setRotationFromMatrix(basis);
       this.rocks.add(halo);
     }
     this.highlight();

@@ -1,8 +1,8 @@
 import { Camera } from './camera.ts';
 import { DEFAULT_WALL_VIEW, WallProjection } from './wall-projection.ts';
 import type { WallView } from './wall-projection.ts';
-import { localPoint, positionQuality } from './holds.ts';
-import { blend, clamp, length, rad, unit, v } from './math.ts';
+import { effectiveOutline, localPoint, positionQuality } from './holds.ts';
+import { blend, clamp, length, rad, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import { gravityDirection } from './wall-geometry.ts';
@@ -10,7 +10,9 @@ import type { HoldType, Limb, RouteData } from './model.ts';
 import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
 import { pointInHoldFace, reachPathPoint, routeLandmarks } from './route-geometry.ts';
-import type { HoldVolume } from './route-geometry.ts';
+import type { HoldVolume, RouteLandmark } from './route-geometry.ts';
+import { nearestPanel, wallFrames } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
 const OUTLINE = '#26383a';
 const TEXTURE = { width: 360, height: 292 };
@@ -19,7 +21,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
   Jug: ['#4c775f', '#6f9b78', '#9dbc8d'], Crimp: ['#a2513c', '#c66c50', '#e79a66'],
   Sloper: ['#8a596c', '#a87686', '#c7989a'], Pinch: ['#4f636f', '#6a8794', '#99aeb1'],
   Pocket: ['#91653d', '#b28153', '#d6a46b'], Edge: ['#956743', '#b58e58', '#dab780'],
-  Foothold: ['#496771', '#69899a', '#97b1b1'], Volume: ['#35434a', '#627779', '#a6bab3'],
+  Foothold: ['#496771', '#69899a', '#97b1b1'], Macro: ['#704c3e', '#b37b5d', '#efba8e'], Volume: ['#35434a', '#627779', '#a6bab3'],
 };
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
@@ -80,7 +82,9 @@ export class Renderer {
   view = { ...DEFAULT_WALL_VIEW };
   private referenceHeight = 0;
   private volumes: readonly HoldVolume[] = [];
-  private rockArt = new Map<HoldVolume, { canvas: HTMLCanvasElement; x: number; y: number; label: Vec2 }>();
+  private panels: readonly SegmentFrame[];
+  private rockArt = new Map<HoldVolume, { canvas: HTMLCanvasElement; x: number; y: number; label: Vec2; area?: Vec2[] }>();
+  private lastFrame?: { rig: Skeleton; aim: Preview | null; key: string };
   private ctx: CanvasRenderingContext2D;
   private background: HTMLCanvasElement;
   private qualityLayer: HTMLCanvasElement;
@@ -94,6 +98,7 @@ export class Renderer {
     this.canvas = canvas;
     this.skin = skin;
     this.route = route;
+    this.panels = wallFrames(route);
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.ctx.imageSmoothingEnabled = false;
     this.camera = new Camera(route.bounds);
@@ -123,25 +128,34 @@ export class Renderer {
 
   resetTracking(): void { this.referenceHeight = 0; }
 
-  toWallDirection(screen: Vec2): Vec2 {
-    const point = this.projection.atDepth(screen);
+  syncRoute(volumes: readonly HoldVolume[], panels: readonly SegmentFrame[]): void {
+    this.panels = panels;
+    this.updateHolds(volumes);
+  }
+
+  toWallDirection(screen: Vec2, panel?: SegmentFrame): Vec2 {
+    const point = panel ? this.projection.planeDirection(screen, panel.right, panel.up) : this.projection.atDepth(screen);
     return unit(v(point.x, point.y), v());
   }
 
-  aimAt(clientX: number, clientY: number, origin: Vec3): Vec2 {
+  aimAt(clientX: number, clientY: number, origin: Vec3, active?: SegmentFrame): Vec2 {
     const box = this.canvas.getBoundingClientRect();
     const at = this.camera.unproject({ x: (clientX - box.x) * this.canvas.width / box.width,
       y: (clientY - box.y) * this.canvas.height / box.height });
     let visible = -Infinity;
-    let target = this.projection.atDepth(at, origin.z);
-    for (const { hold } of this.volumes) {
-      const point = this.projection.atDepth(at, hold.position.z);
+    let target = active ? this.projection.hitPlane(at, origin, active.normal) ?? origin : this.projection.atDepth(at, origin.z);
+    for (const { hold, point: center, panel, normal } of this.volumes) {
+      const point = this.projection.hitPlane(at, center, normal);
+      if (!point) continue;
       const depth = this.projection.project(point).z;
-      if (depth <= visible || !pointInHoldFace(hold, localPoint(hold, point))) continue;
+      if (depth <= visible || !pointInHoldFace(hold, localPoint(hold, panel?.local(point) ?? point))) continue;
       visible = depth;
       target = point;
     }
-    return this.projection.project(v(target.x - origin.x, target.y - origin.y));
+    const delta = sub(target, origin);
+    if (!active) return this.projection.project(v(delta.x, delta.y));
+    const local = sub(active.local(target), active.local(origin));
+    return this.projection.project(active.vector(v(local.x, local.y)));
   }
 
   resize(): void {
@@ -150,8 +164,11 @@ export class Renderer {
     const pixelSize = clamp(box.width / TEXTURE.width, 1, 2.5);
     const width = Math.round(box.width / pixelSize);
     const height = Math.round(box.height / pixelSize);
-    if (this.canvas.width !== width) this.canvas.width = width;
-    if (this.canvas.height !== height) this.canvas.height = height;
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+      this.lastFrame = undefined;
+    }
     this.ctx.imageSmoothingEnabled = false;
     this.camera.resize(width, height);
   }
@@ -170,12 +187,15 @@ export class Renderer {
   }
 
   updateHolds(volumes: readonly HoldVolume[]): void {
+    this.lastFrame = undefined;
     this.volumes = volumes;
-    this.projection.set(this.route.wallAngle, this.view);
+    this.projection.set(this.panels.length ? 0 : this.route.wallAngle, this.view);
     const { minX, maxX, minY, maxY } = this.route.bounds;
-    const corners = [v(minX, minY), v(maxX, minY), v(maxX, maxY), v(minX, maxY), ...volumes.flatMap(({ face }) => face)];
+    const corners = [...(this.panels.length ? this.panels.flatMap((panel) => panel.face) :
+      [v(minX, minY), v(maxX, minY), v(maxX, maxY), v(minX, maxY)]), ...volumes.flatMap(({ face }) => face)];
     this.camera.setBounds(projectedBounds(corners.map((p) => this.projection.project(p))));
     this.rockArt.clear();
+    const marks = routeLandmarks(this.route);
     for (const volume of volumes) {
       const points = [...volume.base, ...volume.face].map((p) => this.project(p));
       const bounds = projectedBounds(points);
@@ -186,8 +206,8 @@ export class Renderer {
       canvas.height = Math.ceil(bounds.maxY) - y + 4;
       const ctx = canvas.getContext('2d')!;
       ctx.translate(-x, -y);
-      this.paintHold(ctx, volume);
-      this.rockArt.set(volume, { canvas, x, y, label: { x: this.project(volume.hold.position).x, y: bounds.maxY + 4 } });
+      this.paintHold(ctx, volume, marks.get(volume.id));
+      this.rockArt.set(volume, { canvas, x, y, label: { x: this.project(volume.point).x, y: bounds.maxY + 4 } });
     }
     for (const [canvas, paint] of [[this.background, true], [this.qualityLayer, false]] as const) {
       const ctx = canvas.getContext('2d')!;
@@ -208,7 +228,7 @@ export class Renderer {
           const point = v(hold.position.x + dx / this.scale, hold.position.y - dy / this.scale, hold.position.z);
           const sample = positionQuality(hold, point);
           if (sample === null) continue;
-          const screen = this.project(point);
+          const screen = this.project(volume.panel?.at(point) ?? point);
           ctx.globalAlpha = .44;
           pixelRect(ctx, screen.x, screen.y, 2, 2, sample > .7 ? '#b6dc70' : sample > .4 ? '#f5d276' : '#df8c55');
         }
@@ -218,19 +238,36 @@ export class Renderer {
     }
   }
 
-  private wallShadow(point: Vec3): Vec3 { return v(point.x + point.z * .43, point.y - point.z * .54, 0); }
+  private wallShadow(point: Vec3): Vec3 {
+    const panel = nearestPanel(this.panels, point);
+    const p = panel?.local(point) ?? point;
+    const shadow = v(p.x + p.z * .43, p.y - p.z * .54, 0);
+    return panel?.at(shadow) ?? shadow;
+  }
 
   private clipWall(ctx: CanvasRenderingContext2D): void {
     const { minX, maxX, minY, maxY } = this.route.bounds;
-    const points = [v(minX, minY), v(maxX, minY), v(maxX, maxY), v(minX, maxY)].map((p) => this.project(p));
+    const faces = this.panels.length ? this.panels.map((panel) => panel.face) :
+      [[v(minX, minY), v(maxX, minY), v(maxX, maxY), v(minX, maxY)]];
     ctx.beginPath();
-    ctx.moveTo(points[0].x, points[0].y);
-    for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
-    ctx.closePath();
+    for (const face of faces) {
+      const points = face.map((point) => this.project(point));
+      ctx.moveTo(points[0].x, points[0].y);
+      for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
+      ctx.closePath();
+    }
     ctx.clip();
   }
 
   draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false): void {
+    const camera = this.camera;
+    const q = (metres: number) => Math.round(metres * camera.scale * 4);
+    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.quality, view.motion, view.ids]
+      .map((flag) => flag ? '1' : '0').join('');
+    const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
+    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, sim.phase, selected, overview].join('|');
+    if (this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
+    this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
     ctx.fillStyle = '#294039';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -241,14 +278,14 @@ export class Renderer {
     ctx.scale(ratio, ratio);
     ctx.drawImage(this.background, 0, 0);
     if (overview) {
-      for (const volume of [...sim.holdVolumes].sort((a, b) => this.projection.project(a.hold.position).z - this.projection.project(b.hold.position).z)) {
+      for (const volume of [...sim.holdVolumes].sort((a, b) => this.projection.project(a.point).z - this.projection.project(b.point).z)) {
         this.hold(ctx, volume, !!view.ids);
       }
       const landmarks = routeLandmarks(this.route);
-      for (const { hold } of sim.holdVolumes) {
+      for (const { hold, point } of sim.holdVolumes) {
         const mark = landmarks.get(hold.id);
         if (!mark) continue;
-        const p = this.project(hold.position);
+        const p = this.project(point);
         ctx.strokeStyle = mark === 'start' ? '#b9ffd0' : '#ffd887';
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -300,7 +337,7 @@ export class Renderer {
       ctx.save();
       ctx.setLineDash([3, 4]);
       ctx.strokeStyle = '#41685e';
-      this.rangeRing(root, end.z, radius / this.scale);
+      this.rangeRing(root, end, radius / this.scale, sim.panelAt(end));
       ctx.restore();
     }
     if (view.mass) for (const part of sim.rig.massPoints) {
@@ -315,7 +352,7 @@ export class Renderer {
     }
     ctx.restore();
     if (view.gravity) {
-      this.arrow({ x: 27, y: this.canvas.height - 52 }, this.projection.project(gravityDirection(sim.wallAngle)), 24, '#b64e3b');
+      this.arrow({ x: 27, y: this.canvas.height - 52 }, this.projection.project(this.panels.length ? v(0, -1) : gravityDirection(sim.wallAngle)), 24, '#b64e3b');
       label(ctx, 'G', { x: 18, y: this.canvas.height - 54 }, '#3a3128');
     }
   }
@@ -338,6 +375,7 @@ export class Renderer {
   }
 
   private wall(ctx: CanvasRenderingContext2D): void {
+    if (this.panels.length) { this.drawPanels(ctx); return; }
     const { minX, maxX, minY, maxY } = this.route.bounds;
     const theta = rad(this.route.wallAngle);
     const w = (x: number, y: number, z = 0) => this.project(v(x, y, z));
@@ -382,6 +420,39 @@ export class Renderer {
     for (const x of [.25, .5, .75]) line(ctx, floor(minX + span * x, .13, .08), floor(minX + span * x, 1.12, .08), 1, '#526e81');
   }
 
+  private drawPanels(ctx: CanvasRenderingContext2D): void {
+    const colors = ['#aca18a','#c5aa86','#b9997f','#a88775','#8f7b6d'];
+    const { minX, maxX } = this.route.bounds;
+    const floor = (x: number, z: number, y = 0) => this.project(v(x, y, z));
+    const front = this.panels[0].origin.z;
+    poly(ctx, [floor(minX - 2,-1.8),floor(maxX + 2,-1.8),floor(maxX + 2,3.8),floor(minX - 2,3.8)], '#324b43');
+    for (let x = minX - 2; x < maxX + 2; x += .45) line(ctx, floor(x,-1.7), floor(x,3.7), 1, '#496559');
+    for (let z = -1.7; z < 3.7; z += .45) line(ctx, floor(minX - 2,z), floor(maxX + 2,z), 1, '#496559');
+    for (const [i, panel] of this.panels.entries()) {
+      const face = panel.face.map((point) => this.project(point));
+      const { width, length, thickness } = panel.segment;
+      const back = [panel.at(v(-width/2,0,-thickness)), panel.at(v(width/2,0,-thickness)),
+        panel.at(v(width/2,length,-thickness)), panel.at(v(-width/2,length,-thickness))].map((p) => this.project(p));
+      poly(ctx,[face[1],back[1],back[2],face[2]],'#61574d');
+      poly(ctx,[face[0],back[0],back[3],face[3]],'#887666');
+      poly(ctx,face,colors[i % colors.length]);
+      const p = (x: number, y: number) => this.project(panel.at(v(x,y)));
+      const inset = .012;
+      poly(ctx,[p(-width/2,inset),p(-width*.15,inset),p(-width*.08,length-inset),p(-width/2,length-inset)], '#372e251c');
+      poly(ctx,[p(width*.18,inset),p(width/2,inset),p(width/2,length-inset),p(width*.24,length-inset)], '#f8dfb428');
+      line(ctx, face[3], face[2], 1, '#dbc19b');
+      for (let y = .16; y < length; y += .20) for (let x = -width/2 + .16; x < width/2; x += .20) {
+        const q = p(x,y);
+        pixelRect(ctx,q.x,q.y,1,1,'#65564060');
+      }
+    }
+    const pad = [floor(minX-.12,front+.08,.07),floor(maxX+.12,front+.08,.07),
+      floor(maxX+.12,front+1.4,.07),floor(minX-.12,front+1.4,.07)];
+    poly(ctx,pad,'#687e96');
+    line(ctx,pad[2],pad[3],2,'#a0b8c0');
+    for (let x = minX + .55; x < maxX; x += .9) line(ctx,floor(x,front+.08,.07),floor(x,front+1.4,.07),1,'#486075');
+  }
+
   private hold(ctx: CanvasRenderingContext2D, volume: HoldVolume, names: boolean): void {
     const art = this.rockArt.get(volume);
     if (!art) return;
@@ -389,12 +460,13 @@ export class Renderer {
     if (names) label(ctx, volume.id, art.label, '#5a4f3e');
   }
 
-  private paintHold(ctx: CanvasRenderingContext2D, volume: HoldVolume): void {
+  private paintHold(ctx: CanvasRenderingContext2D, volume: HoldVolume, mark?: RouteLandmark): void {
     const { hold, face, base } = volume;
-    const center = this.project(hold.position);
+    const center = this.project(volume.point);
     const [dark, mid, light] = PALETTE[hold.type];
     const top = face.map((p) => this.project(p));
     const under = base.map((p) => this.project(p));
+    if (hold.onRoute === false) ctx.globalAlpha = .56;
     poly(ctx, under, dark);
     for (let i = 0; i < top.length; i++) {
       const j = (i + 1) % top.length;
@@ -404,7 +476,7 @@ export class Renderer {
       }
     }
     poly(ctx, top, mid);
-    if (hold.type === 'Volume') {
+    if (hold.type === 'Volume' || hold.type === 'Macro') {
       for (let i = 0; i < top.length; i++) {
         const j = (i + 1) % top.length;
         poly(ctx, [top[i], top[j], center], i % 2 ? dark : mid);
@@ -416,6 +488,16 @@ export class Renderer {
     }
     pixelRect(ctx, center.x, center.y + 1, hold.type === 'Pocket' ? 3 : 1, hold.type === 'Pocket' ? 3 : 1, dark);
     if (hold.match) pixelRect(ctx, center.x - 7, center.y, 2, 2, '#eed599');
+    if (hold.onRoute === true && hold.type !== 'Volume') pixelRect(ctx, center.x + 3, center.y - 2, 2, 2, '#f8d49b');
+    if (mark) {
+      ctx.beginPath();
+      top.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
+      ctx.closePath();
+      ctx.strokeStyle = mark === 'start' ? '#b1e1a1' : '#ffdf91';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   private drawAim(aim: Preview, id: Limb, view: Overlays): void {
@@ -427,7 +509,7 @@ export class Renderer {
     ctx.strokeStyle = aim.pose ? '#607e536f' : '#824a3e76';
     ctx.setLineDash([3, 4]);
     if (view.range) {
-      this.rangeRing(aim.fromRoot, aim.target.z, aim.projectedRange);
+      this.rangeRing(aim.fromRoot, aim.target, aim.projectedRange, aim.region);
     }
     if (view.targets) {
       ctx.strokeStyle = color;
@@ -435,7 +517,7 @@ export class Renderer {
       ctx.beginPath();
       ctx.moveTo(origin.x, origin.y);
       for (let i = 1; i <= 16; i++) {
-        const point = this.project(reachPathPoint(aim.origin, aim.target, i / 16, aim.adjusting ?? false));
+        const point = this.project(reachPathPoint(aim.origin, aim.target, i / 16, aim.adjusting ?? false, aim.normal));
         ctx.lineTo(point.x, point.y);
       }
       ctx.stroke();
@@ -451,21 +533,30 @@ export class Renderer {
     }
     if (aim.possibleContact) {
       const hold = aim.possibleContact.hold;
-      const center = this.project(hold.position);
-      const r = hold.size.x * this.scale + 5;
-      pixelRect(ctx, center.x - r, center.y - 5, 2, 10, color);
-      pixelRect(ctx, center.x + r, center.y - 5, 2, 10, color);
+      const volume = this.volumes.find((item) => item.id === hold.id);
+      const art = volume && this.rockArt.get(volume);
+      if (volume && art) {
+        ctx.beginPath();
+        art.area ??= effectiveOutline(hold).map((point) => this.project(volume.panel?.at(point) ?? point));
+        const region = art.area;
+        region.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
+        ctx.closePath();
+        ctx.strokeStyle = '#f8dd94'; ctx.lineWidth = 1; ctx.stroke();
+      }
     }
     pixelRect(ctx, end.x - 4, end.y, 9, 1, color);
     pixelRect(ctx, end.x, end.y - 4, 1, 9, color);
     pixelRect(ctx, end.x - 1, end.y - 1, 3, 3, LIMB_COLOR[id]);
   }
 
-  private rangeRing(root: Vec3, depth: number, radius: number): void {
+  private rangeRing(root: Vec3, target: Vec3, radius: number, panel?: SegmentFrame): void {
+    const p = panel?.local(root) ?? root;
+    const depth = panel?.local(target).z ?? target.z;
     this.ctx.beginPath();
     for (let i = 0; i <= 36; i++) {
       const angle = i / 36 * Math.PI * 2;
-      const at = this.project(v(root.x + Math.cos(angle) * radius, root.y + Math.sin(angle) * radius, depth));
+      const local = v(p.x + Math.cos(angle) * radius, p.y + Math.sin(angle) * radius, depth);
+      const at = this.project(panel?.at(local) ?? local);
       if (i === 0) this.ctx.moveTo(at.x, at.y);
       else this.ctx.lineTo(at.x, at.y);
     }
@@ -491,7 +582,7 @@ export class Renderer {
       return { id, volume: undefined as HoldVolume | undefined, layer: this.skin[id]?.layer ?? layer,
         depth: this.projection.project(at).z + (id.endsWith('End') ? .055 : 0) };
     });
-    const rocks = volumes.map((volume) => ({ id: '', volume, layer: 0, depth: this.projection.project(volume.hold.position).z }));
+    const rocks = volumes.map((volume) => ({ id: '', volume, layer: 0, depth: this.projection.project(volume.point).z }));
     ctx.save();
     this.clipWall(ctx);
     for (const { id } of actor) {

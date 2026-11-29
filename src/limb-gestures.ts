@@ -11,11 +11,12 @@ type Source = string | number;
 type Press = { limb: Limb; source: Source; since: number };
 type Gesture = { limb: Limb; direction: Vec2; seconds: number };
 
-function intentFor(sim: Simulation, { limb, direction, seconds }: Gesture): PlayerIntent {
+function intentFor(sim: Simulation, { limb, direction, seconds }: Gesture, dynamic: boolean): PlayerIntent {
   const chain = chainFor(sim.body, sim.abilities, sim.pose, limb);
   const fullTravel = MOVE.normalTravel * chain.lengths.reduce((sum, n) => sum + n, 0);
   const { tapSeconds, tapMinTravel, tapMaxTravel, chargeSeconds } = CLIMB_INPUT;
   const charge = clamp01(seconds / chargeSeconds);
+  if (dynamic) return { limb, direction, force: mix(.17, 1, charge), adjust: false, charge, dynamic };
   const precisionTime = sim.geometryOnly ? chargeSeconds * CHARGE_ACTIONS.precision : tapSeconds;
   if (seconds <= precisionTime) {
     const travel = mix(tapMinTravel, tapMaxTravel, clamp01(seconds / tapSeconds));
@@ -32,6 +33,14 @@ export class LimbGestures {
   selected: Limb = 'rightHand';
   active: Press | null = null;
   private queued: { gesture: Gesture; expiresAt: number } | null = null;
+  private readonly dynamic: boolean;
+
+  constructor(dynamic = false) { this.dynamic = dynamic; }
+
+  select(limb: Limb): void {
+    this.selected = limb;
+    if (this.active) this.active = { ...this.active, limb };
+  }
 
   get pendingLimb(): Limb | null { return this.queued?.gesture.limb ?? null; }
 
@@ -49,7 +58,7 @@ export class LimbGestures {
   preview(sim: Simulation, direction: Vec2, now: number): Preview | null {
     if (!this.active) return null;
     const target = this.gesture(this.active.limb, direction, this.seconds(now));
-    return sim.preview(intentFor(sim, target), true, true);
+    return sim.preview(intentFor(sim, target, this.dynamic), true, true);
   }
 
   finish(sim: Simulation, source: Source, direction: Vec2, now: number): boolean {
@@ -92,6 +101,6 @@ export class LimbGestures {
   }
 
   private execute(sim: Simulation, gesture: Gesture): boolean {
-    return sim.execute(intentFor(sim, gesture), CLIMB_INPUT.transitionSeconds);
+    return sim.execute(intentFor(sim, gesture, this.dynamic), CLIMB_INPUT.transitionSeconds);
   }
 }

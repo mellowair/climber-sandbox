@@ -5,6 +5,8 @@ import type { MassPoint, MassProfile } from './center-of-mass.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS, side } from './model.ts';
 import type { Abilities, Body, Limb, LimbMap, Pose } from './model.ts';
+import { nearestPanel, tracePanels } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
 export type Chain = {
   anchor: Vec3; lengths: readonly [number, number, number]; bend: Vec3; rest: Vec3;
@@ -61,7 +63,7 @@ function perpendicular(axis: Vec3, guide: Vec3): Vec3 {
   return unit(sub(other, scale(axis, dot(other, axis))));
 }
 
-export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbSolution {
+export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels: readonly SegmentFrame[] = []): LimbSolution {
   const [first, second, tip] = chain.lengths;
   const distal = second + tip;
   const reachAt = (angle: number) => Math.sqrt(first * first + distal * distal + 2 * first * distal * Math.cos(angle));
@@ -76,7 +78,8 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
   const angle = Math.acos(clamp((reach * reach + first * first - distal * distal) / (2 * reach * first), -1, 1));
   const reachEnd = add(chain.anchor, scale(axis, reach));
   const preferred = perpendicular(axis, chain.bend);
-  const wallClear = perpendicular(axis, v(0, 0, 1));
+  const outward = nearestPanel(panels, chain.anchor)?.normal ?? v(0, 0, 1);
+  const wallClear = perpendicular(axis, outward);
   const guides = [preferred, unit(add(preferred, wallClear)), wallClear].filter((guide) => dot(guide, preferred) >= -0.001);
   let result: LimbSolution | null = null;
   let resultCost = Infinity;
@@ -95,7 +98,9 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
     const wrist = add(joint, scale(lowerAxis, second));
     const end = add(wrist, scale(lowerAxis, tip));
     const error = unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested));
-    const clearance = Math.max(0, -Math.min(joint.z, wrist.z, end.z));
+    const clearance = panels.length
+      ? (tracePanels(panels, chain.anchor, joint) || tracePanels(panels, joint, wrist) || tracePanels(panels, wrist, end) ? .1 : 0)
+      : Math.max(0, -Math.min(joint.z, wrist.z, end.z));
     const valid = clearance < RIG.reachTolerance && error < RIG.reachTolerance && baseAngle <= chain.baseLimit + 1e-8;
     const continuity = fromBend ? angleBetween(sub(joint, chain.anchor), fromBend) : 0;
     const cost = (valid ? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
@@ -104,7 +109,7 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
       resultCost = cost;
     }
   }
-  if (Math.min(result!.joint.z, result!.wrist.z, result!.end.z) >= 0) return result!;
+  if (panels.length || Math.min(result!.joint.z, result!.wrist.z, result!.end.z) >= 0) return result!;
   // A free target can be invalid after clamping. Hold the nearest safe neutral
   // bend in that case, preserving lengths and reporting the failed target.
   const safeAxis = unit(add(chain.rest, v(0, 0, 0.18)));
@@ -119,12 +124,13 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3): LimbS
     error: unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested)), minReach, maxReach };
 }
 
-export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton, mass: MassProfile = MASS): Skeleton {
+export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton, mass: MassProfile = MASS,
+  panels: readonly SegmentFrame[] = []): Skeleton {
   const current = frame(pose, body);
   const { pelvis, chest, head } = current;
   const limbs = limbMap((id) => {
     const old = previous?.limbs[id];
-    return solveLimb(chainFor(body, abilities, pose, id, current), targets[id], old ? sub(old.joint, old.root) : undefined);
+    return solveLimb(chainFor(body, abilities, pose, id, current), targets[id], old ? sub(old.joint, old.root) : undefined, panels);
   });
   const bones: Record<string, Bone> = {};
   const bone = (name: string, parent: string | null, start: Vec3, end: Vec3) => { bones[name] = { parent, start, end, imageAnchor: v() }; };

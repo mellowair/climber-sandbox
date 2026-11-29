@@ -5,16 +5,16 @@ import type { Simulation } from './simulation.ts';
 const numeric = {
   x: ['X · m', -1.42, 1.42, .001], y: ['Y · m', 0, 2.58, .001], z: ['接触面 Z · m', 0, .5, .001],
   baseDepth: ['安装面 Z · m', 0, .5, .001],
-  sizeX: ['外形半宽 · m', .02, .35, .001], sizeY: ['外形半高 · m', .02, .30, .001], rotation: ['旋转 °', -180, 180, .1],
-  extentX: ['有效半宽 · m', .02, .35, .001], extentY: ['有效半高 · m', .02, .30, .001],
+  sizeX: ['外形半宽 · m', .02, .65, .001], sizeY: ['外形半高 · m', .02, .50, .001], rotation: ['旋转 °', -180, 180, .1],
+  extentX: ['有效半宽 · m', .02, .65, .001], extentY: ['有效半高 · m', .02, .50, .001],
   grip: ['抓握质量', 0, 1.5, .01], foot: ['踩踏质量', 0, 1.5, .01], edge: ['边缘质量下限', .01, 1, .01],
   positionFalloff: ['位置衰减指数', .1, 8, .1], directionFalloff: ['方向衰减指数', .1, 8, .1],
   dirX: ['最佳方向 X', -1, 1, .01], dirY: ['最佳方向 Y', -1, 1, .01], dirZ: ['最佳方向 Z', -1, 1, .01],
   tolerance: ['方向容错 °', 1, 180, 1], friction: ['摩擦系数', .05, 1.5, .01],
 } as const;
-const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Volume'];
-const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge'];
-const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许双手合点', palmPush: '允许掌推' } as const;
+const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Macro', 'Volume'];
+const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge', 'facet', 'rail', 'asymmetric'];
+const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许双手合点', palmPush: '允许掌推', onRoute: '当前线路' } as const;
 type Flag = keyof typeof flags;
 
 export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
@@ -38,6 +38,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
   };
   const holdType = makeSelect('类型', types);
   const shape = makeSelect('形状', shapes);
+  const panelSelect = sim.wallPanels.length ? makeSelect('墙段', sim.wallPanels.map((panel) => panel.segment.id)) : null;
   const entry = Object.fromEntries(Object.entries(numeric).map(([id, [label, lo, hi, step]]) => {
     const node = document.createElement('input');
     const { minX, maxX, minY, maxY } = sim.wall.bounds;
@@ -56,10 +57,20 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
   const flagsList = Object.keys(flags) as Flag[];
   for (const hold of sim.wall.holds) selector.add(new Option(hold.id, hold.id));
   const current = () => sim.wall.holds.find((hold) => hold.id === selector.value)!;
+  const limits = () => {
+    const panel = sim.wallPanels.find((item) => item.segment.id === panelSelect?.value);
+    if (!panel) return;
+    entry.x.min = String(-panel.segment.width / 2);
+    entry.x.max = String(panel.segment.width / 2);
+    entry.y.min = '0';
+    entry.y.max = String(panel.segment.length);
+  };
+  panelSelect?.addEventListener('change', limits);
   function fill(): void {
     const hold = current();
     holdType.value = hold.type;
     shape.value = hold.shape;
+    if (panelSelect) { panelSelect.value = hold.wallRegion; limits(); }
     const { position, size, effective, preferredDirection } = hold;
     const values: Record<keyof typeof numeric, number> = {
       x: position.x, y: position.y, z: position.z, baseDepth: hold.baseDepth ?? 0,
@@ -69,7 +80,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
       tolerance: hold.toleranceDeg, friction: hold.friction,
     };
     for (const key of Object.keys(values) as (keyof typeof numeric)[]) entry[key].value = String(values[key]);
-    for (const key of flagsList) checks[key].checked = hold[key];
+    for (const key of flagsList) checks[key].checked = key === 'onRoute' ? hold.onRoute !== false : hold[key];
     kind.textContent = `${hold.type} · ${hold.wallRegion}`;
   }
   const n = (key: keyof typeof numeric) => entry[key].valueAsNumber;
@@ -86,6 +97,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
       grip: n('grip'), step: n('foot'), edgeQuality: n('edge'), positionFalloff: n('positionFalloff'), directionFalloff: n('directionFalloff'),
       preferredDirection: v(n('dirX'), n('dirY'), n('dirZ')), toleranceDeg: n('tolerance'), friction: n('friction'),
       hands: checks.hands.checked, feet: checks.feet.checked, match: checks.match.checked, palmPush: checks.palmPush.checked,
+      wallRegion: panelSelect?.value ?? current().wallRegion, onRoute: checks.onRoute.checked,
     });
   });
   document.querySelector<HTMLButtonElement>('#default-hold')!.addEventListener('click', () => {

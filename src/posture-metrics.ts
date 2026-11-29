@@ -5,13 +5,17 @@ import type { Limb, LimbMap, LimbState, Pose } from './model.ts';
 import type { Skeleton } from './rig.ts';
 import { gravityDirection } from './wall-geometry.ts';
 import type { WallRegion } from './wall-geometry.ts';
+import { nearestPanel } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
-export function postureMetrics(pose: Pose, rig: Skeleton, states: LimbMap<LimbState>, wall: WallRegion, centerVelocity: Vec3) {
+export function postureMetrics(pose: Pose, rig: Skeleton, states: LimbMap<LimbState>, wall: WallRegion, centerVelocity: Vec3,
+  panels: readonly SegmentFrame[] = []) {
   const center = rig.centerOfMass;
   const contacts = LIMBS.flatMap((id) => {
     const contact = states[id].contact;
     return contact ? [{ limb: id, holdId: contact.hold.id, regionId: contact.hold.wallRegion, point: contact.point,
-      centerOffset: sub(center, contact.point), error: distance(rig.limbs[id].end, contact.point) }] : [];
+      centerOffset: sub(center, contact.point), error: distance(rig.limbs[id].end, contact.point),
+      normal: contact.normal, preferredWorldDirection: contact.preferredWorldDirection }] : [];
   });
   const axes = contacts.flatMap((a, i) => contacts.slice(i + 1).flatMap((b) => {
     const span = sub(b.point, a.point);
@@ -32,9 +36,10 @@ export function postureMetrics(pose: Pose, rig: Skeleton, states: LimbMap<LimbSt
       direction: unit(sub(end, root), v()), state: states[id].phase, attached,
       free: attached ? null : { point: end, massCenter: rig.limbCenters[id] } };
   });
+  const depth = (p: Vec3) => nearestPanel(panels, p)?.local(p).z ?? p.z;
   return { center, centerVelocity, pelvis: pose.pelvis, chest: rig.chest, head: rig.head, lean: pose.lean, pitch: pose.pitch,
-    depths: { pelvis: pose.pelvis.z, shoulders: [limbs.leftHand.root.z, limbs.rightHand.root.z], center: center.z },
-    limbs, contacts, axes, wall, wallAngle: wall.angleDeg, gravity: gravityDirection(wall.angleDeg) };
+    depths: { pelvis: depth(pose.pelvis), shoulders: [depth(limbs.leftHand.root), depth(limbs.rightHand.root)], center: depth(center) },
+    limbs, contacts, axes, wall, wallAngle: wall.angleDeg, gravity: panels.length ? v(0, -1, 0) : gravityDirection(wall.angleDeg) };
 }
 
 export type PostureMetrics = ReturnType<typeof postureMetrics>;

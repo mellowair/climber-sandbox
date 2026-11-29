@@ -1,4 +1,4 @@
-import { clamp, rad } from './math.ts';
+import { add, clamp, dot, rad, scale, sub } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 
 export type WallView = { yaw: number; pitch: number };
@@ -45,5 +45,18 @@ export class WallProjection {
       return { x: this.right.x * x + this.up.x * y, y: this.right.y * x + this.up.y * y, z };
     }
     return { x: (this.up.y * x - this.right.y * y) / det, y: (this.right.x * y - this.up.x * x) / det, z };
+  }
+
+  planeDirection(point: Vec2, right: Vec3, up: Vec3): Vec2 {
+    const a = this.project(right), b = this.project(up);
+    const d = a.x * b.y - a.y * b.x;
+    if (Math.abs(d) < .015) return { x: a.x * point.x + a.y * point.y, y: b.x * point.x + b.y * point.y };
+    return { x: (b.y * point.x - b.x * point.y) / d, y: (a.x * point.y - a.y * point.x) / d };
+  }
+
+  hitPlane(point: Vec2, origin: Vec3, normal: Vec3): Vec3 | null {
+    const ray = add(scale(this.right, point.x), scale(this.up, point.y));
+    const tilt = dot(this.near, normal);
+    return Math.abs(tilt) < .015 ? null : add(ray, scale(this.near, dot(sub(origin, ray), normal) / tilt));
   }
 }

@@ -30,16 +30,17 @@ export type Body = {
   kneeMaxDeg: number;
 };
 
-export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Volume';
+export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Macro' | 'Volume';
 export type Hold = {
   id: string;
   type: HoldType;
   position: Vec3;
   baseDepth?: number;
   size: Vec2;
-  shape: 'ellipse' | 'box' | 'wedge';
+  shape: 'ellipse' | 'box' | 'wedge' | 'rail' | 'facet' | 'asymmetric';
   rotationDeg: number;
   wallRegion: string;
+  onRoute?: boolean;
   grip: number;
   step: number;
   sweetSpots: readonly Vec2[];
@@ -57,7 +58,8 @@ export type Hold = {
   extensions: Readonly<Record<string, unknown>>;
 };
 
-export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number };
+export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number;
+  readonly normal?: Vec3; readonly preferredWorldDirection?: Vec3 };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {
@@ -70,12 +72,17 @@ export type LimbState = {
   slipTime: number;
   impulse: number;
 };
-export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number };
+export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean };
+export type WallSegment = {
+  id: string; label: string; width: number; length: number; angle: number; thickness: number;
+  after?: string; origin?: Vec3; yaw?: number;
+};
 export type RouteData = {
   label: string;
   regionId?: string;
   wallAngle: number;
-  bounds: { minX: number; maxX: number; minY: number; maxY: number };
+  bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ?: number; maxZ?: number };
+  segments?: readonly WallSegment[];
   holds: readonly Hold[];
   initialPose: Pose;
   initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;

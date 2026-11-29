@@ -7,6 +7,7 @@ import { DEFAULT_WALL_VIEW, WALL_VIEW_LIMITS } from './wall-projection.ts';
 import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
+import type { PowerScheme } from './input.ts';
 import { wireLandscape } from './landscape.ts';
 import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
@@ -16,27 +17,31 @@ import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
 import type { RoutePreview3D, RouteView } from './route-preview.ts';
 import { LIMB_LABELS, Simulation } from './simulation.ts';
+import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
-import { TEST_WALL } from './test-wall.ts';
+import { GYM_ROUTE } from './test-wall.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
 const pct = (value: number) => `${Math.round(value * 100)}%`;
 const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自由', Moving: '出手', Adjusting: '微调', Slipping: '脱落中' };
 
-const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+const sim = new Simulation(GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes);
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
+const power = get<HTMLButtonElement>('power');
+const powerValue = get('power-progress');
+const liveMove = get('live-move');
 let previewDirty = true;
 const dialog = get<HTMLDialogElement>('debug-dialog');
 let overviewMode = true;
 let portraitBlocked = false;
 let hasStarted = false;
 const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused;
-const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons }, {
+const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons, power }, {
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
 });
@@ -61,6 +66,8 @@ const overlays = { bones, targets: get<HTMLInputElement>('draw-targets'), com: g
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
+const segmentSelect = get<HTMLSelectElement>('wall-segment');
+const powerScheme = get<HTMLSelectElement>('power-scheme');
 const depth = get<HTMLInputElement>('depth');
 const autoDepth = get<HTMLButtonElement>('auto-depth');
 const notice = get('notice');
@@ -92,7 +99,7 @@ function reflectHold(holdId: string | null): void {
   const { hold, depth } = volume;
   const cm = (meters: number) => (meters * 100).toFixed(1);
   const angle = hold.rotationDeg;
-  text(routeHoldData, `${hold.id} · 宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°`);
+  text(routeHoldData, `${hold.id} · ${hold.type} · ${hold.onRoute === false ? '非线路' : '线路'}\n宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°`);
 }
 
 function reflectRouteView(view: RouteView | null): void {
@@ -140,11 +147,20 @@ async function mountRoutePreview() {
 
 angle.min = String(WORLD.minWallDeg);
 angle.max = String(WORLD.maxWallDeg);
-angle.value = String(sim.wallAngle);
+for (const { segment } of sim.wallPanels) segmentSelect.add(new Option(segment.label, segment.id));
+segmentSelect.value = 'vertical';
+function reflectSegment() { angle.value = String(sim.wall.segments?.find((segment) => segment.id === segmentSelect.value)?.angle ?? sim.wallAngle); }
+reflectSegment();
+segmentSelect.addEventListener('change', reflectSegment);
+powerScheme.addEventListener('change', () => {
+  input.setPowerScheme(powerScheme.value as PowerScheme);
+  power.title = powerScheme.value === 'hold' ? '按住蓄力，松手执行' : '点一下，下一次肢体操作使用动态蓄力';
+});
+power.title = '按住蓄力，松手执行';
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
-get('wall-title').textContent = TEST_WALL.label;
-const wallSummary = `${sim.wall.holds.length} 个岩点 · ${TEST_WALL.label}`;
+get('wall-title').textContent = GYM_ROUTE.label;
+const wallSummary = `${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
 function togglePause(): void {
   sim.paused = !sim.paused;
   sim.say(sim.paused ? '已暂停。' : '继续攀爬。');
@@ -209,10 +225,13 @@ dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebu
 get<HTMLButtonElement>('pose-step').addEventListener('click', () => { sim.stepPose(); previewDirty = true; });
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
 angle.addEventListener('input', () => {
-  sim.setWallAngle(angle.valueAsNumber);
-  angle.value = String(sim.wallAngle);
-  routePreview?.setAngle(sim.wallAngle);
-  renderer.setView(renderer.view);
+  input.clearGestures();
+  sim.setSegmentAngle(segmentSelect.value, angle.valueAsNumber);
+  reflectSegment();
+  routePreview?.syncPanels(sim.wallPanels);
+  routePreview?.syncHolds(sim.holdVolumes);
+  renderer.syncRoute(sim.holdVolumes, sim.wallPanels);
+  renderer.resetTracking();
   renderer.track(sim, 0, true);
   previewDirty = true;
 });
@@ -279,7 +298,7 @@ const cameraInputs = knobs.map(({ key, title, range: [min, max, step], value, ap
 get('camera-defaults').addEventListener('click', () => {
   knobs.forEach(({ value, apply }, i) => { cameraInputs[i].value = String(value); apply(value); });
 });
-text(get('action-reference'), `蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。手部爆发与脚部蹬伸使用几何试验轨迹。`);
+text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。静态移动使用摇杆幅度。改动墙段角度从起步重置本次测试。`);
 text(get('load-reference'), `体力槽上限 ${ENERGY.max} · 参考体重 ${LOAD.baseWeight} kg · 参考重力 ${LOAD.baseGravity} U。当前阶段保留接口，未启用体力扣减或脚点脱落判定。`);
 
 const abilities = Object.fromEntries(ABILITIES.map((key) => [key, field(get('ability-fields'), key, abilityLabels[key], sim.abilities[key], 0, 100, 1)])) as Record<Ability, HTMLInputElement>;
@@ -336,22 +355,34 @@ function updateCharge(now: number): void {
   for (const button of limbButtons) {
     const active = button.dataset.limb === input.activeLimb;
     button.dataset.active = String(active);
-    button.dataset.tier = active ? actionTier(progress) : '';
+    button.dataset.mode = active ? (input.charging || sim.motion ? 'dynamic' : 'static') : '';
+    button.dataset.tier = active && input.charging ? actionTier(progress) : '';
     button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
-    button.style.setProperty('--charge-angle', `${active ? progress * 360 : 0}deg`);
+    button.style.setProperty('--charge-angle', `${active && input.charging ? progress * 360 : 0}deg`);
   }
   stick.style.setProperty('--dx', `${input.direction.x * 102}%`);
   stick.style.setProperty('--dy', `${-input.direction.y * 102}%`);
-  text(chargeReadout, input.activeLimb ? pct(progress) : '—');
+  text(chargeReadout, input.charging ? pct(progress) : '—');
+  power.style.setProperty('--power-percent', input.charging ? pct(progress) : '0%');
+  power.dataset.charging = String(input.charging);
+  power.setAttribute('aria-pressed', String(input.charging || input.powerArmed));
+  powerValue.hidden = !input.charging && !input.powerArmed;
+  text(powerValue, input.charging ? pct(progress) : '待选肢体');
 }
+
+const actionNames: Record<ClimbInputState, string> = {
+  Idle: '静态就绪', StaticMoving: '静态移动', StaticAdjusting: '局部调整', DynamicCharging: '动态蓄力',
+  DynamicExecuting: '动态执行', Contacting: '接触中', FreeLimb: '自由肢体', Recovering: '动作缓冲',
+};
 
 function updateInterface(aim: Preview | null, fps: number): void {
   const selection = input.selected;
   const debugState = sim.limbs[debugLimb.value as Limb];
-  const changing = sim.phase !== 'Climbing' || !!sim.motion;
+  const changing = sim.phase !== 'Climbing' || !!sim.motion || !!sim.staticLimb;
   const ready = gameplayAllowed() && sim.phase === 'Climbing';
   const ended = sim.phase === 'Ground' && !overviewMode;
   for (const button of limbButtons) button.disabled = !ready;
+  power.disabled = !ready || !!sim.staticLimb;
   pause.setAttribute('aria-pressed', String(sim.paused));
   text(pause, sim.paused ? '继续模拟' : '暂停模拟');
   playPause.hidden = overviewMode || ended;
@@ -368,27 +399,31 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
   release.disabled = changing || !debugState.contact;
   stick.setAttribute('aria-disabled', String(!ready));
-  text(gestureHint, input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲` : '短按微调 · 按住蓄力，松开出手');
+  text(gestureHint, input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲` : '按住肢体，推摇杆移动');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
-  const angleFromUp = Math.round((deg(Math.atan2(input.direction.x, input.direction.y)) + 360) % 360) % 360;
+  const angleFromUp = Math.round((deg(Math.atan2(input.heading.x, input.heading.y)) + 360) % 360) % 360;
   text(directionValue, `${angleFromUp}°`);
   text(limbValue, input.activeLimb ? LIMB_LABELS[input.activeLimb] : '—');
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
   text(holdValue, aim?.obstacle?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
-  text(statusValue, overviewMode ? '预览' : aim ? sim.motion ? '待接续' : aim.obstacle ? '路径受阻' : aim.pose ? '可达' : '受限' : sim.motion ? '动作中' : '—');
+  const action = input.charging ? 'DynamicCharging' : sim.actionState;
+  text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : actionNames[action]);
+  liveMove.setAttribute('aria-hidden', String(overviewMode || (!input.activeLimb && action !== 'FreeLimb')));
+  text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${actionNames[action]}`);
   statusValue.dataset.tone = aim && !aim.pose && !sim.motion ? 'warn' : 'normal';
   statusValue.title = aim?.reason || (aim?.tier ? ACTION_LABELS[aim.tier] : '');
   text(notice, sim.notice.text);
   notice.hidden = !devMode && !sim.paused && sim.notice.level !== 'warn';
   notice.dataset.tone = sim.notice.level;
   const currentAngle = sim.wallAngle;
-  text(angleValue, `${currentAngle}°`);
+  text(angleValue, `${angle.value}°`);
   text(wallType, `墙角 ${currentAngle}°`);
   wallType.title = currentAngle < 0 ? 'Slab 平衡墙' : currentAngle === 0 ? '垂直墙' : currentAngle === 90 ? '水平屋檐' : '仰角墙';
-  if (document.activeElement !== depth) depth.value = String((sim.manualDepth ?? sim.pose.pelvis.z) * 100);
-  text(depthValue, `${(sim.pose.pelvis.z * 100).toFixed(1)} cm`);
+  const clearance = sim.panelAt(sim.pose.pelvis)?.local(sim.pose.pelvis).z ?? sim.pose.pelvis.z;
+  if (document.activeElement !== depth) depth.value = String((sim.manualDepth ?? clearance) * 100);
+  text(depthValue, `${(clearance * 100).toFixed(1)} cm`);
   const count = LIMBS.filter((id) => sim.limbs[id].contact).length;
   text(simState, overviewMode ? '全墙预览' : sim.paused ? '已暂停' : sim.phase === 'Falling' ? '掉落中' : sim.phase === 'Ground' ? '尝试结束' : `${count} 点支撑`);
   text(simTime, `${sim.time.toFixed(1)}s`);
@@ -424,7 +459,8 @@ function suspendTiming(): void {
   updateInterface(preview, fps);
 }
 document.addEventListener('visibilitychange', suspendTiming);
-new ResizeObserver(() => { renderer.resize(); input.clearGestures(); }).observe(canvas);
+new ResizeObserver(() => renderer.resize()).observe(canvas);
+window.addEventListener('resize', () => input.clearGestures());
 wireLandscape(game, get('rotate-prompt'), get<HTMLButtonElement>('try-landscape'), get('rotate-help'), (blocked) => {
   portraitBlocked = blocked;
   if (blocked && dialog.open) dialog.close();
@@ -441,7 +477,7 @@ function frame(now: number): void {
   previewTime += elapsed;
   uiTime += elapsed;
   if (!input.activeLimb) preview = null;
-  else if (previewDirty || previewTime > 0.036) {
+  else if (!input.charging || previewDirty || previewTime > 0.036) {
     preview = input.preview(now);
     previewDirty = false;
     previewTime = 0;

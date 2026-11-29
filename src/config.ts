@@ -72,7 +72,7 @@ export const LOAD = {
 export const CONTACT_ABILITY = {
   handRemaining: { strength: 0.82, core: 0.18 },
   foot: { strength: 0.26, balance: 0.52, core: 0.22 },
-  grip: { Jug: 0.48, Crimp: 0.82, Sloper: 0.6, Pinch: 0.72, Pocket: 0.86, Edge: 0.68, Foothold: 0.32, Volume: 0.4 } as Record<HoldType, number>,
+  grip: { Jug: 0.48, Crimp: 0.82, Sloper: 0.6, Pinch: 0.72, Pocket: 0.86, Edge: 0.68, Foothold: 0.32, Macro: .58, Volume: 0.4 } as Record<HoldType, number>,
 };
 
 export const ENERGY = {

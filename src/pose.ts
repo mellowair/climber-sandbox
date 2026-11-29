@@ -4,39 +4,46 @@ import type { Vec3 } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { Abilities, Body, LimbMap, Pose, RouteData } from './model.ts';
 import { chainFor, frame, solveLimb } from './rig.ts';
+import { tracePanels } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
 export type Targets = Partial<LimbMap<Vec3>>;
 export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t), lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t) });
 
 export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Pose {
   return {
-    pelvis: v(clamp(pose.pelvis.x, bounds.minX + 0.06, bounds.maxX - 0.06), clamp(pose.pelvis.y, bounds.minY + 0.28, bounds.maxY - 0.18), clamp(pose.pelvis.z, POSE.minDepth, POSE.maxDepth)),
+    pelvis: v(clamp(pose.pelvis.x, bounds.minX + 0.06, bounds.maxX - 0.06), clamp(pose.pelvis.y, bounds.minY + 0.28, bounds.maxY - 0.18),
+      clamp(pose.pelvis.z, bounds.minZ ?? POSE.minDepth, bounds.maxZ ?? POSE.maxDepth)),
     lean: clamp(pose.lean, -rad(POSE.maxLean), rad(POSE.maxLean)),
-    pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(POSE.maxPitch)),
+    pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(bounds.maxZ === undefined ? POSE.maxPitch : 65)),
   };
 }
 
-export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets: Targets): boolean {
+export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets: Targets, panels: readonly SegmentFrame[] = []): boolean {
   if (!finitePoint(pose.pelvis) || !Number.isFinite(pose.lean) || !Number.isFinite(pose.pitch)) return false;
   const bodyFrame = frame(pose, body);
-  if (Math.min(bodyFrame.pelvis.z, bodyFrame.chest.z, bodyFrame.head.z) < RIG.bodyThickness * bodyFrame.size) return false;
+  if (panels.length) {
+    const { pelvis, chest, head, size } = bodyFrame;
+    if (tracePanels(panels, pelvis, chest, RIG.bodyThickness * size) || tracePanels(panels, chest, head, RIG.bodyThickness * size)) return false;
+  } else if (Math.min(bodyFrame.pelvis.z, bodyFrame.chest.z, bodyFrame.head.z) < RIG.bodyThickness * bodyFrame.size) return false;
   return LIMBS.every((id) => {
     const target = targets[id];
-    return target === undefined || solveLimb(chainFor(body, abilities, pose, id, bodyFrame), target).valid;
+    return target === undefined || solveLimb(chainFor(body, abilities, pose, id, bodyFrame), target, undefined, panels).valid;
   });
 }
 
-export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets, bounds?: RouteData['bounds']): { pose: Pose; limited: boolean } {
+export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets, bounds?: RouteData['bounds'],
+  panels?: readonly SegmentFrame[]): { pose: Pose; limited: boolean } {
   if (!finitePoint(to.pelvis) || !Number.isFinite(to.lean) || !Number.isFinite(to.pitch)) return { pose: from, limited: true };
   const target = boundedPose(to, bounds);
   const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)), Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)));
   for (let i = 1; i <= slices; i++) {
-    if (legalPose(blendPose(from, target, i / slices), body, abilities, targets)) continue;
+    if (legalPose(blendPose(from, target, i / slices), body, abilities, targets, panels)) continue;
     let lo = (i - 1) / slices;
     let hi = i / slices;
     for (let step = 0; step < 11; step++) {
       const mid = (lo + hi) / 2;
-      if (legalPose(blendPose(from, target, mid), body, abilities, targets)) lo = mid;
+      if (legalPose(blendPose(from, target, mid), body, abilities, targets, panels)) lo = mid;
       else hi = mid;
     }
     return { pose: blendPose(from, target, lo), limited: true };

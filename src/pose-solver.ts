@@ -10,6 +10,8 @@ import { chainFor, frame, solveSkeleton } from './rig.ts';
 import type { Skeleton } from './rig.ts';
 import { limbObstacle } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
+import { tracePanels } from './wall-segments.ts';
+import type { SegmentFrame } from './wall-segments.ts';
 
 export type PoseFailure = 'invalid-input' | 'wall-clearance' | 'fixed-contact' | 'target-reach' | 'bone-or-joint' | 'motion-boundary' | 'hold-obstacle';
 export const poseFailureText: Record<PoseFailure, string> = {
@@ -31,9 +33,10 @@ export type PoseResult = PoseCheck & { pose: Pose; displacement: number; candida
 type Context = {
   current: Pose; previous: Skeleton; body: Body; abilities: Abilities; anchors: Targets;
   free: LimbMap<Vec3>; goals: Targets; mass: MassProfile; volumes: readonly HoldVolume[]; bounds: RouteData['bounds'];
+  panels?: readonly SegmentFrame[];
 };
 export type PoseRequest = Context & { direction: Vec3; force: number; wallAngle: number; depth: number };
-type TickRequest = Context & { requested: Pose };
+type TickRequest = Context & { requested: Pose; candidateLimit?: number };
 
 const stage = POSE_STAGE;
 const dirs = [v(0, 1), v(1), v(0, -1), v(-1), v(.707, .707), v(-.707, .707), v(.707, -.707), v(-.707, -.707)];
@@ -49,8 +52,12 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
     && LIMBS.every((id) => finitePoint(anchors[id] ?? goals[id] ?? free[id]));
   if (!validInput) return { rig: previous, feasible: false, reason: 'invalid-input', contactErrors, boneError, jointError };
   const basis = frame(pose, body);
-  const rig = solved ?? solveSkeleton(body, abilities, pose, limbMap((id) => anchors[id] ?? goals[id] ?? free[id]), previous, context.mass);
-  if ([rig.pelvis, rig.chest, rig.head].some((part) => part.z < RIG.bodyThickness * basis.size)) reason = 'wall-clearance';
+  const panels = context.panels ?? [];
+  const rig = solved ?? solveSkeleton(body, abilities, pose, limbMap((id) => anchors[id] ?? goals[id] ?? free[id]), previous, context.mass, panels);
+  if (panels.length) {
+    if (tracePanels(panels, rig.pelvis, rig.chest, RIG.bodyThickness * basis.size) ||
+      tracePanels(panels, rig.chest, rig.head, RIG.bodyThickness * basis.size)) reason = 'wall-clearance';
+  } else if ([rig.pelvis, rig.chest, rig.head].some((part) => part.z < RIG.bodyThickness * basis.size)) reason = 'wall-clearance';
   for (const id of LIMBS) {
     const { root, joint, wrist, end, flex, baseAngle, valid } = rig.limbs[id];
     const chain = chainFor(body, abilities, pose, id, basis);
@@ -60,7 +67,8 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
     const lengths = [distance(root, joint), distance(joint, wrist), distance(wrist, end)];
     boneError = Math.max(boneError, ...lengths.map((value, i) => Math.abs(value - chain.lengths[i])));
     jointError = Math.max(jointError, chain.minFlex - flex, flex - chain.maxFlex, baseAngle - chain.baseLimit);
-    if (Math.min(root.z, joint.z, wrist.z, end.z) < 0) reason ??= 'wall-clearance';
+    if (panels.length ? tracePanels(panels, root, joint) || tracePanels(panels, joint, wrist) || tracePanels(panels, wrist, end)
+      : Math.min(root.z, joint.z, wrist.z, end.z) < 0) reason ??= 'wall-clearance';
     const target = anchors[id] ?? goals[id];
     if (target) {
       const error = distance(end, target);
@@ -108,7 +116,7 @@ export function solvePose(input: PoseRequest): PoseResult {
       return;
     }
     fixedFeasible = true;
-    if (limitPose(current, candidate, body, abilities, anchors, bounds).limited) { pathBlocked = true; return; }
+    if (limitPose(current, candidate, body, abilities, anchors, bounds, input.panels).limited) { pathBlocked = true; return; }
     const delta = sub(candidate.pelvis, current.pelvis);
     const continuity = LIMBS.reduce((sum, id) => {
       const before = input.previous.limbs[id];
@@ -156,12 +164,12 @@ export function solvePoseTick(input: TickRequest): PoseResult {
     || Object.values(input.goals).some((target) => !finitePoint(target))) return finish(current, fallback, 'invalid-input');
   const travel = distance(next.pelvis, current.pelvis);
   const angle = Math.max(Math.abs(next.lean - current.lean), Math.abs(next.pitch - current.pitch));
-  const requested = limitPose(current, blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle)), body, abilities, anchors, bounds).pose;
+  const requested = limitPose(current, blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle)), body, abilities, anchors, bounds, input.panels).pose;
   const variants = [requested, current, blendPose(current, requested, .5),
     ...dirs.flatMap((dir) => offsets(stage.tickDepth).map((dz) => boundedPose({ ...requested, pelvis: add(requested.pelvis, add(scale(dir, stage.tickRadius), v(0, 0, dz))) }, bounds)))];
   for (const candidate of variants) {
-    if (++candidates > stage.tickCandidates) break;
-    if (distance(candidate.pelvis, current.pelvis) > stage.maxPelvisStep + stage.contactTolerance || limitPose(current, candidate, body, abilities, anchors, bounds).limited) continue;
+    if (++candidates > (input.candidateLimit ?? stage.tickCandidates)) break;
+    if (distance(candidate.pelvis, current.pelvis) > stage.maxPelvisStep + stage.contactTolerance || limitPose(current, candidate, body, abilities, anchors, bounds, input.panels).limited) continue;
     let last = previous;
     let accepted: PoseCheck | undefined;
     for (let i = 1; i <= stage.pathSubdivisions; i++) {

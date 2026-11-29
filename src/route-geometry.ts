@@ -1,8 +1,10 @@
-import { blend, clamp, distance, rad, rotateZ, v } from './math.ts';
+import { add, blend, clamp, distance, rad, rotateZ, scale, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import type { Hold, RouteData } from './model.ts';
 import { LIMBS } from './model.ts';
 import type { Skeleton } from './rig.ts';
+import type { SegmentFrame } from './wall-segments.ts';
+import { tracePanels } from './wall-segments.ts';
 
 const ellipse = Array.from({ length: 20 }, (_, i) => {
   const angle = i * Math.PI * 2 / 20;
@@ -12,6 +14,9 @@ const outlines: Record<Hold['shape'], readonly Vec2[]> = {
   ellipse,
   box: [v(-1, -1), v(1, -1), v(1, 1), v(-1, 1)],
   wedge: [v(-.5, -1), v(.5, -1), v(1, 1), v(-1, 1)],
+  rail: [v(-1,-.4), v(-.78,-1), v(.75,-1), v(1,-.3), v(.87,.84), v(-.86,1)],
+  facet: [v(-1,-.38), v(-.53,-1), v(.68,-.88), v(1,.16), v(.32,1), v(-.72,.79)],
+  asymmetric: [v(-1,-.55), v(.42,-1), v(1,-.10), v(.74,.89), v(-.77,1)],
 };
 
 export type HoldVolume = ReturnType<typeof holdVolume>;
@@ -19,7 +24,7 @@ export type RouteLandmark = 'start' | 'finish';
 const collisionSkin = .0015;
 const edgeTolerance = 1e-8;
 
-export function holdVolume(hold: Hold) {
+export function holdVolume(hold: Hold, panel?: SegmentFrame) {
   const front = hold.position.z;
   const back = hold.baseDepth ?? 0;
   const depth = front - back;
@@ -40,7 +45,13 @@ export function holdVolume(hold: Hold) {
     minX: Math.min(...face.map((p) => p.x)), maxX: Math.max(...face.map((p) => p.x)),
     minY: Math.min(...face.map((p) => p.y)), maxY: Math.max(...face.map((p) => p.y)),
   };
-  return { id: hold.id, hold, face, base, depth, bounds, planes };
+  const worldFace = panel ? face.map(panel.at) : face;
+  const worldBase = panel ? base.map(panel.at) : base;
+  const solid = [...worldFace, ...worldBase];
+  const worldMin = v(Math.min(...solid.map((p) => p.x)), Math.min(...solid.map((p) => p.y)), Math.min(...solid.map((p) => p.z)));
+  const worldMax = v(Math.max(...solid.map((p) => p.x)), Math.max(...solid.map((p) => p.y)), Math.max(...solid.map((p) => p.z)));
+  return { id: hold.id, hold, face: worldFace, base: worldBase, depth, bounds, planes, front, back, panel,
+    point: panel ? panel.at(hold.position) : hold.position, worldMin, worldMax, normal: panel?.normal ?? v(0, 0, 1) };
 }
 
 export function pointInHoldFace(hold: Hold, local: Vec2): boolean {
@@ -62,17 +73,19 @@ export function routeLandmarks(route: RouteData): Map<string, RouteLandmark> {
 
 export type PathObstacle = { holdId: string; point: Vec3; ratio: number };
 
-export function reachPathPoint(from: Vec3, to: Vec3, progress: number, adjusting: boolean): Vec3 {
+export function reachPathPoint(from: Vec3, to: Vec3, progress: number, adjusting: boolean, normal = v(0, 0, 1)): Vec3 {
   const point = blend(from, to, progress);
-  if (!adjusting) point.z += 4 * progress * (1 - progress) * clamp(distance(from, to) * .24, .025, .075);
-  return point;
+  return adjusting ? point : add(point, scale(normal, 4 * progress * (1 - progress) * clamp(distance(from, to) * .24, .025, .075)));
 }
 
-export function reachPathObstacle(volumes: readonly HoldVolume[], from: Vec3, to: Vec3, adjusting: boolean): PathObstacle | null {
+export function reachPathObstacle(volumes: readonly HoldVolume[], from: Vec3, to: Vec3, adjusting: boolean, normal?: Vec3,
+  panels: readonly SegmentFrame[] = []): PathObstacle | null {
   const pieces = adjusting ? 1 : 16;
   let previous = from;
   for (let i = 1; i <= pieces; i++) {
-    const next = reachPathPoint(from, to, i / pieces, adjusting);
+    const next = reachPathPoint(from, to, i / pieces, adjusting, normal);
+    const wall = tracePanels(panels, previous, next);
+    if (wall) return { holdId: wall, point: next, ratio: i / pieces };
     const hit = traceHoldPath(volumes, previous, next);
     if (hit) return { ...hit, ratio: (i - 1 + hit.ratio) / pieces };
     previous = next;
@@ -83,16 +96,19 @@ export function reachPathObstacle(volumes: readonly HoldVolume[], from: Vec3, to
 export function traceHoldPath(volumes: readonly HoldVolume[], from: Vec3, to: Vec3): PathObstacle | null {
   let first: PathObstacle | null = null;
   for (const volume of volumes) {
-    const t = volumeIntersection(volume, from, to);
+    const { worldMin, worldMax, panel } = volume;
+    if (Math.max(from.x, to.x) < worldMin.x || Math.min(from.x, to.x) > worldMax.x
+      || Math.max(from.y, to.y) < worldMin.y || Math.min(from.y, to.y) > worldMax.y
+      || Math.max(from.z, to.z) < worldMin.z || Math.min(from.z, to.z) > worldMax.z) continue;
+    const t = volumeIntersection(volume, panel ? panel.local(from) : from, panel ? panel.local(to) : to);
     if (t !== null && (first === null || t < first.ratio)) first = { holdId: volume.id, point: blend(from, to, t), ratio: t };
   }
   return first;
 }
 
 function volumeIntersection(volume: HoldVolume, from: Vec3, to: Vec3): number | null {
-  const { bounds, base, face, depth, planes } = volume;
-  const back = base[0].z;
-  const front = face[0].z - collisionSkin;
+  const { bounds, back, depth, planes } = volume;
+  const front = volume.front - collisionSkin;
   if (depth <= collisionSkin || Math.min(from.z, to.z) >= front || Math.max(from.z, to.z) <= back
     || Math.min(from.x, to.x) >= bounds.maxX || Math.max(from.x, to.x) <= bounds.minX
     || Math.min(from.y, to.y) >= bounds.maxY || Math.max(from.y, to.y) <= bounds.minY) return null;
