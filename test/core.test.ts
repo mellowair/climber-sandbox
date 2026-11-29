@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { FixedClock } from '../src/clock.ts';
+import { LOAD, MASS, MOVE } from '../src/config.ts';
+import { loadRate, staminaRate } from '../src/energy.ts';
+import { positionQuality, wallPoint } from '../src/holds.ts';
+import { directionQuality, solveWrench, wallGravity } from '../src/loads.ts';
+import { add, blend, distance, length, rad, scale, sub, unit, v } from '../src/math.ts';
+import type { Vec3 } from '../src/math.ts';
+import { LIMBS } from '../src/model.ts';
+import type { Limb } from '../src/model.ts';
+import { chainFor, solveLimb } from '../src/rig.ts';
+import { Simulation } from '../src/simulation.ts';
+import { TEST_WALL } from '../src/test-wall.ts';
+
+const near = (a: number, b: number, epsilon = 1e-5) => assert.ok(Math.abs(a - b) <= epsilon, `${a} must equal ${b} ± ${epsilon}`);
+const nearPoint = (a: Vec3, b: Vec3, epsilon = 1e-5) => near(distance(a, b), 0, epsilon);
+
+const make = () => new Simulation(TEST_WALL);
+const advance = (sim: Simulation, seconds: number) => {
+  for (let i = 0; i < Math.round(seconds * 30); i++) sim.step(1 / 30);
+};
+
+function aimAt(sim: Simulation, limb: Limb, point: Vec3, adjust = false) {
+  const from = sim.rig.limbs[limb].end;
+  const size = chainFor(sim.body, sim.abilities, sim.pose, limb).lengths.reduce((sum, n) => sum + n, 0);
+  const delta = v(point.x - from.x, point.y - from.y);
+  return { limb, direction: unit(delta), force: Math.min(1, length(delta) / (adjust ? MOVE.adjustmentTravel : size * MOVE.normalTravel)), adjust };
+}
+
+test('stage A: every limb has an independent, fixed-length 3D chain with a 2D projection', () => {
+  const sim = make();
+  assert.equal(Object.keys(sim.rig.bones).length, 15);
+  for (const id of LIMBS) {
+    const old = sim.rig.limbs[id];
+    const chain = chainFor(sim.body, sim.abilities, sim.pose, id);
+    const impossible = solveLimb(chain, v(20, 4, 1));
+    const behindWall = solveLimb(chain, v(chain.anchor.x, chain.anchor.y, -0.25));
+    for (const item of [old, impossible, behindWall]) {
+      [distance(item.root, item.joint), distance(item.joint, item.wrist), distance(item.wrist, item.end)].forEach((n, i) => near(n, chain.lengths[i]));
+      assert.ok(item.flex >= chain.minFlex - 1e-7 && item.flex <= chain.maxFlex + 1e-7);
+      assert.ok(Math.min(item.joint.z, item.wrist.z, item.end.z) >= 0);
+    }
+    assert.equal(impossible.valid, false);
+    assert.equal(behindWall.valid, false);
+    nearPoint(old.end, sim.limbs[id].contact!.point);
+  }
+});
+
+test('stage A: move each limb to a test hold without sliding other contacts', () => {
+  const pairs = [['leftHand', 'C01'], ['rightHand', 'C02'], ['leftFoot', 'F03'], ['rightFoot', 'F04']] as const;
+  for (const [id, holdId] of pairs) {
+    const sim = make();
+    const stable = LIMBS.filter((name) => name !== id).map((name) => ({ name, point: sim.limbs[name].contact!.point }));
+    const target = sim.wall.holds.find((hold) => hold.id === holdId)!.position;
+    const intent = aimAt(sim, id, target);
+    const preview = sim.preview(intent);
+    assert.equal(preview.possibleContact?.hold.id, holdId);
+    assert.ok(sim.execute(intent), sim.notice.text);
+    for (let i = 0; i < 14; i++) {
+      sim.step(1 / 30);
+      for (const { name, point } of stable) nearPoint(sim.rig.limbs[name].end, point);
+    }
+    assert.equal(sim.limbs[id].contact?.hold.id, holdId);
+    nearPoint(sim.rig.limbs[id].end, sim.limbs[id].contact!.point);
+  }
+});
+
+test('stage A: low power misses a farther hold while the remaining contacts stay in place', () => {
+  const sim = make();
+  const point = sim.wall.holds.find((hold) => hold.id === 'C02')!.position;
+  const high = aimAt(sim, 'rightHand', point);
+  const low = { ...high, force: 0.16 };
+  const far = { ...high, force: 1, direction: v(Math.sqrt(3) / 2, 0.5) };
+  assert.notEqual(sim.preview(low).possibleContact?.hold.id, 'C02');
+  assert.equal(sim.preview(far).pose, null);
+  assert.equal(sim.execute(far), false);
+  assert.ok(sim.execute(low));
+  advance(sim, 0.6);
+  assert.equal(sim.phase, 'Climbing');
+  assert.notEqual(sim.limbs.rightHand.contact?.hold.id, 'C02');
+  assert.ok(length(sub(sim.rig.limbs.rightHand.end, point)) > 0.1);
+});
+
+test('stage B: mass-weight the full rig, and let a cross-body free leg move the center and torque', () => {
+  const sim = make();
+  const { pelvis, chest, head, limbs } = sim.rig;
+  let expected = add(scale(head, MASS.head), scale(blend(pelvis, chest, 0.49), MASS.torso));
+  for (const id of LIMBS) {
+    const { root, joint, wrist, end } = limbs[id];
+    const centroid = add(add(scale(blend(root, joint, .48), MASS.upper), scale(blend(joint, wrist, .47), MASS.lower)), scale(blend(wrist, end, .5), MASS.end));
+    expected = add(expected, scale(centroid, id.endsWith('Hand') ? MASS.arm : MASS.leg));
+  }
+  nearPoint(sim.rig.centerOfMass, expected);
+  assert.ok(distance(sim.rig.centerOfMass, sim.pose.pelvis) > 0.07);
+  sim.setWallAngle(-12);
+  sim.release('leftFoot');
+  advance(sim, 0.3);
+  const before = sim.rig.centerOfMass;
+  const moment = sim.loads.residualMoment;
+  assert.ok(sim.execute(aimAt(sim, 'leftFoot', v(.4,.86))), sim.notice.text);
+  advance(sim, 0.7);
+  assert.equal(sim.limbs.leftFoot.phase, 'Free');
+  nearPoint(sim.loads.forces.leftFoot, v());
+  assert.ok(sim.rig.centerOfMass.x - before.x > .05);
+  assert.ok(distance(sim.loads.residualMoment, moment) > .2);
+});
+
+test('stage B: a foot change moves the pelvis and center and changes hand force', () => {
+  const sim = make();
+  const center = sim.rig.centerOfMass;
+  const pelvis = sim.pose.pelvis;
+  const hand = sim.loads.forces.rightHand;
+  assert.ok(sim.execute(aimAt(sim, 'rightFoot', sim.wall.holds.find((hold) => hold.id === 'F04')!.position)));
+  advance(sim, 0.65);
+  assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F04');
+  assert.ok(distance(sim.pose.pelvis, pelvis) > .015);
+  assert.ok(distance(sim.rig.centerOfMass, center) > .015);
+  assert.ok(distance(sim.loads.forces.rightHand, hand) > 1);
+});
+
+test('stage B: manual depth affects reach, force direction and tension without moving anchors', () => {
+  const sim = make();
+  sim.setWallAngle(25);
+  advance(sim, .3);
+  const fixed = sim.anchors();
+  const before = sim.loads;
+  const range = sim.preview(aimAt(sim, 'rightHand', sim.wall.holds.find((hold) => hold.id === 'C02')!.position)).projectedRange;
+  assert.ok(sim.setDepth(.39));
+  advance(sim, .3);
+  near(sim.pose.pelvis.z, .39);
+  LIMBS.forEach((id) => nearPoint(sim.rig.limbs[id].end, fixed[id]!));
+  assert.notEqual(sim.preview(aimAt(sim, 'rightHand', sim.wall.holds.find((hold) => hold.id === 'C02')!.position)).projectedRange.toFixed(3), range.toFixed(3));
+  assert.ok(distance(before.limbs.rightHand.actualDirection!, sim.loads.limbs.rightHand.actualDirection!) > .003);
+  assert.ok(Math.abs(before.momentError - sim.loads.momentError) > .2);
+  assert.ok(sim.loads.tension > before.tension);
+});
+
+test('stage C: angle and body weight calculate the requested 3D gravity vector', () => {
+  nearPoint(wallGravity(70, 0), v(0, -100, 0));
+  nearPoint(wallGravity(70, 90), v(0, 0, 100));
+  nearPoint(wallGravity(105, -30), v(0, -150 * Math.cos(rad(30)), -75));
+  const sim = make();
+  sim.setWallAngle(27.5);
+  assert.equal(sim.wallAngle, 27.5);
+  near(sim.loads.gravity.z, 100 * Math.sin(rad(27.5)));
+});
+
+test('stage C: separate contact boundaries, multiple optimal regions and directional quality', () => {
+  const sim = make();
+  const hold = sim.wall.holds.find((item) => item.id === 'J03')!;
+  for (const spot of hold.sweetSpots) near(positionQuality(hold, wallPoint(hold, spot))!, 1);
+  const edge = positionQuality(hold, wallPoint(hold, { x: hold.effective.x, y: 0 }));
+  assert.ok(edge !== null && edge > 0 && edge < 1);
+  assert.equal(positionQuality(hold, wallPoint(hold, { x: hold.effective.x * 1.1, y: 0 })), null);
+  const directional = { hold: { ...hold, preferredDirection: v(1), toleranceDeg: 90 }, point: hold.position, quality: 1 };
+  near(directionQuality(directional, v(1)), 1);
+  near(directionQuality(directional, v(1, 1)), .75);
+  near(directionQuality(directional, v(-1)), 0);
+});
+
+test('stage C: deterministic constrained force, supports with no tension, and real residuals', () => {
+  const sim = make();
+  const g = wallGravity(70, 90);
+  const foot = [{ limb: 'leftFoot' as const, contact: sim.limbs.leftFoot.contact!, strength: 1 }];
+  const one = solveWrench(g, sim.rig.centerOfMass, foot, 1);
+  assert.deepEqual(one, solveWrench(g, sim.rig.centerOfMass, foot, 1));
+  assert.ok(one.forces.leftFoot.z >= 0);
+  assert.ok(one.forceError > 90);
+  nearPoint(one.forces.leftHand, v());
+  const offset = solveWrench(wallGravity(70, 0), v(1, 1, .7), foot, 1);
+  assert.ok(offset.momentError > 5);
+  sim.setWallAngle(60);
+  advance(sim, .3);
+  assert.ok(sim.loads.externalMagnitude > length(sim.loads.gravity) * 1.15);
+  assert.ok(Math.abs(sim.loads.limbs.leftHand.demand - sim.loads.limbs.leftFoot.demand) > 5);
+});
+
+test('stage C: direction edits change capacity, while zero capacity permits demand and a finite overload', () => {
+  const sim = make();
+  const p = sim.limbs.rightHand.contact!.point;
+  const capacity = sim.loads.limbs.rightHand.capacity;
+  assert.ok(sim.editHold('J02', { preferredDirection: v(0,-1,0), toleranceDeg: 55 }));
+  const load = sim.loads.limbs.rightHand;
+  nearPoint(sim.rig.limbs.rightHand.end, p);
+  assert.ok(load.angleErrorDeg! > 90);
+  assert.ok(load.capacity < capacity);
+  near(load.capacity, 0);
+  assert.ok(load.demand > 0);
+  assert.equal(load.ratio, LOAD.ratioCeiling);
+});
+
+test('stage C: two hands can Match with separate, player-selected points', () => {
+  const sim = make();
+  const hold = sim.wall.holds.find((item) => item.id === 'J03')!;
+  for (const [id, spot] of [['leftHand', hold.sweetSpots[0]], ['rightHand', hold.sweetSpots[1]]] as const) {
+    assert.ok(sim.execute(aimAt(sim, id, wallPoint(hold, spot))), sim.notice.text);
+    advance(sim, 0.6);
+    assert.equal(sim.limbs[id].contact?.hold.id, hold.id);
+  }
+  assert.ok(distance(sim.limbs.leftHand.contact!.point, sim.limbs.rightHand.contact!.point) >= MOVE.minSeparation);
+  const occupied = sim.limbs.leftHand.contact!.point;
+  assert.equal(sim.findContact('rightHand', occupied, false), null);
+});
+
+test('stage C: piecewise stamina curve is continuous and fixed ticks are independent of render FPS', () => {
+  near(loadRate('rightHand', .80), -3);
+  near(loadRate('rightFoot', 1), -4);
+  near(loadRate('rightHand', 1.2), -10);
+  near(loadRate('rightFoot', .65), -1.4);
+  near(loadRate('leftHand', .3 - 1e-10), loadRate('leftHand', .3 + 1e-10));
+  const simulate = (fps: number) => {
+    const sim = make();
+    const clock = new FixedClock();
+    for (let i = 0; i < fps * 5; i++) clock.advance(1 / fps, (dt) => sim.step(dt));
+    return sim;
+  };
+  const a = simulate(24);
+  const b = simulate(120);
+  near(a.time, 5);
+  near(a.time, b.time);
+  for (const id of LIMBS) near(a.limbs[id].stamina, b.limbs[id].stamina);
+  let ticks = 0;
+  const clock = new FixedClock();
+  clock.advance(.025, () => ticks++);
+  clock.clear();
+  clock.advance(.025, () => ticks++);
+  assert.equal(ticks, 0);
+  clock.advance(300, () => ticks++);
+  assert.ok(ticks < 10);
+});
+
+test('stage D: low-load rest recovers while a hard free-leg extension uses energy', () => {
+  const sim = make();
+  sim.setWallAngle(-25);
+  sim.limbs.leftHand.stamina = 70;
+  assert.ok(sim.editHold('J01', { grip: 1.4 }));
+  sim.toggleRest('leftHand');
+  advance(sim, 1.7);
+  assert.equal(sim.limbs.leftHand.contact?.hold.id, 'J01');
+  assert.ok(sim.limbs.leftHand.stamina > 72);
+  const flag = make();
+  flag.setWallAngle(-12);
+  flag.release('leftFoot');
+  assert.ok(flag.execute(aimAt(flag, 'leftFoot', v(.74,.1))), flag.notice.text);
+  advance(flag, .6);
+  assert.equal(flag.limbs.leftFoot.phase, 'Free');
+  assert.ok(staminaRate('leftFoot', flag.limbs.leftFoot, flag.loads.limbs.leftFoot, flag.abilities) < 0);
+});
+
+test('stage D: an adjustment preserves the hold, spends stamina and transiently lowers support', () => {
+  const sim = make();
+  const hold = sim.wall.holds.find((item) => item.id === 'C02')!;
+  assert.ok(sim.execute(aimAt(sim, 'rightHand', wallPoint(hold, { x: -.07, y: 0 }))));
+  advance(sim, 0.5);
+  const old = sim.limbs.rightHand.contact!;
+  const cap = sim.loads.limbs.rightHand.capacity;
+  const energy = sim.limbs.rightHand.stamina;
+  assert.equal(old.hold.id, 'C02');
+  assert.ok(sim.execute(aimAt(sim, 'rightHand', hold.position, true)), sim.notice.text);
+  sim.step(1 / 30);
+  assert.equal(sim.limbs.rightHand.phase, 'Adjusting');
+  assert.ok(sim.loads.limbs.rightHand.capacity < cap);
+  assert.ok(sim.limbs.rightHand.stamina < energy);
+  advance(sim, .32);
+  const next = sim.limbs.rightHand.contact!;
+  assert.equal(next.hold.id, old.hold.id);
+  assert.ok(next.quality > old.quality);
+  nearPoint(next.point, hold.position);
+});
+
+test('stage D: overload accumulates predictably, slips a foot, redistributes force, then supports a fall and reset', () => {
+  const sim = make();
+  assert.ok(sim.editHold('F01', { step: 0 }));
+  const initialForce = sim.loads.limbs.rightFoot.force;
+  sim.step(1 / 30);
+  near(sim.limbs.leftFoot.strain, (LOAD.ratioCeiling - 1) * 100 / 30);
+  for (let i = 0; i < 10 && sim.limbs.leftFoot.contact; i++) sim.step(1 / 30);
+  assert.equal(sim.limbs.leftFoot.phase, 'Slipping');
+  assert.equal(sim.limbs.leftFoot.contact, null);
+  nearPoint(sim.loads.forces.leftFoot, v());
+  assert.ok(distance(initialForce, sim.loads.limbs.rightFoot.force) > 2);
+  for (const id of LIMBS) if (sim.limbs[id].contact) sim.release(id);
+  assert.equal(sim.phase, 'Falling');
+  advance(sim, 1.5);
+  assert.equal(sim.phase, 'Ground');
+  assert.ok(sim.airTime > 0);
+  assert.ok(sim.reset());
+  assert.equal(sim.phase, 'Climbing');
+  for (const id of LIMBS) assert.equal(sim.limbs[id].stamina, 100);
+});
+
+test('stage D: two footholds can hold on a slab, but an unbalanced roof falls deterministically', () => {
+  const slab = make();
+  slab.setWallAngle(-15);
+  slab.release('leftHand');
+  slab.release('rightHand');
+  advance(slab, 4);
+  assert.equal(slab.phase, 'Climbing');
+  assert.ok(slab.loads.normalizedForce < .08);
+  const roof = make();
+  const again = make();
+  for (const sim of [roof, again]) {
+    sim.setWallAngle(90);
+    sim.release('leftHand');
+    sim.release('rightHand');
+    advance(sim, .5);
+    assert.notEqual(sim.phase, 'Climbing');
+  }
+  nearPoint(roof.pose.pelvis, again.pose.pelvis);
+  near(roof.airTime, again.airTime);
+});

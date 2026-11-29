@@ -1,0 +1,78 @@
+import type { Vec2, Vec3 } from './math.ts';
+
+export const LIMBS = ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const;
+export type Limb = typeof LIMBS[number];
+export type LimbMap<T> = Record<Limb, T>;
+export const limbMap = <T>(create: (id: Limb) => T): LimbMap<T> => ({
+  leftHand: create('leftHand'), rightHand: create('rightHand'), leftFoot: create('leftFoot'), rightFoot: create('rightFoot'),
+});
+export const isHand = (limb: Limb) => limb === 'leftHand' || limb === 'rightHand';
+export const side = (limb: Limb) => limb === 'leftHand' || limb === 'leftFoot' ? -1 : 1;
+
+export const ABILITIES = ['Strength', 'Grip', 'Power', 'Core', 'Flexibility', 'Balance', 'Coordination', 'Endurance', 'Recovery'] as const;
+export type Ability = typeof ABILITIES[number];
+export type Abilities = Record<Ability, number>;
+
+export type Body = {
+  heightCm: number;
+  armSpanCm: number;
+  weightKg: number;
+  legLengthCm: number;
+  upperArmCm: number;
+  forearmCm: number;
+  thighCm: number;
+  shinCm: number;
+  shoulderRangeDeg: number;
+  hipRangeDeg: number;
+  elbowMinDeg: number;
+  elbowMaxDeg: number;
+  kneeMinDeg: number;
+  kneeMaxDeg: number;
+};
+
+export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Volume';
+export type Hold = {
+  id: string;
+  type: HoldType;
+  position: Vec3;
+  size: Vec2;
+  shape: 'ellipse' | 'box' | 'wedge';
+  rotationDeg: number;
+  wallRegion: string;
+  grip: number;
+  step: number;
+  sweetSpots: readonly Vec2[];
+  effective: Vec2;
+  positionFalloff: number;
+  edgeQuality: number;
+  preferredDirection: Vec3;
+  toleranceDeg: number;
+  directionFalloff: number;
+  friction: number;
+  palmPush: boolean;
+  hands: boolean;
+  feet: boolean;
+  match: boolean;
+  extensions: Readonly<Record<string, unknown>>;
+};
+
+export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number };
+export type Pose = { pelvis: Vec3; lean: number; pitch: number };
+export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
+export type LimbState = {
+  phase: LimbPhase;
+  point: Vec3;
+  contact: Contact | null;
+  resting: boolean;
+  stamina: number;
+  strain: number;
+  slipTime: number;
+  impulse: number;
+};
+export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean };
+export type WallLayout = {
+  label: string;
+  holds: readonly Hold[];
+  initialPose: Pose;
+  initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;
+};

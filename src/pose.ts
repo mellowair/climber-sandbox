@@ -1,0 +1,72 @@
+import { POSE, RIG, WORLD } from './config.ts';
+import { add, blend, clamp, distance, mix, rad, scale, v } from './math.ts';
+import type { Vec3 } from './math.ts';
+import { LIMBS } from './model.ts';
+import type { Abilities, Body, LimbMap, Pose } from './model.ts';
+import { chainFor, frame, solveLimb } from './rig.ts';
+
+export type Targets = Partial<LimbMap<Vec3>>;
+export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t), lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t) });
+
+export function boundedPose(pose: Pose): Pose {
+  return {
+    pelvis: v(clamp(pose.pelvis.x, WORLD.minX + 0.06, WORLD.maxX - 0.06), clamp(pose.pelvis.y, WORLD.minY + 0.28, WORLD.maxY - 0.18), clamp(pose.pelvis.z, POSE.minDepth, POSE.maxDepth)),
+    lean: clamp(pose.lean, -rad(POSE.maxLean), rad(POSE.maxLean)),
+    pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(POSE.maxPitch)),
+  };
+}
+
+export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets: Targets): boolean {
+  const bodyFrame = frame(pose, body);
+  if (Math.min(bodyFrame.pelvis.z, bodyFrame.chest.z, bodyFrame.head.z) < RIG.bodyThickness * bodyFrame.size) return false;
+  return LIMBS.every((id) => {
+    const target = targets[id];
+    return target === undefined || solveLimb(chainFor(body, abilities, pose, id, bodyFrame), target).valid;
+  });
+}
+
+export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets): { pose: Pose; limited: boolean } {
+  const target = boundedPose(to);
+  const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)), Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)));
+  for (let i = 1; i <= slices; i++) {
+    if (legalPose(blendPose(from, target, i / slices), body, abilities, targets)) continue;
+    let lo = (i - 1) / slices;
+    let hi = i / slices;
+    for (let step = 0; step < 11; step++) {
+      const mid = (lo + hi) / 2;
+      if (legalPose(blendPose(from, target, mid), body, abilities, targets)) lo = mid;
+      else hi = mid;
+    }
+    return { pose: blendPose(from, target, lo), limited: true };
+  }
+  const limited = distance(target.pelvis, to.pelvis) > POSE.positionTolerance || target.lean !== to.lean || target.pitch !== to.pitch;
+  return { pose: target, limited };
+}
+
+export function searchPose(from: Pose, body: Body, abilities: Abilities, anchors: Targets, goal: Targets, movement: Vec3, depth: number): Pose | null {
+  const preferred = boundedPose({
+    pelvis: add(from.pelvis, v(movement.x * POSE.bodyFollow, movement.y * POSE.bodyFollow, clamp(depth - from.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
+    lean: from.lean - movement.x * POSE.leanFollow, pitch: from.pitch + movement.y * POSE.pitchFollow,
+  });
+  const all = { ...anchors, ...goal };
+  if (legalPose(preferred, body, abilities, all) && !limitPose(from, preferred, body, abilities, anchors).limited) return preferred;
+  const leanDeltas = [0, rad(-9), rad(9), rad(-17), rad(17)];
+  const directions = [v(1, 0), v(-1, 0), v(0, 1), v(0, -1), v(0.7, 0.7), v(-0.7, 0.7), v(0.7, -0.7), v(-0.7, -0.7)];
+  for (const radius of [0, ...POSE.searchStep]) {
+    let best: Pose | null = null;
+    let bestCost = Infinity;
+    for (const direction of radius === 0 ? [v()] : directions) {
+      for (const z of [0, -0.65 * radius, 0.65 * radius]) {
+        for (const lean of leanDeltas) {
+          const candidate = boundedPose({ pelvis: add(preferred.pelvis, add(scale(direction, radius), v(0, 0, z))), lean: preferred.lean + lean, pitch: preferred.pitch });
+          const cost = distance(candidate.pelvis, preferred.pelvis) + Math.abs(candidate.lean - from.lean) * POSE.leanCost + Math.abs(candidate.pelvis.z - depth) * POSE.depthCost;
+          if (cost >= bestCost || !legalPose(candidate, body, abilities, all) || limitPose(from, candidate, body, abilities, anchors).limited) continue;
+          best = candidate;
+          bestCost = cost;
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return legalPose(from, body, abilities, all) ? from : null;
+}

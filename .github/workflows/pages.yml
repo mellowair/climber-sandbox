@@ -3,9 +3,6 @@ name: Deploy Climber Sandbox
 on:
   push:
     branches: [main]
-    paths:
-      - 'public/**'
-      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -27,9 +24,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: public/
+          path: dist/
       - uses: actions/deploy-pages@v5
         id: deployment

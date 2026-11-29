@@ -1,0 +1,88 @@
+import { v } from './math.ts';
+import type { Hold, HoldType } from './model.ts';
+import type { Simulation } from './simulation.ts';
+
+const numeric = {
+  x: ['X · m', -1.42, 1.42, .001], y: ['Y · m', 0, 2.58, .001], z: ['Z · m', 0, .5, .001],
+  sizeX: ['外形半宽 · m', .02, .35, .001], sizeY: ['外形半高 · m', .02, .30, .001], rotation: ['旋转 °', -180, 180, .1],
+  extentX: ['有效半宽 · m', .02, .35, .001], extentY: ['有效半高 · m', .02, .30, .001],
+  grip: ['抓握质量', 0, 1.5, .01], foot: ['踩踏质量', 0, 1.5, .01], edge: ['边缘质量下限', .01, 1, .01],
+  positionFalloff: ['位置衰减指数', .1, 8, .1], directionFalloff: ['方向衰减指数', .1, 8, .1],
+  dirX: ['最佳方向 X', -1, 1, .01], dirY: ['最佳方向 Y', -1, 1, .01], dirZ: ['最佳方向 Z', -1, 1, .01],
+  tolerance: ['方向容错 °', 1, 180, 1], friction: ['摩擦系数', .05, 1.5, .01],
+} as const;
+const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Volume'];
+const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge'];
+const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许双手合点', palmPush: '允许掌推' } as const;
+type Flag = keyof typeof flags;
+
+export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
+  const form = document.querySelector<HTMLFormElement>('#hold-form')!;
+  const selector = document.querySelector<HTMLSelectElement>('#hold-select')!;
+  const fields = document.querySelector<HTMLElement>('#hold-fields')!;
+  const kind = document.querySelector<HTMLElement>('#hold-kind')!;
+  const note = document.querySelector<HTMLElement>('#hold-edit-note')!;
+  const originals = structuredClone(sim.wall.holds);
+  const makeLabel = (name: string, control: HTMLElement) => {
+    const label = document.createElement('label');
+    label.append(name, control);
+    fields.append(label);
+  };
+  const makeSelect = (name: string, items: readonly string[]) => {
+    const node = document.createElement('select');
+    node.name = name;
+    for (const item of items) node.add(new Option(item, item));
+    makeLabel(name, node);
+    return node;
+  };
+  const holdType = makeSelect('类型', types);
+  const shape = makeSelect('形状', shapes);
+  const entry = Object.fromEntries(Object.entries(numeric).map(([id, [label, lo, hi, step]]) => {
+    const node = document.createElement('input');
+    Object.assign(node, { name: id, type: 'number', min: String(lo), max: String(hi), step: String(step), required: true });
+    makeLabel(label, node);
+    return [id, node];
+  })) as Record<keyof typeof numeric, HTMLInputElement>;
+  const checks = Object.fromEntries(Object.entries(flags).map(([id, label]) => {
+    const node = document.createElement('input');
+    Object.assign(node, { name: id, type: 'checkbox' });
+    makeLabel(label, node);
+    return [id, node];
+  })) as Record<Flag, HTMLInputElement>;
+  const flagsList = Object.keys(flags) as Flag[];
+  for (const hold of sim.wall.holds) selector.add(new Option(hold.id, hold.id));
+  const current = () => sim.wall.holds.find((hold) => hold.id === selector.value)!;
+  function fill(): void {
+    const hold = current();
+    holdType.value = hold.type;
+    shape.value = hold.shape;
+    const { position, size, effective, preferredDirection } = hold;
+    const values: Record<keyof typeof numeric, number> = {
+      x: position.x, y: position.y, z: position.z, sizeX: size.x, sizeY: size.y, rotation: hold.rotationDeg,
+      extentX: effective.x, extentY: effective.y, grip: hold.grip, foot: hold.step, edge: hold.edgeQuality, positionFalloff: hold.positionFalloff,
+      directionFalloff: hold.directionFalloff, dirX: preferredDirection.x, dirY: preferredDirection.y, dirZ: preferredDirection.z,
+      tolerance: hold.toleranceDeg, friction: hold.friction,
+    };
+    for (const key of Object.keys(values) as (keyof typeof numeric)[]) entry[key].value = String(values[key]);
+    for (const key of flagsList) checks[key].checked = hold[key];
+    kind.textContent = `${hold.type} · ${hold.wallRegion}`;
+  }
+  const n = (key: keyof typeof numeric) => entry[key].valueAsNumber;
+  const apply = (patch: Partial<Hold>) => {
+    if (sim.editHold(current().id, patch)) { fill(); onChange(); }
+    note.textContent = sim.notice.text;
+  };
+  selector.addEventListener('change', () => { note.textContent = ''; fill(); });
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    apply({
+      type: holdType.value as HoldType, shape: shape.value as Hold['shape'], position: v(n('x'), n('y'), n('z')),
+      size: { x: n('sizeX'), y: n('sizeY') }, effective: { x: n('extentX'), y: n('extentY') }, rotationDeg: n('rotation'),
+      grip: n('grip'), step: n('foot'), edgeQuality: n('edge'), positionFalloff: n('positionFalloff'), directionFalloff: n('directionFalloff'),
+      preferredDirection: v(n('dirX'), n('dirY'), n('dirZ')), toleranceDeg: n('tolerance'), friction: n('friction'),
+      hands: checks.hands.checked, feet: checks.feet.checked, match: checks.match.checked, palmPush: checks.palmPush.checked,
+    });
+  });
+  document.querySelector<HTMLButtonElement>('#default-hold')!.addEventListener('click', () => apply(originals.find((hold) => hold.id === current().id)!));
+  fill();
+}

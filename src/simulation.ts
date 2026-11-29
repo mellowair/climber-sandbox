@@ -1,0 +1,456 @@
+import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, MOVE, POSE, WORLD } from './config.ts';
+import { spend, staminaRate } from './energy.ts';
+import { contactsAt, positionQuality, wallPoint } from './holds.ts';
+import { evaluateLoads, wallGravity } from './loads.ts';
+import type { LoadSnapshot, Support } from './loads.ts';
+import { add, blend, clamp, clamp01, distance, ease, length, mix, rad, scale, sub, unit, v } from './math.ts';
+import type { Vec3 } from './math.ts';
+import { isHand, limbMap, LIMBS } from './model.ts';
+import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, WallLayout } from './model.ts';
+import { blendPose, boundedPose, legalPose, limitPose, searchPose } from './pose.ts';
+import type { Targets } from './pose.ts';
+import { chainFor, solveLimb, solveSkeleton } from './rig.ts';
+import type { Skeleton } from './rig.ts';
+
+export type Preview = {
+  origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
+  pose: Pose | null; fromRoot: Vec3; projectedRange: number; reason: string;
+};
+
+type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number };
+type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number };
+export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
+
+export class Simulation {
+  readonly wall: WallLayout;
+  body: Body = { ...DEFAULT_BODY };
+  abilities: Abilities = { ...DEFAULT_ABILITIES };
+  limbs = limbMap<LimbState>(() => ({ phase: 'Free', point: v(), contact: null, resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
+  pose: Pose;
+  rig: Skeleton;
+  loads: LoadSnapshot;
+  wallAngle: number = WORLD.initialWallDeg;
+  phase: 'Climbing' | 'Falling' | 'Ground' = 'Climbing';
+  paused = false;
+  notice = { text: '拖方向摇杆瞄准，再蓄力出手。', level: 'info' as 'info' | 'warn' | 'ok' };
+  manualDepth: number | null = null;
+  motion: Motion | null = null;
+  time = 0;
+  unstable = 0;
+  velocity = v();
+  angularVelocity = 0;
+  momentum = v();
+  airTime = 0;
+
+  constructor(wall: WallLayout) {
+    this.wall = structuredClone(wall);
+    this.pose = wall.initialPose;
+    this.rig = solveSkeleton(this.body, this.abilities, this.pose, limbMap(() => v()));
+    this.loads = this.computeLoads();
+    if (!this.reset()) throw new Error('Starting wall data and default rig are incompatible');
+  }
+
+  say(text: string, level: typeof this.notice.level = 'info'): void { this.notice = { text, level }; }
+
+  reset(body = this.body, abilities = this.abilities): boolean {
+    const contacts = limbMap((id) => {
+      const initial = this.wall.initialContacts[id];
+      const hold = this.wall.holds.find((item) => item.id === initial.holdId);
+      if (!hold || !(isHand(id) ? hold.hands : hold.feet)) throw new Error(`Invalid starting hold for ${id}`);
+      const point = wallPoint(hold, initial.local);
+      const quality = positionQuality(hold, point);
+      if (quality === null) throw new Error(`Invalid starting anchor for ${id}`);
+      return { hold, point, quality };
+    });
+    const targets = limbMap((id) => contacts[id].point);
+    let pose = boundedPose(this.wall.initialPose);
+    let feasible = legalPose(pose, body, abilities, targets);
+    if (!feasible) {
+      const starts = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.36, 0.36];
+      outer: for (const dy of starts) {
+        for (const dx of starts) {
+          for (const dz of [0, -0.1, 0.09, -0.18]) {
+            const candidate = boundedPose({ ...this.wall.initialPose, pelvis: add(this.wall.initialPose.pelvis, v(dx, dy, dz)) });
+            if (!legalPose(candidate, body, abilities, targets)) continue;
+            pose = candidate;
+            feasible = true;
+            break outer;
+          }
+        }
+      }
+    }
+    if (!feasible) {
+      this.say('这些身体参数无法维持四个起始接触。可增加臂展或放宽关节范围。', 'warn');
+      return false;
+    }
+    this.body = { ...body };
+    this.abilities = { ...abilities };
+    this.pose = pose;
+    this.limbs = limbMap((id) => ({ phase: 'Attached', point: contacts[id].point, contact: contacts[id], resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
+    this.manualDepth = null;
+    this.motion = null;
+    this.phase = 'Climbing';
+    this.unstable = 0;
+    this.velocity = v();
+    this.angularVelocity = 0;
+    this.momentum = v();
+    this.airTime = 0;
+    this.time = 0;
+    this.rig = solveSkeleton(this.body, this.abilities, this.pose, targets);
+    this.loads = this.computeLoads({});
+    this.say('四点起始姿态已就绪。');
+    return true;
+  }
+
+  setWallAngle(degrees: number): void {
+    this.wallAngle = clamp(degrees, WORLD.minWallDeg, WORLD.maxWallDeg);
+    this.loads = this.computeLoads();
+  }
+
+  setDepth(depth: number | null): boolean {
+    if (depth !== null && (this.phase !== 'Climbing' || this.motion)) {
+      this.say('等待当前动作结束后再调整身体。', 'warn');
+      return false;
+    }
+    this.manualDepth = depth === null ? null : clamp(depth, POSE.minDepth, POSE.maxDepth);
+    if (depth === null) { this.say('离墙距离已恢复自动计算。'); return true; }
+    return this.shiftBody(v(0, 0, this.manualDepth! - this.pose.pelvis.z));
+  }
+
+  shiftBody(delta: Vec3, leanDelta = 0): boolean {
+    if (this.phase !== 'Climbing' || this.motion) { this.say('等待当前动作结束后再调整身体。', 'warn'); return false; }
+    const request = { ...this.pose, pelvis: add(this.pose.pelvis, delta), lean: this.pose.lean + leanDelta };
+    const result = limitPose(this.pose, request, this.body, this.abilities, this.anchors());
+    this.pose = result.pose;
+    this.refreshRig();
+    this.loads = this.computeLoads();
+    this.say(result.limited ? '支撑或关节限制了重心调整，接触位置保持固定。' : '已调整重心，保留所有固定接触。', result.limited ? 'warn' : 'ok');
+    return !result.limited;
+  }
+
+  anchors(except?: Limb): Targets {
+    const anchors: Targets = {};
+    for (const id of LIMBS) if (id !== except && this.limbs[id].contact) anchors[id] = this.limbs[id].contact!.point;
+    return anchors;
+  }
+
+  editHold(id: string, patch: Partial<Omit<Hold, 'id'>>): boolean {
+    if (this.motion) { this.say('等待动作结束后再编辑岩点。', 'warn'); return false; }
+    const hold = this.wall.holds.find((item) => item.id === id);
+    if (!hold) return false;
+    const next = { ...hold, ...patch };
+    if (next.effective.x <= 0 || next.effective.y <= 0 || next.position.z < 0 || length(next.preferredDirection) < 1e-5) {
+      this.say('有效范围、离墙深度或受力方向无效。', 'warn');
+      return false;
+    }
+    const affectedStart = LIMBS.filter((limb) => this.wall.initialContacts[limb].holdId === id);
+    const changesStart = affectedStart.some((limb) => {
+      const point = wallPoint(next, this.wall.initialContacts[limb].local);
+      return !(isHand(limb) ? next.hands : next.feet) || positionQuality(next, point) === null
+        || distance(point, wallPoint(hold, this.wall.initialContacts[limb].local)) > RIGID_CONTACT_EPSILON;
+    });
+    if (changesStart) {
+      // The test wall keeps its fixed starting fixtures available for one-key reset.
+      this.say('起始岩点的位置和可用部位由测试墙配置固定，可现场改变质量及受力方向。', 'warn');
+      return false;
+    }
+    Object.assign(hold, next);
+    let released = 0;
+    let kept = false;
+    const occupied = LIMBS.filter((limb) => this.limbs[limb].contact?.hold.id === id);
+    for (const limb of occupied) {
+      const state = this.limbs[limb];
+      const point = state.contact!.point;
+      const quality = positionQuality(hold, point);
+      if (quality === null || Math.abs(point.z - hold.position.z) > RIGID_CONTACT_EPSILON || !(isHand(limb) ? hold.hands : hold.feet) || (kept && !hold.match)) {
+        this.detach(limb);
+        released++;
+      } else { state.contact = { hold, point, quality }; kept = true; }
+    }
+    this.refreshRig();
+    this.loads = this.computeLoads({});
+    this.say(`${id} 参数已更新${released ? `，释放了 ${released} 个已失效的接触` : '，有效接触位置保持不变'}。`, released ? 'warn' : 'ok');
+    if (this.phase === 'Climbing' && this.supports().length === 0) this.drop();
+    return true;
+  }
+
+  findContact(id: Limb, target: Vec3, adjustment: boolean): Contact | null {
+    const locked = this.limbs[id].contact;
+    const candidates = contactsAt(this.wall.holds, id, target);
+    return candidates.find((candidate) => {
+      if (adjustment && candidate.hold.id !== locked?.hold.id) return false;
+      return LIMBS.every((other) => {
+        if (id === other) return true;
+        const contact = this.limbs[other].contact;
+        if (contact?.hold.id !== candidate.hold.id) return true;
+        return isHand(id) && isHand(other) && candidate.hold.match && distance(contact.point, candidate.point) >= MOVE.minSeparation;
+      });
+    }) ?? null;
+  }
+
+  preview(intent: PlayerIntent, execute = false): Preview {
+    const { limb: id, adjust } = intent;
+    const chain = chainFor(this.body, this.abilities, this.pose, id);
+    const origin = this.rig.limbs[id].end;
+    const direction = unit(v(intent.direction.x, intent.direction.y), v());
+    const force = clamp01(intent.force);
+    const state = this.limbs[id];
+    const max = chain.lengths.reduce((sum, n) => sum + n, 0);
+    const travel = (adjust ? MOVE.adjustmentTravel : max * MOVE.normalTravel) * force;
+    const precision = 1 - this.abilities.Coordination / 125 + (1 - state.stamina / ENERGY.max) * 0.3;
+    const overshoot = execute && !adjust ? clamp01((force - MOVE.overshootStarts) / (1 - MOVE.overshootStarts)) * MOVE.overshoot * precision : 0;
+    const requested = add(origin, scale(direction, travel + overshoot));
+    const possibleContact = this.findContact(id, requested, adjust);
+    const target = possibleContact?.point ?? v(requested.x, requested.y, Math.max(0.095, mix(origin.z, this.pose.pelvis.z - MOVE.depthMovingOffset, 0.58)));
+    const projectedRange = Math.sqrt(Math.max(0, max * max - (chain.anchor.z - target.z) ** 2));
+    let reason = '';
+    if (this.phase !== 'Climbing') reason = '请重置姿态后再次出手。';
+    else if (this.motion) reason = '等待当前动作完成。';
+    else if (state.phase === 'Slipping') reason = '这个肢体正在脱落。';
+    else if (state.stamina < MOVE.minStamina) reason = '该肢体体力不足。';
+    else if (force < MOVE.minForce || length(direction) < MOVE.stickDeadzone) reason = '先设置方向和力度。';
+    else if (adjust && !state.contact) reason = '微调需要已有接触。';
+    else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
+    else if (target.x < WORLD.minX || target.x > WORLD.maxX || target.y < WORLD.minY || target.y > WORLD.maxY) reason = '目标离开测试岩墙。';
+    const pose = reason ? null : searchPose(this.pose, this.body, this.abilities, this.anchors(id), { [id]: target }, sub(target, origin), this.depthTarget());
+    if (!reason && !pose) reason = '现有支撑和关节限制下，该目标不可达。';
+    return { origin, target, direction, distance: travel, possibleContact, pose, fromRoot: chain.anchor, projectedRange, reason };
+  }
+
+  execute(intent: PlayerIntent): boolean {
+    const id = intent.limb;
+    const state = this.limbs[id];
+    if (this.paused) { this.say('继续模拟后才能执行动作。', 'warn'); return false; }
+    const plan = this.preview(intent, true);
+    if (!plan.pose) {
+      if (intent.adjust && state.contact && plan.reason.startsWith('微调目标')) spend(state, MOVE.adjustmentMissCost);
+      this.say(plan.reason, 'warn');
+      return false;
+    }
+    if (!intent.adjust && state.contact && this.supports().length <= 1) { this.say('静态换点需要保留其他支撑。可先移动自由肢体。', 'warn'); return false; }
+    const force = clamp01(intent.force);
+    const hand = isHand(id);
+    const coordination = mix(MOVE.costCoordination[0], MOVE.costCoordination[1], this.abilities.Coordination / 100);
+    const impulsive = clamp01((force - MOVE.impulseStart) / (1 - MOVE.impulseStart));
+    const duration = intent.adjust ? MOVE.adjustmentDuration : mix(MOVE.maxDuration, MOVE.minDuration, force) * mix(MOVE.durationPower[0], MOVE.durationPower[1], this.abilities.Power / 100);
+    spend(state, intent.adjust ? MOVE.adjustmentCost * (0.75 + force / 2) : (hand ? MOVE.handCost : MOVE.footCost) * (MOVE.costBase + force ** MOVE.costExponent) * coordination);
+    state.resting = false;
+    state.phase = intent.adjust ? 'Adjusting' : 'Moving';
+    state.strain = 0;
+    if (!intent.adjust) state.contact = null;
+    this.motion = {
+      start: this.pose, end: plan.pose, elapsed: 0, duration,
+      trajectories: [{ id, from: plan.origin, to: plan.target, contact: plan.possibleContact, adjusting: intent.adjust, impulse: intent.adjust ? 0 : impulsive * MOVE.impulse * coordination }],
+    };
+    this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}出手，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
+    return true;
+  }
+
+  release(id: Limb): boolean {
+    const state = this.limbs[id];
+    if (this.paused || this.phase !== 'Climbing' || state.phase === 'Moving' || state.phase === 'Adjusting') { this.say('当前无法释放该肢体。', 'warn'); return false; }
+    if (!state.contact) { this.say(`${LIMB_LABELS[id]}已经处于自由状态。`); return false; }
+    this.detach(id);
+    this.say(`${LIMB_LABELS[id]}已释放，可将自由肢体伸出作配重。`);
+    if (this.supports().length === 0) this.drop();
+    this.loads = this.computeLoads();
+    return true;
+  }
+
+  toggleRest(id: Limb): void {
+    const state = this.limbs[id];
+    if (state.phase === 'Moving' || state.phase === 'Adjusting' || state.phase === 'Slipping') return;
+    state.resting = !state.resting;
+    this.say(`${LIMB_LABELS[id]}${state.resting ? '进入恢复标记，只有低负荷时才加快恢复。' : '退出恢复标记。'}`);
+  }
+
+  drop(): void {
+    if (this.phase !== 'Climbing') return;
+    this.motion = null;
+    for (const id of LIMBS) this.detach(id);
+    this.phase = 'Falling';
+    this.velocity = v(this.loads.residualForce.x * 0.002, -0.05, 0.08);
+    this.airTime = 0;
+    this.say('支撑失效，人物正在掉落。', 'warn');
+    this.loads = this.computeLoads({});
+  }
+
+  step(dt: number): void {
+    if (this.paused || this.phase === 'Ground') return;
+    this.time += dt;
+    if (this.phase === 'Falling') { this.stepFall(dt); return; }
+    const prior = this.pose;
+    if (this.motion) this.stepMotion(dt);
+    else this.relaxDepth();
+    this.velocity = scale(sub(this.pose.pelvis, prior.pelvis), 1 / dt);
+    this.angularVelocity = (this.pose.lean - prior.lean) / dt;
+    this.momentum = blend(this.momentum, scale(this.velocity, this.body.weightKg), 1 - Math.exp(-dt * 6));
+    let detached = false;
+    for (const id of LIMBS) {
+      const state = this.limbs[id];
+      if (state.phase === 'Free' && state.stamina < LOAD.freeTireBelow && this.loads.limbs[id].muscle > LOAD.freeRelaxAbove) {
+        const chain = chainFor(this.body, this.abilities, this.pose, id);
+        const relaxed = add(chain.anchor, v(0, isHand(id) ? -0.34 : -0.52, -0.045));
+        state.point = blend(state.point, relaxed, clamp01(dt * LOAD.freeRelaxSpeed));
+      }
+      if (state.phase === 'Slipping') {
+        state.slipTime += dt;
+        state.point = add(state.point, v(0, -LOAD.slipMotion * dt, LOAD.slipMotion * dt));
+        if (state.slipTime >= LOAD.slipDuration) {
+          this.detach(id);
+          this.say(`${LIMB_LABELS[id]}已脱落。`, 'warn');
+        }
+      }
+    }
+    this.refreshRig();
+    this.loads = this.computeLoads();
+    for (const id of LIMBS) {
+      const state = this.limbs[id];
+      state.impulse *= Math.exp(-MOVE.impulseDamping * dt);
+      spend(state, -staminaRate(id, state, this.loads.limbs[id], this.abilities) * dt);
+      if (state.phase !== 'Attached' && state.phase !== 'Adjusting') continue;
+      const risk = Math.max(0, this.loads.limbs[id].ratio - 1);
+      state.strain = clamp(state.strain + (risk > 0 ? risk * LOAD.instabilityMax : -LOAD.limbRecovery) * dt, 0, LOAD.instabilityMax);
+      if (state.strain >= LOAD.instabilityMax) {
+        if (this.motion?.trajectories.some((path) => path.id === id)) this.motion = null;
+        this.detach(id);
+        state.phase = 'Slipping';
+        state.strain = LOAD.instabilityMax;
+        detached = true;
+        this.say(`${LIMB_LABELS[id]}超载，开始脱落。`, 'warn');
+      }
+    }
+    if (!this.supports().length) { this.drop(); return; }
+    if (detached) this.loads = this.computeLoads();
+    const impossible = legalPose(this.pose, this.body, this.abilities, this.anchors()) ? 0 : 1;
+    const balanceLoss = this.loads.normalizedForce * LOAD.forceToStability + this.loads.normalizedMoment * LOAD.momentToStability + impossible;
+    const instability = Math.max(0, balanceLoss - (1 - LOAD.instabilityThreshold));
+    this.unstable = clamp(this.unstable + (instability > 0 ? instability * LOAD.globalIncrease : -LOAD.globalRecovery) * dt, 0, LOAD.instabilityMax);
+    if (this.unstable >= LOAD.instabilityMax) this.drop();
+  }
+
+  get kinematics() {
+    return { velocity: this.velocity, direction: unit(this.velocity, v()), angularVelocity: this.angularVelocity, momentum: this.momentum,
+      contactImpact: LIMBS.reduce((total, id) => total + this.limbs[id].impulse, 0), airTime: this.airTime, actionTime: this.motion?.elapsed ?? 0 };
+  }
+
+  private supports(): Support[] {
+    return LIMBS.flatMap((id) => {
+      const state = this.limbs[id];
+      if (!state.contact) return [];
+      const strength = state.phase === 'Adjusting' ? MOVE.adjustmentSupport : 1;
+      return [{ limb: id, contact: state.contact, strength }];
+    });
+  }
+
+  private computeLoads(previous = this.loads?.warm ?? {}): LoadSnapshot {
+    return evaluateLoads(this.pose, this.rig, wallGravity(this.body.weightKg, this.wallAngle), this.body, this.abilities, this.limbs, this.supports(), previous);
+  }
+
+  private refreshRig(): void {
+    const targets = limbMap((id) => this.limbs[id].contact?.point ?? this.limbs[id].point);
+    this.rig = solveSkeleton(this.body, this.abilities, this.pose, targets, this.rig);
+  }
+
+  private depthTarget(): number {
+    if (this.manualDepth !== null) return this.manualDepth;
+    const angleFactor = Math.sin(rad(this.wallAngle));
+    const support = this.supports();
+    const contactDepth = support.length ? support.reduce((sum, item) => sum + item.contact.point.z, 0) / support.length - 0.08 : 0;
+    const fatigue = 1 - LIMBS.reduce((sum, id) => sum + this.limbs[id].stamina, 0) / (LIMBS.length * ENERGY.max);
+    const core = (60 - this.abilities.Core) / 60;
+    const free = LIMBS.reduce((sum, id) => sum + (this.limbs[id].contact ? 0 : (this.rig.limbs[id].end.z + Math.abs(this.rig.limbs[id].end.x - this.pose.pelvis.x) * 0.32)), 0);
+    const away = POSE.depthBase + angleFactor * POSE.depthAngle + core * POSE.depthCore + contactDepth
+      + fatigue * POSE.depthFatigue + free * POSE.depthFree + length(this.momentum) / this.body.weightKg * POSE.depthInertia;
+    return clamp(away, POSE.minDepth, POSE.maxDepth);
+  }
+
+  private relaxDepth(): void {
+    const pitch = -Math.sin(rad(this.wallAngle)) * rad(POSE.pitchOnOverhang);
+    const requested = { ...this.pose, pitch: mix(this.pose.pitch, pitch, POSE.depthSpring), pelvis: { ...this.pose.pelvis, z: mix(this.pose.pelvis.z, this.depthTarget(), POSE.depthSpring) } };
+    if (Math.abs(requested.pelvis.z - this.pose.pelvis.z) < 0.00002 && Math.abs(requested.pitch - this.pose.pitch) < 0.00002) return;
+    this.pose = limitPose(this.pose, requested, this.body, this.abilities, this.anchors()).pose;
+  }
+
+  private stepMotion(dt: number): void {
+    const motion = this.motion!;
+    motion.elapsed += dt;
+    const progress = clamp01(motion.elapsed / motion.duration);
+    const blendValue = ease(progress);
+    const targets = this.anchors();
+    for (const trajectory of motion.trajectories) delete targets[trajectory.id];
+    const candidatePose = limitPose(this.pose, blendPose(motion.start, motion.end, blendValue), this.body, this.abilities, targets).pose;
+    const adjusted: { id: Limb; contact: Contact }[] = [];
+    for (const trajectory of motion.trajectories) {
+      const { id } = trajectory;
+      const state = this.limbs[id];
+      const point = blend(trajectory.from, trajectory.to, blendValue);
+      if (!trajectory.adjusting) { state.point = point; continue; }
+      const hold = trajectory.contact?.hold;
+      const quality = hold ? positionQuality(hold, point) : null;
+      if (hold && quality !== null) adjusted.push({ id, contact: { hold, point, quality } });
+    }
+    const nextAnchors = this.anchors();
+    for (const item of adjusted) nextAnchors[item.id] = item.contact.point;
+    if (legalPose(candidatePose, this.body, this.abilities, nextAnchors)) {
+      for (const { id, contact } of adjusted) {
+        this.limbs[id].contact = contact;
+        this.limbs[id].point = contact.point;
+      }
+      this.pose = candidatePose;
+    }
+    if (progress < 1) return;
+    for (const trajectory of motion.trajectories) {
+      const { id, contact, to, impulse } = trajectory;
+      const state = this.limbs[id];
+      const solution = solveLimb(chainFor(this.body, this.abilities, this.pose, id), to);
+      const attached = contact && solution.valid && distance(solution.end, contact.point) < POSE.positionTolerance;
+      if (!attached && trajectory.adjusting && state.contact) {
+        state.phase = 'Attached';
+        this.say(`${LIMB_LABELS[id]}微调受限，保留当前有效接触。`, 'warn');
+        continue;
+      }
+      state.contact = attached ? contact : null;
+      state.point = solution.end;
+      state.phase = attached ? 'Attached' : 'Free';
+      state.impulse = impulse;
+      state.strain *= 0.5;
+      this.say(attached ? `${LIMB_LABELS[id]}接触 ${contact.hold.id}，位置质量 ${Math.round(contact.quality * 100)}%。` : `${LIMB_LABELS[id]}未接触岩点，现可作为自由配重。`, attached ? 'ok' : 'info');
+    }
+    this.motion = null;
+  }
+
+  private detach(id: Limb): void {
+    const state = this.limbs[id];
+    state.point = this.rig.limbs[id].end;
+    state.contact = null;
+    state.phase = 'Free';
+    state.strain = 0;
+    state.slipTime = 0;
+    state.impulse = 0;
+  }
+
+  private stepFall(dt: number): void {
+    this.airTime += dt;
+    const fall = scale(wallGravity(this.body.weightKg, this.wallAngle), LOAD.impactGravity / LOAD.baseGravity);
+    const offset = scale(this.velocity, dt);
+    this.velocity = add(this.velocity, scale(fall, dt));
+    this.momentum = scale(this.velocity, this.body.weightKg);
+    const next = add(this.pose.pelvis, offset);
+    const lean = this.pose.lean * Math.exp(-dt * 0.24);
+    this.angularVelocity = (lean - this.pose.lean) / dt;
+    this.pose = { pelvis: v(next.x, Math.max(LOAD.floor, next.y), Math.max(POSE.minDepth, next.z)), lean, pitch: this.pose.pitch };
+    for (const id of LIMBS) this.limbs[id].point = add(this.limbs[id].point, offset);
+    this.refreshRig();
+    this.loads = this.computeLoads({});
+    if (next.y <= LOAD.floor || next.z > LOAD.fallDepth) {
+      this.phase = 'Ground';
+      this.velocity = v();
+      this.angularVelocity = 0;
+      this.momentum = v();
+      this.say('本次尝试结束。重置后可继续测试。', 'warn');
+    }
+  }
+}
+
+const RIGID_CONTACT_EPSILON = 1e-7;
