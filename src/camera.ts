@@ -9,7 +9,7 @@ const LENS = { overviewFit: 0.91, followZoom: 1.36, followHeight: 0.15, subjectP
 export const FOLLOW_CAMERA = {
   subjectFraction: .42, response: 6, deadZoneX: .12, deadZoneY: .09,
   lowerBias: .16, lead: .21, actionZoomOut: .12, safeFraction: .88,
-  targetRange: 1.75, nearbyLead: .14,
+  targetRange: 1.75, nearbyLead: .14, zoomFactor: 1,
 };
 export type FollowSettings = typeof FOLLOW_CAMERA;
 type Tracking = { referenceHeight: number; velocity: Vec2; heading: Vec2; burst: number; nearby?: Vec2 };
@@ -61,10 +61,11 @@ export class Camera {
   update(elapsed: number, actor: Vec2, snap = false, subject?: ViewBounds, tracking?: Tracking): void {
     const width = subject ? subject.maxX - subject.minX + 2 * LENS.subjectPadding : 0;
     const height = subject ? subject.maxY - subject.minY + 2 * LENS.subjectPadding : 0;
-    const followZoom = subject ? Math.min(LENS.followZoom, this.width / (width * this.fit), this.height / (height * this.fit)) : LENS.followZoom;
+    const baseZoom = LENS.followZoom * this.settings.zoomFactor;
+    const followZoom = subject ? Math.min(baseZoom, this.width / (width * this.fit), this.height / (height * this.fit)) : baseZoom;
     const fitSubject = tracking && subject
       ? Math.min(this.width * this.settings.safeFraction / width, this.height * this.settings.safeFraction / height) : Infinity;
-    const trackingZoom = tracking ? Math.min(fitSubject, this.height * this.settings.subjectFraction / Math.max(.35, tracking.referenceHeight))
+    const trackingZoom = tracking ? Math.min(fitSubject, this.height * this.settings.subjectFraction * this.settings.zoomFactor / Math.max(.35, tracking.referenceHeight))
       * (1 - tracking.burst * this.settings.actionZoomOut) / this.fit : followZoom;
     const zoom = this.mode === 'follow' ? trackingZoom : this.mode === 'inspection' ? this.inspection!.zoom : 1;
     const target = this.mode === 'follow' ? (tracking ? this.trackedTarget(actor, zoom, tracking, snap, subject) : this.followTarget(actor, zoom, subject))

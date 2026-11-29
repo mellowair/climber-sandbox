@@ -60,7 +60,7 @@ export class InputController {
   chargeProgress(now: number): number { return this.gestures.progress(now); }
 
   private directionFor(limb: Limb, screen: Vec2): Vec2 {
-    return this.renderer.toWallDirection(screen, this.sim.inputPanel(limb));
+    return this.renderer.toWallDirection(screen, this.sim.rig.limbs[limb].end, this.sim.inputPanel(limb));
   }
 
   preview(now: number) {

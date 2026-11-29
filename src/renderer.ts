@@ -1,7 +1,7 @@
 import { Camera } from './camera.ts';
 import { ActorComposite } from './actor-composite.ts';
 import type { ActorPart } from './actor-composite.ts';
-import { ClimbDepth, pickVisibleHold, visibleFaces } from './climb-visibility.ts';
+import { ClimbDepth, LimbVisualMotion, pickVisibleHold, visibleFaces } from './climb-visibility.ts';
 import type { ClimbEvent } from './climb-events.ts';
 import { DEFAULT_WALL_VIEW, WallProjection } from './wall-projection.ts';
 import type { WallView } from './wall-projection.ts';
@@ -89,7 +89,7 @@ function lit(color: string, light: number): string {
 export class Renderer {
   readonly camera: Camera;
   readonly projection = new WallProjection();
-  view: WallView;
+  view: Required<WallView>;
   private referenceHeight = 0;
   private volumes: readonly HoldVolume[] = [];
   private panels: readonly SegmentFrame[];
@@ -107,6 +107,7 @@ export class Renderer {
   private faces: ReturnType<typeof visibleFaces> = [];
   private depth: ClimbDepth;
   private actor: ActorComposite;
+  private visualMotion = new LimbVisualMotion();
   private parts?: { rig: Skeleton; debug: boolean; contacts: string; items: ActorPart[] };
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[], panels: readonly SegmentFrame[], skin: Skin = {}) {
@@ -116,8 +117,9 @@ export class Renderer {
     this.panels = panels;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.ctx.imageSmoothingEnabled = false;
-    const { yaw = DEFAULT_WALL_VIEW.yaw, pitch = DEFAULT_WALL_VIEW.pitch, ...follow } = route.camera ?? {};
-    this.view = { yaw, pitch };
+    const { yaw = DEFAULT_WALL_VIEW.yaw, pitch = DEFAULT_WALL_VIEW.pitch,
+      mode = DEFAULT_WALL_VIEW.mode, distance = DEFAULT_WALL_VIEW.distance, ...follow } = route.camera ?? {};
+    this.view = { yaw, pitch, mode, distance };
     this.camera = new Camera(route.bounds, follow);
     const { minX, maxX, minY, maxY } = route.bounds;
     this.scale = Math.min((TEXTURE.width - 37) / (maxX - minX), (TEXTURE.height - 30) / (maxY - minY));
@@ -144,12 +146,23 @@ export class Renderer {
   }
 
   setView(view: WallView): void {
-    this.view = { ...view };
+    this.view = { ...this.view, ...view };
     this.updateHolds(this.volumes);
     this.referenceHeight = 0;
   }
 
-  resetTracking(): void { this.referenceHeight = 0; this.impulses = []; this.lastFrame = undefined; this.actor.reset(); }
+  resetTracking(): void {
+    this.referenceHeight = 0;
+    this.impulses = [];
+    this.lastFrame = undefined;
+    this.actor.reset();
+    this.visualMotion.reset();
+  }
+
+  setOcclusion(key: 'opacity' | 'fadeMs', value: number): void {
+    this.actor.configure(key, value);
+    this.lastFrame = undefined;
+  }
 
   feedback(event: ClimbEvent): void {
     this.impulses.push({ event, start: performance.now() });
@@ -161,8 +174,8 @@ export class Renderer {
     this.updateHolds(volumes);
   }
 
-  toWallDirection(screen: Vec2, panel?: SegmentFrame): Vec2 {
-    const point = panel ? this.projection.planeDirection(screen, panel.right, panel.up) : this.projection.atDepth(screen);
+  toWallDirection(screen: Vec2, origin: Vec3, panel?: SegmentFrame): Vec2 {
+    const point = this.projection.planeDirection(screen, panel?.right ?? v(1), panel?.up ?? v(0,1), origin);
     return unit(v(point.x, point.y), v());
   }
 
@@ -180,9 +193,9 @@ export class Renderer {
     const at = this.screenPoint(clientX, clientY);
     const target = active ? this.projection.hitPlane(at, origin, active.normal) ?? origin : this.projection.atDepth(at, origin.z);
     const delta = sub(target, origin);
-    if (!active) return this.projection.project(v(delta.x, delta.y));
+    if (!active) return this.projection.direction(v(delta.x, delta.y), origin);
     const local = sub(active.local(target), active.local(origin));
-    return this.projection.project(active.vector(v(local.x, local.y)));
+    return this.projection.direction(active.vector(v(local.x, local.y)), origin);
   }
 
   resize(): void {
@@ -215,11 +228,11 @@ export class Renderer {
     // A nearby usable next hold nudges the framing without forcing a wide zoom.
     const nearby = this.volumes
       .filter(({ hold, point, panel }) => hold.onRoute !== false && hold.hands && point.y > rig.chest.y &&
-        distance(point, rig.chest) < .95 && this.projection.facing(panel?.normal ?? v(0,0,1)))
+        distance(point, rig.chest) < .95 && this.projection.facing(panel?.normal ?? v(0,0,1), point))
       .sort((a,b) => distance(a.point, rig.chest) - distance(b.point, rig.chest))[0];
-    const velocity = this.projection.project(sim.centerVelocity);
+    const velocity = this.projection.direction(sim.centerVelocity, rig.centerOfMass);
     const action = sim.actionTelemetry;
-    const heading = action.active ? this.projection.project(action.direction) : v();
+    const heading = action.active ? this.projection.direction(action.direction, rig.centerOfMass) : v();
     this.camera.update(elapsed, center, snap, subject,
       { referenceHeight: this.referenceHeight, velocity, heading, burst: action.active && action.tier === 'burst' ? 1 : 0,
         nearby: nearby ? sub(this.projection.project(nearby.point), center) : undefined });
@@ -228,12 +241,16 @@ export class Renderer {
   updateHolds(volumes: readonly HoldVolume[]): void {
     this.lastFrame = undefined;
     this.volumes = volumes;
-    this.projection.set(this.panels.length ? 0 : this.route.wallAngle, this.view);
+    const corners = routeVertices(this.panels, volumes, this.route);
+    const { minX, maxX, maxY } = this.route.bounds;
+    const depths = corners.map((p) => p.z);
+    // The debug perspective eye stays above the climb. Follow moves the framing, not this optical axis.
+    const pivot = v((minX + maxX) / 2, maxY, (Math.min(...depths) + Math.max(...depths)) / 2);
+    this.projection.set(this.panels.length ? 0 : this.route.wallAngle, this.view, pivot);
     this.faces = visibleFaces(this.projection, this.panels, volumes);
     this.depth.rebuild(this.faces, (p) => this.projectDepth(p));
     this.actor.reset();
     this.parts = undefined;
-    const corners = routeVertices(this.panels, volumes, this.route);
     this.camera.setBounds(projectedBounds(corners.map((p) => this.projection.project(p))));
     this.rockArt.clear();
     const marks = routeLandmarks(this.route);
@@ -327,8 +344,9 @@ export class Renderer {
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
+    const moving = this.visualMotion.update(sim.limbs, sim.rig.limbs, now);
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 630 : 220));
-    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
+    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
     if (!this.impulses.length && !this.actor.fade.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
@@ -358,7 +376,7 @@ export class Renderer {
       ctx.restore();
       return;
     }
-    this.drawActor(sim, view.bones, !!view.ids, now);
+    this.drawActor(sim, view.bones, !!view.ids, now, moving);
     this.drawFeedback(now);
     if (view.motion) {
       const trace = sim.actionTelemetry.trace;
@@ -423,7 +441,7 @@ export class Renderer {
     }
     ctx.restore();
     if (view.gravity) {
-      this.arrow({ x: 27, y: this.canvas.height - 52 }, this.projection.project(this.panels.length ? v(0, -1) : gravityDirection(sim.wallAngle)), 24, '#b64e3b');
+      this.arrow({ x: 27, y: this.canvas.height - 52 }, this.projection.direction(this.panels.length ? v(0, -1) : gravityDirection(sim.wallAngle), sim.rig.centerOfMass), 24, '#b64e3b');
       label(ctx, 'G', { x: 18, y: this.canvas.height - 54 }, '#3a3128');
     }
   }
@@ -521,13 +539,13 @@ export class Renderer {
     for (let z = -1.7; z < 3.7; z += .45) line(ctx, floor(minX - 2,z), floor(maxX + 2,z), 1, '#496559');
     const skin = this.panels.flatMap((panel, i) => panelSurfaces(panel).map((face) =>
       ({ face, color: face.kind === 'top' ? colors[i % colors.length] : '#826d58' })));
-    for (const { face, color } of skin.filter(({ face }) => this.projection.facing(face.normal))
+    for (const { face, color } of skin.filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
       .sort((a,b) => this.surfaceDepth(a.face) - this.surfaceDepth(b.face))) {
       const strength = .72 + .33 * Math.max(0, dot(face.normal, LIGHT));
       poly(ctx, face.points.map((point) => this.project(point)), lit(color, strength));
     }
     for (const panel of this.panels) {
-      if (!this.projection.facing(panel.normal)) continue;
+      if (!this.projection.facing(panel.normal, panel.origin)) continue;
       const { width, length } = panel.segment;
       const p = (x: number, y: number) => this.project(panel.at(v(x,y)));
       const face = panel.face.map((point) => this.project(point));
@@ -566,7 +584,7 @@ export class Renderer {
     const { hold, surfaces } = volume;
     const [dark, mid] = PALETTE[hold.type];
     if (hold.onRoute === false) ctx.globalAlpha = .56;
-    const visible = surfaces.filter(({ normal }) => this.projection.facing(normal))
+    const visible = surfaces.filter(({ normal, points }) => this.projection.facing(normal, points[0]))
       .sort((a,b) => this.surfaceDepth(a) - this.surfaceDepth(b));
     for (const { kind, normal, points } of visible) {
       const level = .72 + .37 * Math.max(0, dot(normal, LIGHT));
@@ -651,7 +669,7 @@ export class Renderer {
     this.ctx.stroke();
   }
 
-  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number): void {
+  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number): void {
     const { rig, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
     const chest = this.project(rig.chest);
@@ -671,7 +689,8 @@ export class Renderer {
         const { start, end } = rig.bones[id];
         const tip = this.projectDepth(end);
         const padding = this.skin[id] ? 48 : id === 'head' ? 25 : id === 'pelvis' || id === 'torso' ? 18 : 7;
-        return { id, start: id === 'head' ? tip : this.projectDepth(start), end: tip, padding, layer: this.skin[id]?.layer ?? layer };
+        const limb = LIMBS.find((limb) => id.startsWith(limb));
+        return { id, limb, start: id === 'head' ? tip : this.projectDepth(start), end: tip, padding, layer: this.skin[id]?.layer ?? layer };
       }).sort((a,b) => a.layer - b.layer);
       this.parts = { rig, debug: bones, contacts, items };
     }
@@ -738,7 +757,7 @@ export class Renderer {
           }
         }
       }
-    }, now, bones);
+    }, now, moving);
     if (!bones) return;
     line(ctx, pelvis, head, 1, '#f9dc9b');
     for (const id of LIMBS) {

@@ -1,6 +1,7 @@
-import { clamp, mix } from './math.ts';
+import { clamp, distance, mix } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
-import type { WorldTarget } from './model.ts';
+import { LIMBS } from './model.ts';
+import type { Limb, LimbMap, LimbPhase, WorldTarget } from './model.ts';
 import { hitSurface, panelSurfaces } from './route-geometry.ts';
 import type { HoldVolume, Surface } from './route-geometry.ts';
 import type { WallProjection } from './wall-projection.ts';
@@ -9,12 +10,32 @@ import type { SegmentFrame } from './wall-segments.ts';
 type SceneFace = { face: Surface; owner: number };
 const EMPTY = -2;
 const WALL = -1;
-export const ACTOR_OCCLUSION = { opacity: .30, fadeMs: 175, restoreDelayMs: 200, depthEpsilon: .006, minPixels: 3 };
+export const ACTOR_OCCLUSION = { opacity: .40, fadeMs: 100, depthEpsilon: .006, minPixels: 3, motionWindowMs: 75 };
+
+export class LimbVisualMotion {
+  private last = new Map<Limb, { end: Vec3; moved: number }>();
+
+  reset(): void { this.last.clear(); }
+
+  update(states: LimbMap<{ phase: LimbPhase }>, ends: LimbMap<{ end: Vec3 }>, now: number): number {
+    let mask = 0;
+    for (const [index, limb] of LIMBS.entries()) {
+      const { end } = ends[limb];
+      const { phase } = states[limb];
+      const previous = this.last.get(limb);
+      const active = phase === 'Moving' || phase === 'Adjusting';
+      const moved = !active ? -Infinity : previous && distance(previous.end, end) > .00001 ? now : previous?.moved ?? -Infinity;
+      this.last.set(limb, { end, moved });
+      if (now - moved <= ACTOR_OCCLUSION.motionWindowMs) mask |= 1 << index;
+    }
+    return mask;
+  }
+}
 
 export function visibleFaces(projection: WallProjection, panels: readonly SegmentFrame[], rocks: readonly HoldVolume[]): SceneFace[] {
   return [...panels.flatMap((panel) => panelSurfaces(panel).map((face) => ({ face, owner: WALL }))),
     ...rocks.flatMap(({ surfaces }, owner) => surfaces.map((face) => ({ face, owner })))]
-    .filter(({ face }) => projection.facing(face.normal));
+    .filter(({ face }) => projection.facing(face.normal, face.points[0]));
 }
 
 /** One ray through the scene. A foreground wall or rock owns the ray even when it cannot be selected. */
@@ -85,10 +106,10 @@ export class ClimbDepth {
 }
 
 export type FadeSettings = typeof ACTOR_OCCLUSION;
-type Fade = { covered: boolean; from: number; to: number; start: number };
+type Fade = { from: number; to: number; start: number };
 
 export class ClimbFade {
-  private states = new Map<string, Fade>();
+  private states = new Map<Limb, Fade>();
   animating = false;
 
   readonly settings: FadeSettings;
@@ -96,17 +117,21 @@ export class ClimbFade {
 
   reset(): void { this.states.clear(); this.animating = false; }
 
-  update(id: string, covered: boolean, now: number): number {
-    let state = this.states.get(id);
-    if (!state && !covered) return 1;
-    const sample = (f: Fade) => mix(f.from, f.to, clamp((now - f.start) / this.settings.fadeMs, 0, 1));
-    if (!state || state.covered !== covered) {
-      state = { covered, from: state ? sample(state) : 1, to: covered ? this.settings.opacity : 1,
-        start: now + (covered ? 0 : this.settings.restoreDelayMs) };
-      this.states.set(id, state);
+  update(limb: Limb, moving: boolean, covered: boolean, now: number): number {
+    if (!moving) {
+      this.states.delete(limb);
+      return 1;
+    }
+    let state = this.states.get(limb);
+    const to = covered ? this.settings.opacity : 1;
+    if (!state && to === 1) return 1;
+    const sample = (f: Fade) => this.settings.fadeMs === 0 ? f.to : mix(f.from, f.to, clamp((now - f.start) / this.settings.fadeMs, 0, 1));
+    if (!state || state.to !== to) {
+      state = { from: state ? sample(state) : 1, to, start: now };
+      this.states.set(limb, state);
     }
     const opacity = sample(state);
-    if (opacity === 1 && !covered) this.states.delete(id);
+    if (opacity === 1 && !covered) this.states.delete(limb);
     else if (state.from !== state.to && now < state.start + this.settings.fadeMs) this.animating = true;
     return opacity;
   }

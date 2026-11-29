@@ -3,7 +3,9 @@ import { FixedClock } from './clock.ts';
 import { ClimbSound } from './climb-sound.ts';
 import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
 import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
-import { WALL_VIEW_LIMITS } from './wall-projection.ts';
+import { WALL_DISTANCE_LIMITS, WALL_VIEW_LIMITS } from './wall-projection.ts';
+import type { ProjectionMode } from './wall-projection.ts';
+import { ACTOR_OCCLUSION } from './climb-visibility.ts';
 import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
@@ -289,10 +291,30 @@ function field(parent: HTMLElement, key: string, name: string, value: number, mi
 }
 
 const cameraFields = get('camera-fields');
+const originalView = { ...renderer.view };
+const projectionLabel = document.createElement('label');
+const projectionMode = document.createElement('select');
+projectionMode.name = 'projectionMode';
+projectionMode.add(new Option('正交', 'orthographic'));
+projectionMode.add(new Option('透视', 'perspective'));
+projectionMode.value = originalView.mode;
+projectionMode.addEventListener('change', () => {
+  renderer.setView({ ...renderer.view, mode: projectionMode.value as ProjectionMode });
+  previewDirty = true;
+});
+projectionLabel.append('投影方式', projectionMode);
+cameraFields.append(projectionLabel);
 const knobs = [
   { key: 'yaw', title: '横向偏转 °', range: [...WALL_VIEW_LIMITS.yaw, 1], value: renderer.view.yaw, apply: (value: number) => renderer.setView({ ...renderer.view, yaw: value }) },
-  { key: 'pitch', title: '仰视 °', range: [...WALL_VIEW_LIMITS.pitch, 1], value: renderer.view.pitch, apply: (value: number) => renderer.setView({ ...renderer.view, pitch: value }) },
+  { key: 'pitch', title: '纵向俯视 °', range: [...WALL_VIEW_LIMITS.pitch, 1], value: renderer.view.pitch, apply: (value: number) => renderer.setView({ ...renderer.view, pitch: value }) },
+  { key: 'distance', title: '透视镜头距离 · m', range: [...WALL_DISTANCE_LIMITS, .5], value: renderer.view.distance,
+    apply: (value: number) => renderer.setView({ ...renderer.view, distance: value }) },
+  { key: 'limbOpacity', title: '移动肢体不透明度 %', range: [10, 100, 1], value: ACTOR_OCCLUSION.opacity * 100,
+    apply: (value: number) => renderer.setOcclusion('opacity', value / 100) },
+  { key: 'fadeMs', title: '透明过渡 · ms', range: [0, 400, 10], value: ACTOR_OCCLUSION.fadeMs,
+    apply: (value: number) => renderer.setOcclusion('fadeMs', value) },
   ...([
+    ['zoomFactor', '镜头缩放倍率', .6, 1.5, .05],
     ['subjectFraction', '人物占画面比例', .25, .65, .01], ['response', '跟随响应', 1, 14, .5],
     ['deadZoneX', '横向死区', 0, .35, .01], ['deadZoneY', '纵向死区', 0, .35, .01],
     ['lowerBias', '人物偏下比例', 0, .25, .01], ['lead', '提前观察 · s', 0, .55, .01],
@@ -313,7 +335,13 @@ const cameraInputs = knobs.map(({ key, title, range: [min, max, step], value, ap
   return input;
 });
 get('camera-defaults').addEventListener('click', () => {
-  knobs.forEach(({ value, apply }, i) => { cameraInputs[i].value = String(value); apply(value); });
+  projectionMode.value = originalView.mode;
+  renderer.setView(originalView);
+  knobs.forEach(({ key, value, apply }, i) => {
+    cameraInputs[i].value = String(value);
+    if (key !== 'yaw' && key !== 'pitch' && key !== 'distance') apply(value);
+  });
+  previewDirty = true;
 });
 text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。静态移动使用摇杆幅度。改动墙段角度从起步重置本次测试。`);
 text(get('load-reference'), `体力槽上限 ${ENERGY.max} · 参考体重 ${LOAD.baseWeight} kg · 参考重力 ${LOAD.baseGravity} U。当前阶段保留接口，未启用体力扣减或脚点脱落判定。`);

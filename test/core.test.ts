@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { Group, PerspectiveCamera, Vector3 } from 'three';
 import { ActionPlan } from '../src/action-plan.ts';
 import { Camera } from '../src/camera.ts';
-import { ClimbDepth, ClimbFade, pickVisibleHold, visibleFaces } from '../src/climb-visibility.ts';
+import { ClimbDepth, ClimbFade, LimbVisualMotion, pickVisibleHold, visibleFaces } from '../src/climb-visibility.ts';
 import { FixedClock } from '../src/clock.ts';
 import { CLIMB_INPUT, LOAD, MASS, MOVE, POSE_STAGE, WORLD } from '../src/config.ts';
 import { LimbGestures } from '../src/limb-gestures.ts';
@@ -12,8 +12,8 @@ import { contactsAtWorld, panelContact, positionQuality, wallPoint } from '../sr
 import { directionQuality, solveWrench, wallGravity } from '../src/loads.ts';
 import { add, blend, distance, dot, length, rad, scale, sub, unit, v } from '../src/math.ts';
 import type { Vec2, Vec3 } from '../src/math.ts';
-import { LIMBS } from '../src/model.ts';
-import type { Limb } from '../src/model.ts';
+import { LIMBS, limbMap } from '../src/model.ts';
+import type { Limb, LimbPhase } from '../src/model.ts';
 import { chainFor, solveLimb } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
 import { GYM_ROUTE, TEST_WALL } from '../src/test-wall.ts';
@@ -22,6 +22,7 @@ import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
 import { fitPerspective, holdSurfaceAt, holdVolume, panelSurfaces, routeLandmarks, routeVertices, traceHoldPath } from '../src/route-geometry.ts';
 import { applyRouteAngle, holdMeshGeometry } from '../src/route-preview.ts';
 import { WallProjection } from '../src/wall-projection.ts';
+import type { WallView } from '../src/wall-projection.ts';
 import { actionTier } from '../src/climb-motion.ts';
 
 const near = (a: number, b: number, epsilon = 1e-5) => assert.ok(Math.abs(a - b) <= epsilon, `${a} must equal ${b} ± ${epsilon}`);
@@ -1205,22 +1206,72 @@ test('a shared view ray and pixel depth choose the front rock and reject a farth
   assert.ok(!depth.rockPixelVisible(15,15,0));
 });
 
-test('occlusion fades per body part, retains a brief clearance and then recovers without flicker', () => {
+test('only an actually moving limb fades, with independent hand and foot transitions and immediate restoration on attachment', () => {
+  const motion = new LimbVisualMotion();
+  const phases = limbMap<{ phase: LimbPhase }>(() => ({ phase: 'Attached' }));
+  const ends = limbMap(() => ({ end: v() }));
+  const rightBit = 1 << LIMBS.indexOf('rightHand'), footBit = 1 << LIMBS.indexOf('leftFoot');
+  assert.equal(motion.update(phases, ends, 0), 0);
+  phases.rightHand.phase = 'Moving';
+  assert.equal(motion.update(phases, ends, 33), 0);
+  ends.rightHand = { end: v(.01) };
+  assert.equal(motion.update(phases, ends, 66), rightBit);
+  phases.leftFoot.phase = 'Adjusting';
+  ends.leftFoot = { end: v(-.01) };
+  assert.equal(motion.update(phases, ends, 100), rightBit | footBit);
+  phases.rightHand.phase = 'Attached';
+  assert.equal(motion.update(phases, ends, 134), footBit);
+  assert.equal(motion.update(phases, ends, 180), 0, 'the stopped foot does not stay transparent while the input is held');
+
   const fade = new ClimbFade();
-  near(fade.update('torso', true, 0), 1);
-  near(fade.update('rightHand', true, 40), 1);
-  near(fade.update('head', false, 95), 1);
-  near(fade.update('torso', true, 175), .30);
-  near(fade.update('rightHand', true, 215), .30);
-  near(fade.update('torso', false, 250), .30);
-  near(fade.update('torso', false, 445), .30);
-  near(fade.update('torso', false, 525), .60);
-  near(fade.update('rightHand', true, 525), .30);
-  const beforeReturn = fade.update('torso', false, 570);
-  near(fade.update('torso', true, 570), beforeReturn);
-  near(fade.update('torso', true, 745), .30);
-  near(fade.update('torso', false, 900), .30);
-  near(fade.update('torso', false, 1275), 1);
+  near(fade.update('rightHand', true, true, 0), 1);
+  near(fade.update('rightHand', true, true, 50), .70);
+  near(fade.update('leftFoot', true, true, 50), 1);
+  near(fade.update('rightHand', true, true, 100), .40);
+  near(fade.update('leftFoot', true, true, 100), .70);
+  for (const limb of ['leftHand','rightFoot'] as const) near(fade.update(limb, false, true, 100), 1);
+  near(fade.update('rightHand', false, true, 105), 1);
+  near(fade.update('leftFoot', true, false, 150), .40);
+  near(fade.update('leftFoot', true, false, 200), .70);
+  near(fade.update('leftFoot', true, false, 250), 1);
+});
+
+test('the fixed level-or-downward route view exposes both roof grips and preserves local input direction', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const view = new WallProjection(0, GYM_ROUTE.camera as WallView);
+  assert.ok(view.direction(v(0,1)).z > 0);
+  const target = sim.holdVolumes.find(({ id }) => id === 'R03')!;
+  const faces = visibleFaces(view, sim.wallPanels, sim.holdVolumes);
+  for (const patch of target.hold.contactPatches!.hand) {
+    const contact = panelContact(target, wallPoint(target.hold, patch.best![0]), 'rightHand')!;
+    assert.equal(pickVisibleHold(view, faces, sim.holdVolumes, view.project(contact.point))?.holdId, target.id);
+  }
+  for (const mode of ['orthographic', 'perspective'] as const) {
+    const lens = new WallProjection(0, { yaw: 35, pitch: 6, mode, distance: 9 }, v(0, 4.4, .6));
+    for (const panel of sim.wallPanels) {
+      const at = panel.at(v(.12, panel.segment.length * .6, .16));
+      const normal = v(.37, .7);
+      const local = lens.planeDirection(normal, panel.right, panel.up, at);
+      const turned = lens.direction(panel.vector(v(local.x, local.y)), at);
+      nearPoint(unit(v(turned.x, turned.y)), unit(normal), 1e-7);
+      nearPoint(lens.hitPlane(lens.project(at), at, panel.normal)!, at);
+    }
+  }
+});
+
+test('perspective scene depth agrees with a ray inside a large tilted face', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const lens = new WallProjection(0, { yaw: 35, pitch: 6, mode:'perspective', distance: 9 }, v(0, 4.4, .6));
+  const face = sim.wallPanels[1];
+  const point = face.at(v(1.3, .5));
+  const center = lens.project(point);
+  const depth = new ClimbDepth(31,31);
+  const art = (p: Vec3) => {
+    const at = lens.project(p);
+    return v(15.5 + (at.x - center.x) * 70, 15.5 - (at.y - center.y) * 70, at.z);
+  };
+  depth.rebuild(visibleFaces(lens, sim.wallPanels, []), art);
+  near(depth.depth[480], center.z);
 });
 
 test('a tapped world target keeps the exact surface contact while camera settings and viewport change', () => {
