@@ -2,9 +2,8 @@ import './styles.css';
 import { FixedClock } from './clock.ts';
 import { ClimbSound } from './climb-sound.ts';
 import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
-import { FOLLOW_CAMERA } from './camera.ts';
 import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
-import { DEFAULT_WALL_VIEW, WALL_VIEW_LIMITS } from './wall-projection.ts';
+import { WALL_VIEW_LIMITS } from './wall-projection.ts';
 import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
@@ -202,6 +201,7 @@ begin.addEventListener('click', () => {
 overview.addEventListener('click', () => { dialog.close(); setOverview(true); });
 function retry(): void {
   sim.reset();
+  input.clearTarget();
   sim.paused = false;
   hasStarted = false;
   renderer.resetTracking();
@@ -240,6 +240,7 @@ get<HTMLButtonElement>('pose-step').addEventListener('click', () => { sim.stepPo
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
 angle.addEventListener('input', () => {
   input.clearGestures();
+  input.clearTarget();
   sim.setSegmentAngle(segmentSelect.value, angle.valueAsNumber);
   reflectSegment();
   routePreview?.syncPanels(sim.wallPanels);
@@ -289,14 +290,16 @@ function field(parent: HTMLElement, key: string, name: string, value: number, mi
 
 const cameraFields = get('camera-fields');
 const knobs = [
-  { key: 'yaw', title: '横向偏转 °', range: [...WALL_VIEW_LIMITS.yaw, 1], value: DEFAULT_WALL_VIEW.yaw, apply: (value: number) => renderer.setView({ ...renderer.view, yaw: value }) },
-  { key: 'pitch', title: '仰视 °', range: [...WALL_VIEW_LIMITS.pitch, 1], value: DEFAULT_WALL_VIEW.pitch, apply: (value: number) => renderer.setView({ ...renderer.view, pitch: value }) },
+  { key: 'yaw', title: '横向偏转 °', range: [...WALL_VIEW_LIMITS.yaw, 1], value: renderer.view.yaw, apply: (value: number) => renderer.setView({ ...renderer.view, yaw: value }) },
+  { key: 'pitch', title: '仰视 °', range: [...WALL_VIEW_LIMITS.pitch, 1], value: renderer.view.pitch, apply: (value: number) => renderer.setView({ ...renderer.view, pitch: value }) },
   ...([
     ['subjectFraction', '人物占画面比例', .25, .65, .01], ['response', '跟随响应', 1, 14, .5],
     ['deadZoneX', '横向死区', 0, .35, .01], ['deadZoneY', '纵向死区', 0, .35, .01],
     ['lowerBias', '人物偏下比例', 0, .25, .01], ['lead', '提前观察 · s', 0, .55, .01],
     ['actionZoomOut', '爆发拉远比例', 0, .30, .01],
-  ] as const).map(([key, title, min, max, step]) => ({ key, title, range: [min, max, step], value: FOLLOW_CAMERA[key],
+    ['safeFraction', '取景安全比例', .70, .96, .01], ['targetRange', '目标取景范围 · m', .6, 2.5, .05],
+    ['nearbyLead', '附近岩点构图权重', 0, .35, .01],
+  ] as const).map(([key, title, min, max, step]) => ({ key, title, range: [min, max, step], value: renderer.camera.settings[key],
     apply: (value: number) => { renderer.camera.settings[key] = value; } })),
   { key: 'speed', title: '动作速度倍率', range: [.5, 1.5, .05], value: 1, apply: (value: number) => { sim.actionSpeed = value; } },
 ];
@@ -326,6 +329,7 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   const nextAbilities = Object.fromEntries(ABILITIES.map((key) => [key, abilities[key].valueAsNumber])) as Abilities;
   const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
   if (sim.reset(nextBody, nextAbilities)) {
+    input.clearTarget();
     hasStarted = false;
     setOverview(true);
     sim.say('已应用角色参数并重置姿态。', 'ok');
@@ -337,12 +341,14 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   for (const key of ABILITIES) abilities[key].value = String(DEFAULT_ABILITIES[key]);
   for (const key of bodyKeys) bodies[key].value = String(DEFAULT_BODY[key]);
   sim.reset(DEFAULT_BODY, DEFAULT_ABILITIES);
+  input.clearTarget();
   hasStarted = false;
   setOverview(true);
   text(get('profile-note'), '已恢复默认角色参数。');
 });
 
 mountHoldEditor(sim, () => {
+  input.clearTarget();
   renderer.syncRoute(sim.holdVolumes, sim.wallPanels);
   routePreview?.syncHolds(sim.holdVolumes);
   reflectHold(inspectedHold);
@@ -421,7 +427,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(directionValue, `${angleFromUp}°`);
   text(limbValue, input.activeLimb ? LIMB_LABELS[input.activeLimb] : '—');
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
-  text(holdValue, aim?.obstacle?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
+  text(holdValue, aim?.obstacle?.holdId ?? input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
   const action = input.charging ? 'DynamicCharging' : sim.actionState;
   text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : actionNames[action]);
   liveMove.setAttribute('aria-hidden', String(overviewMode || (!input.activeLimb && action !== 'FreeLimb')));
@@ -488,7 +494,6 @@ function frame(now: number): void {
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
   if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { input.prepare(now); sim.step(seconds); input.step(); });
-  if (!canvas.hidden) renderer.track(sim, elapsed);
   previewTime += elapsed;
   uiTime += elapsed;
   if (!input.activeLimb) preview = null;
@@ -499,7 +504,10 @@ function frame(now: number): void {
   }
   const view = devMode ? { ...Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])), ids: true } as Overlays
     : { bones: false, targets: !!preview, com: false, gravity: false, mass: false, contacts: false, range: !!preview };
-  if (!canvas.hidden) renderer.draw(sim, input.selected, preview, view, overviewMode);
+  if (!canvas.hidden) {
+    renderer.track(sim, elapsed, false, input.selectedTarget, preview);
+    renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget);
+  }
   else if (!portraitBlocked && !dialog.open) routePreview?.render();
   updateCharge(now);
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }

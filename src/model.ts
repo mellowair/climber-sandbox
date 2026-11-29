@@ -1,4 +1,6 @@
 import type { Vec2, Vec3 } from './math.ts';
+import type { FollowSettings } from './camera.ts';
+import type { WallView } from './wall-projection.ts';
 
 export const LIMBS = ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const;
 export type Limb = typeof LIMBS[number];
@@ -76,13 +78,15 @@ export type LimbState = {
   slipTime: number;
   impulse: number;
 };
-export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean };
+export type WorldTarget = { holdId: string; point: Vec3 };
+export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean; target?: WorldTarget };
 export type WallSegment = {
   id: string; label: string; width: number; length: number; angle: number; thickness: number;
   after?: string; origin?: Vec3; yaw?: number;
 };
 export type RouteData = {
   label: string;
+  camera?: Partial<WallView> & Partial<FollowSettings>;
   regionId?: string;
   wallAngle: number;
   bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ?: number; maxZ?: number };

@@ -3,7 +3,7 @@ import type { Vec2, Vec3 } from './math.ts';
 
 export type WallView = { yaw: number; pitch: number };
 export const DEFAULT_WALL_VIEW: WallView = { yaw: 23, pitch: 17 };
-export const WALL_VIEW_LIMITS = { yaw: [-30, 30], pitch: [0, 25] } as const;
+export const WALL_VIEW_LIMITS = { yaw: [-65, 65], pitch: [0, 34] } as const;
 
 /** Orthographic view of world metres for the segmented wall. Larger Z is nearer the camera. */
 export class WallProjection {
@@ -56,9 +56,9 @@ export class WallProjection {
     return { x: (b.y * point.x - b.x * point.y) / d, y: (a.x * point.y - a.y * point.x) / d };
   }
 
-  hitPlane(point: Vec2, origin: Vec3, normal: Vec3): Vec3 | null {
+  hitPlane(point: Vec2, origin: Vec3, normal: Vec3, tolerance = .015): Vec3 | null {
     const ray = add(scale(this.right, point.x), scale(this.up, point.y));
     const tilt = dot(this.near, normal);
-    return Math.abs(tilt) < .015 ? null : add(ray, scale(this.near, dot(sub(origin, ray), normal) / tilt));
+    return Math.abs(tilt) < tolerance ? null : add(ray, scale(this.near, dot(sub(origin, ray), normal) / tilt));
   }
 }

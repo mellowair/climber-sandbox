@@ -1,7 +1,7 @@
 import { CLIMB_INPUT, MOVE } from './config.ts';
 import { clamp01, mix, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
-import type { Limb, PlayerIntent } from './model.ts';
+import type { Limb, PlayerIntent, WorldTarget } from './model.ts';
 import { chainFor } from './rig.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { Preview, Simulation } from './simulation.ts';
@@ -9,14 +9,14 @@ import { CHARGE_ACTIONS } from './climb-motion.ts';
 
 type Source = string | number;
 type Press = { limb: Limb; source: Source; since: number };
-type Gesture = { limb: Limb; direction: Vec2; seconds: number };
+type Gesture = { limb: Limb; direction: Vec2; seconds: number; target?: WorldTarget };
 
-function intentFor(sim: Simulation, { limb, direction, seconds }: Gesture, dynamic: boolean): PlayerIntent {
+function intentFor(sim: Simulation, { limb, direction, seconds, target }: Gesture, dynamic: boolean): PlayerIntent {
   const chain = chainFor(sim.body, sim.abilities, sim.pose, limb);
   const fullTravel = MOVE.normalTravel * chain.lengths.reduce((sum, n) => sum + n, 0);
   const { tapSeconds, tapMinTravel, tapMaxTravel, chargeSeconds } = CLIMB_INPUT;
   const charge = clamp01(seconds / chargeSeconds);
-  if (dynamic) return { limb, direction, force: mix(.17, 1, charge), adjust: false, charge, dynamic };
+  if (dynamic) return { limb, direction, force: mix(.17, 1, charge), adjust: false, charge, dynamic, target };
   const precisionTime = sim.geometryOnly ? chargeSeconds * CHARGE_ACTIONS.precision : tapSeconds;
   if (seconds <= precisionTime) {
     const travel = mix(tapMinTravel, tapMaxTravel, clamp01(seconds / tapSeconds));
@@ -55,15 +55,15 @@ export class LimbGestures {
     return this.active ? clamp01(this.seconds(now) / CLIMB_INPUT.chargeSeconds) : 0;
   }
 
-  preview(sim: Simulation, direction: Vec2, now: number): Preview | null {
+  preview(sim: Simulation, direction: Vec2, now: number, lock?: WorldTarget): Preview | null {
     if (!this.active) return null;
-    const target = this.gesture(this.active.limb, direction, this.seconds(now));
+    const target = this.gesture(this.active.limb, direction, this.seconds(now), lock);
     return sim.preview(intentFor(sim, target, this.dynamic), true, true);
   }
 
-  finish(sim: Simulation, source: Source, direction: Vec2, now: number): boolean {
+  finish(sim: Simulation, source: Source, direction: Vec2, now: number, lock?: WorldTarget): boolean {
     if (this.active?.source !== source) return false;
-    const gesture = this.gesture(this.active.limb, direction, this.seconds(now));
+    const gesture = this.gesture(this.active.limb, direction, this.seconds(now), lock);
     this.active = null;
     this.queued = null;
     if (sim.phase !== 'Climbing' || sim.paused) return false;
@@ -96,8 +96,8 @@ export class LimbGestures {
     return Math.max(0, (now - this.active!.since) / 1000);
   }
 
-  private gesture(limb: Limb, direction: Vec2, seconds: number): Gesture {
-    return { limb, direction: unit(v(direction.x, direction.y), v()), seconds };
+  private gesture(limb: Limb, direction: Vec2, seconds: number, target?: WorldTarget): Gesture {
+    return { limb, direction: unit(v(direction.x, direction.y), v()), seconds, target };
   }
 
   private execute(sim: Simulation, gesture: Gesture): boolean {

@@ -76,6 +76,7 @@ function bossHold(region: Region, id: string, type: HoldType, x: number, y: numb
 
 export const GYM_ROUTE: RouteData = {
   label: '折角｜BOSS 攀爬测试',
+  camera: { yaw: 45, pitch: 20, subjectFraction: .39, response: 5.5, lowerBias: .15, safeFraction: .86 },
   wallAngle: 0,
   bounds: { minX: -GYM_SIZE.width / 2, maxX: GYM_SIZE.width / 2, minY: 0, maxY: 4.25 },
   segments: [

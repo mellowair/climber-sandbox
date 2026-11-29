@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { Group, PerspectiveCamera, Vector3 } from 'three';
 import { ActionPlan } from '../src/action-plan.ts';
 import { Camera } from '../src/camera.ts';
+import { ClimbDepth, ClimbFade, pickVisibleHold, visibleFaces } from '../src/climb-visibility.ts';
 import { FixedClock } from '../src/clock.ts';
 import { CLIMB_INPUT, LOAD, MASS, MOVE, POSE_STAGE, WORLD } from '../src/config.ts';
 import { LimbGestures } from '../src/limb-gestures.ts';
@@ -16,7 +17,7 @@ import type { Limb } from '../src/model.ts';
 import { chainFor, solveLimb } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
 import { GYM_ROUTE, TEST_WALL } from '../src/test-wall.ts';
-import { tracePanels } from '../src/wall-segments.ts';
+import { tracePanels, wallFrames } from '../src/wall-segments.ts';
 import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
 import { fitPerspective, holdSurfaceAt, holdVolume, panelSurfaces, routeLandmarks, routeVertices, traceHoldPath } from '../src/route-geometry.ts';
 import { applyRouteAngle, holdMeshGeometry } from '../src/route-preview.ts';
@@ -1175,4 +1176,86 @@ test('voluntary foot release can sway while leaving other contact points fixed',
   assert.ok(distance(old, sim.rig.centerOfMass) > .005);
   assert.ok(sim.checkCurrentPose().feasible);
   for (const id of LIMBS) if (fixed[id]) nearPoint(sim.rig.limbs[id].end, fixed[id]!);
+});
+
+test('a shared view ray and pixel depth choose the front rock and reject a farther rock behind the wall', () => {
+  const projection = new WallProjection(0, { yaw: 45, pitch: 20 });
+  const selected = v(.07, .81, .29);
+  const pixel = projection.project(selected);
+  const nearPointOnRay = projection.hitPlane(pixel, v(0,0,.41), v(0,0,1))!;
+  const format = TEST_WALL.holds[0];
+  const back = holdVolume({ ...format, id: 'back', position: selected, baseDepth: .245 });
+  const front = holdVolume({ ...format, id: 'front', position: nearPointOnRay, baseDepth: .37 });
+  const panels = wallFrames({ ...TEST_WALL, segments: [{ id:'face', label:'face', width:2, length:2, angle:0, thickness:.05, origin:v(0,0,.36) }] });
+  const visible = visibleFaces(projection, [], [back, front]);
+  assert.equal(pickVisibleHold(projection, visible, [back, front], pixel)?.holdId, 'front');
+  nearPoint(pickVisibleHold(projection, visible, [back, front], pixel)!.point, nearPointOnRay);
+  assert.equal(pickVisibleHold(projection, visibleFaces(projection, panels, [back]), [back], pixel), null);
+  const offRoute = { ...front, hold: { ...front.hold, onRoute:false } };
+  assert.equal(pickVisibleHold(projection, visibleFaces(projection, [], [back, offRoute]), [back, offRoute], pixel), null);
+  const depth = new ClimbDepth(31,31);
+  const toArt = (p: Vec3) => {
+    const at = projection.project(p);
+    return v(15.5 + (at.x - pixel.x) * 80, 15.5 - (at.y - pixel.y) * 80, at.z);
+  };
+  depth.rebuild(visible, toArt);
+  assert.ok(depth.rockPixelVisible(15,15,1) && !depth.rockPixelVisible(15,15,0));
+  near(depth.depth[480], projection.project(nearPointOnRay).z);
+  depth.rebuild(visibleFaces(projection, panels, [back]), toArt);
+  assert.ok(!depth.rockPixelVisible(15,15,0));
+});
+
+test('occlusion fades per body part, retains a brief clearance and then recovers without flicker', () => {
+  const fade = new ClimbFade();
+  near(fade.update('torso', true, 0), 1);
+  near(fade.update('rightHand', true, 40), 1);
+  near(fade.update('head', false, 95), 1);
+  near(fade.update('torso', true, 175), .30);
+  near(fade.update('rightHand', true, 215), .30);
+  near(fade.update('torso', false, 250), .30);
+  near(fade.update('torso', false, 445), .30);
+  near(fade.update('torso', false, 525), .60);
+  near(fade.update('rightHand', true, 525), .30);
+  const beforeReturn = fade.update('torso', false, 570);
+  near(fade.update('torso', true, 570), beforeReturn);
+  near(fade.update('torso', true, 745), .30);
+  near(fade.update('torso', false, 900), .30);
+  near(fade.update('torso', false, 1275), 1);
+});
+
+test('a tapped world target keeps the exact surface contact while camera settings and viewport change', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const volume = sim.holdVolumes.find(({ id }) => id === 'C02')!;
+  const point = panelContact(volume, wallPoint(volume.hold, { x: -.022,y:.004 }), 'rightHand')!.point;
+  const target = { holdId: 'C02', point };
+  const intent = { limb: 'rightHand' as const, direction: v(-1), dynamic: true, force: .92, adjust: false, target };
+  const pinned = sim.anchors();
+  const preview = sim.preview(intent, true);
+  assert.ok(preview.pose);
+  assert.equal(preview.possibleContact?.hold.id, 'C02');
+  nearPoint(preview.target, point, POSE_STAGE.contactTolerance);
+  assert.equal(sim.preview({ ...intent, force: .22 }).possibleContact, null);
+  const camera = new Camera(sim.wall.bounds, GYM_ROUTE.camera);
+  camera.follow();
+  for (const [yaw, pitch, width, height] of [[45,20,360,188],[58,22,226,140]]) {
+    const view = new WallProjection(0,{yaw,pitch});
+    camera.resize(width,height);
+    const [actor, aim] = [sim.rig.centerOfMass, point].map((p) => view.project(p));
+    camera.update(.16, actor, true,
+      { minX:Math.min(actor.x,aim.x), minY:Math.min(actor.y,aim.y)-.3, maxX:Math.max(actor.x,aim.x), maxY:Math.max(actor.y,aim.y) },
+      { referenceHeight: 1.4, velocity:v(), heading:v(), burst:.8 });
+    const pixel = camera.project(aim);
+    assert.ok(pixel.x > 0 && pixel.x < width && pixel.y > 0 && pixel.y < height);
+    const repeated = sim.preview(intent, true);
+    nearPoint(repeated.target, preview.target, POSE_STAGE.contactTolerance);
+    assert.deepEqual(repeated.pose, preview.pose);
+    assert.deepEqual(sim.anchors(), pinned);
+    assert.deepEqual(sim.posture.gravity, v(0,-1,0));
+  }
+  assert.ok(sim.execute(intent), sim.notice.text);
+  nearPoint(sim.motion!.trajectories[0].to, point, POSE_STAGE.contactTolerance);
+  for (let tick = 0; tick < 40 && sim.motion; tick++) {
+    sim.stepPose();
+    for (const limb of LIMBS.filter((id) => id !== intent.limb)) nearPoint(sim.rig.limbs[limb].end, pinned[limb]!);
+  }
 });

@@ -8,7 +8,7 @@ import type { LoadSnapshot, Support } from './loads.ts';
 import { add, blend, clamp, clamp01, distance, dot, ease, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
-import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, RouteData } from './model.ts';
+import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, RouteData, WorldTarget } from './model.ts';
 import { blendPose, boundedPose, legalPose, limitPose, searchPose } from './pose.ts';
 import type { Targets } from './pose.ts';
 import { checkPose, poseFailureText, solvePose, solvePoseTick } from './pose-solver.ts';
@@ -322,10 +322,11 @@ export class Simulation {
     return true;
   }
 
-  findContact(id: Limb, target: Vec3, adjustment: boolean, leaving: ReadonlySet<Limb> = new Set(), gap = .27): Contact | null {
+  findContact(id: Limb, target: Vec3, adjustment: boolean, leaving: ReadonlySet<Limb> = new Set(), gap = .27, holdId?: string): Contact | null {
     const locked = this.limbs[id].contact;
     const candidates = this.panels.length ? contactsAtWorld(this.volumes, id, target, gap) : contactsAt(this.wall.holds, id, target);
     return candidates.find((candidate) => {
+      if (holdId && candidate.hold.id !== holdId) return false;
       if (adjustment && candidate.hold.id !== locked?.hold.id) return false;
       return LIMBS.every((other) => {
         if (id === other || leaving.has(other)) return true;
@@ -335,6 +336,17 @@ export class Simulation {
       });
     }) ?? null;
   }
+
+  private targetOffset(id: Limb, target: WorldTarget): Vec3 {
+    const origin = this.rig.limbs[id].end;
+    const from = this.inputPanel(id);
+    const to = this.volumes.find(({ id }) => id === target.holdId)?.panel;
+    if (!from || !to) return v(target.point.x - origin.x, target.point.y - origin.y);
+    return v(to.local(target.point).x - from.local(origin).x,
+      to.start + to.local(target.point).y - from.start - from.local(origin).y);
+  }
+
+  directionToTarget(id: Limb, target: WorldTarget): Vec3 { return unit(this.targetOffset(id, target), v()); }
 
   preview(intent: PlayerIntent, execute = false, whileMoving = false): Preview {
     const plan = this.projectIntent(intent, execute, undefined, whileMoving);
@@ -349,10 +361,11 @@ export class Simulation {
   }
 
   private projectIntent(intent: PlayerIntent, execute: boolean, leaving?: ReadonlySet<Limb>, whileMoving = false): Omit<Preview, 'pose'> {
-    const { limb: id, adjust } = intent;
+    const { limb: id, adjust, target: lock } = intent;
     const chain = chainFor(this.body, this.abilities, this.pose, id);
     const origin = this.rig.limbs[id].end;
-    const localDirection = unit(v(intent.direction.x, intent.direction.y), v());
+    const offset = lock ? this.targetOffset(id, lock) : null;
+    const localDirection = unit(offset ?? v(intent.direction.x, intent.direction.y), v());
     const force = clamp01(intent.force);
     const state = this.limbs[id];
     const max = chain.lengths.reduce((sum, n) => sum + n, 0);
@@ -366,10 +379,13 @@ export class Simulation {
     const proposed = panel && local ? stripPoint(this.panels, panel.start + local.y + localDirection.y * span,
       local.x + localDirection.x * span, Math.max(local.z, .085)) : null;
     const requested = proposed?.point ?? add(origin, scale(direction, span));
-    const possibleContact = this.findContact(id, requested, adjust, leaving);
+    const atLock = lock && offset && Math.max(length(offset), distance(origin, lock.point)) <= span
+      ? this.findContact(id, lock.point, adjust, leaving, .025, lock.holdId) : null;
+    const possibleContact = lock ? atLock : this.findContact(id, requested, adjust, leaving);
+    const targetPanel = possibleContact && lock ? this.panelAt(possibleContact.point, possibleContact.hold.wallRegion) : proposed?.panel;
     const target = possibleContact?.point ?? (proposed ? proposed.panel.at({ ...proposed.panel.local(requested), z: Math.max(.13, local!.z) })
       : v(requested.x, requested.y, Math.max(0.095, mix(origin.z, this.pose.pelvis.z - MOVE.depthMovingOffset, 0.58))));
-    const normal = proposed && panel ? unit(add(panel.normal, proposed.panel.normal), panel.normal) : undefined;
+    const normal = targetPanel && panel ? unit(add(panel.normal, targetPanel.normal), panel.normal) : undefined;
     const projectedRange = Math.sqrt(Math.max(0, max * max - (chain.anchor.z - target.z) ** 2));
     let reason = '';
     if (this.phase !== 'Climbing') reason = '请重置姿态后再次出手。';
@@ -381,7 +397,7 @@ export class Simulation {
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
     else if (target.x < this.wall.bounds.minX || target.x > this.wall.bounds.maxX || target.y < this.wall.bounds.minY || target.y > this.wall.bounds.maxY) reason = '目标离开测试岩墙。';
     return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason, normal,
-      adjusting: adjust, region: proposed?.panel, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
+      adjusting: adjust, region: targetPanel, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
   }
 
   execute(intent: PlayerIntent, transition?: number): boolean {

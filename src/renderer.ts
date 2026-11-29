@@ -1,18 +1,21 @@
 import { Camera } from './camera.ts';
+import { ActorComposite } from './actor-composite.ts';
+import type { ActorPart } from './actor-composite.ts';
+import { ClimbDepth, pickVisibleHold, visibleFaces } from './climb-visibility.ts';
 import type { ClimbEvent } from './climb-events.ts';
 import { DEFAULT_WALL_VIEW, WallProjection } from './wall-projection.ts';
 import type { WallView } from './wall-projection.ts';
 import { contactOutlines, panelContact } from './holds.ts';
-import { add, blend, clamp, dot, length, rad, scale, sub, unit, v } from './math.ts';
+import { add, clamp, distance, dot, length, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import { gravityDirection } from './wall-geometry.ts';
-import type { HoldType, Limb, RouteData } from './model.ts';
+import type { HoldType, Limb, RouteData, WorldTarget } from './model.ts';
 import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
-import { hitSurface, panelSurfaces, reachPathPoint, routeLandmarks, routePad, routeVertices } from './route-geometry.ts';
+import { panelSurfaces, reachPathPoint, routeLandmarks, routePad, routeVertices } from './route-geometry.ts';
 import type { HoldVolume, RouteLandmark, Surface } from './route-geometry.ts';
-import { nearestPanel, stripAlong } from './wall-segments.ts';
+import { nearestPanel } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 
 const OUTLINE = '#26383a';
@@ -86,7 +89,7 @@ function lit(color: string, light: number): string {
 export class Renderer {
   readonly camera: Camera;
   readonly projection = new WallProjection();
-  view = { ...DEFAULT_WALL_VIEW };
+  view: WallView;
   private referenceHeight = 0;
   private volumes: readonly HoldVolume[] = [];
   private panels: readonly SegmentFrame[];
@@ -101,6 +104,10 @@ export class Renderer {
   private skin: Skin;
   private readonly route: RouteData;
   private impulses: { event: ClimbEvent; start: number }[] = [];
+  private faces: ReturnType<typeof visibleFaces> = [];
+  private depth: ClimbDepth;
+  private actor: ActorComposite;
+  private parts?: { rig: Skeleton; debug: boolean; contacts: string; items: ActorPart[] };
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[], panels: readonly SegmentFrame[], skin: Skin = {}) {
     this.canvas = canvas;
@@ -109,7 +116,9 @@ export class Renderer {
     this.panels = panels;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.ctx.imageSmoothingEnabled = false;
-    this.camera = new Camera(route.bounds);
+    const { yaw = DEFAULT_WALL_VIEW.yaw, pitch = DEFAULT_WALL_VIEW.pitch, ...follow } = route.camera ?? {};
+    this.view = { yaw, pitch };
+    this.camera = new Camera(route.bounds, follow);
     const { minX, maxX, minY, maxY } = route.bounds;
     this.scale = Math.min((TEXTURE.width - 37) / (maxX - minX), (TEXTURE.height - 30) / (maxY - minY));
     this.origin = { x: TEXTURE.width, y: TEXTURE.height };
@@ -119,13 +128,19 @@ export class Renderer {
     this.qualityLayer = document.createElement('canvas');
     this.qualityLayer.width = this.background.width;
     this.qualityLayer.height = this.background.height;
+    this.depth = new ClimbDepth(this.background.width, this.background.height);
+    this.actor = new ActorComposite(this.depth);
     this.updateHolds(volumes);
     this.resize();
   }
 
   private project(point: Vec2 | Vec3): Vec2 {
+    return this.projectDepth(point);
+  }
+
+  private projectDepth(point: Vec2 | Vec3): Vec3 {
     const at = this.projection.project(point);
-    return { x: this.origin.x + at.x * this.scale, y: this.origin.y - at.y * this.scale };
+    return { x: this.origin.x + at.x * this.scale, y: this.origin.y - at.y * this.scale, z: at.z };
   }
 
   setView(view: WallView): void {
@@ -134,7 +149,7 @@ export class Renderer {
     this.referenceHeight = 0;
   }
 
-  resetTracking(): void { this.referenceHeight = 0; this.impulses = []; this.lastFrame = undefined; }
+  resetTracking(): void { this.referenceHeight = 0; this.impulses = []; this.lastFrame = undefined; this.actor.reset(); }
 
   feedback(event: ClimbEvent): void {
     this.impulses.push({ event, start: performance.now() });
@@ -151,28 +166,23 @@ export class Renderer {
     return unit(v(point.x, point.y), v());
   }
 
-  aimAt(clientX: number, clientY: number, origin: Vec3, active?: SegmentFrame): Vec2 {
+  private screenPoint(clientX: number, clientY: number): Vec2 {
     const box = this.canvas.getBoundingClientRect();
-    const at = this.camera.unproject({ x: (clientX - box.x) * this.canvas.width / box.width,
+    return this.camera.unproject({ x: (clientX - box.x) * this.canvas.width / box.width,
       y: (clientY - box.y) * this.canvas.height / box.height });
-    let visible = -Infinity;
-    let target = active ? this.projection.hitPlane(at, origin, active.normal) ?? origin : this.projection.atDepth(at, origin.z);
-    let targetPanel: SegmentFrame | undefined;
-    for (const volume of this.volumes) for (const { points, normal } of volume.surfaces) {
-      if (!this.projection.facing(normal)) continue;
-      const point = this.projection.hitPlane(at, points[0], normal);
-      if (!point) continue;
-      const depth = this.projection.project(point).z;
-      if (depth <= visible || !hitSurface(points, normal, point)) continue;
-      visible = depth;
-      target = point;
-      targetPanel = volume.panel;
-    }
+  }
+
+  pickAt(clientX: number, clientY: number): WorldTarget | null {
+    return pickVisibleHold(this.projection, this.faces, this.volumes, this.screenPoint(clientX, clientY));
+  }
+
+  aimAt(clientX: number, clientY: number, origin: Vec3, active?: SegmentFrame): Vec2 {
+    const at = this.screenPoint(clientX, clientY);
+    const target = active ? this.projection.hitPlane(at, origin, active.normal) ?? origin : this.projection.atDepth(at, origin.z);
     const delta = sub(target, origin);
     if (!active) return this.projection.project(v(delta.x, delta.y));
     const local = sub(active.local(target), active.local(origin));
-    const along = targetPanel ? stripAlong(this.panels, targetPanel, target) - stripAlong(this.panels, active, origin) : local.y;
-    return this.projection.project(active.vector(v(local.x, along)));
+    return this.projection.project(active.vector(v(local.x, local.y)));
   }
 
   resize(): void {
@@ -190,28 +200,44 @@ export class Renderer {
     this.camera.resize(width, height);
   }
 
-  track(sim: Simulation, elapsed: number, snap = false): void {
+  track(sim: Simulation, elapsed: number, snap = false, target?: WorldTarget | null, aim?: Preview | null): void {
     const rig = sim.rig;
     const limbs = LIMBS.flatMap((id) => [rig.limbs[id].joint, rig.limbs[id].end]);
-    const body = [v(rig.head.x, rig.head.y + .18, rig.head.z), rig.pelvis, ...limbs];
-    const subject = projectedBounds(body.map((p) => this.projection.project(p)));
-    if (!this.referenceHeight) this.referenceHeight = subject.maxY - subject.minY;
+    const body = [v(rig.head.x, rig.head.y + .18, rig.head.z), rig.pelvis, ...limbs, ...Object.values(sim.anchors())];
+    const bodyScreen = body.map((p) => this.projection.project(p));
+    const bodyBounds = projectedBounds(bodyScreen);
+    if (!this.referenceHeight) this.referenceHeight = bodyBounds.maxY - bodyBounds.minY;
+    const center = this.projection.project(rig.centerOfMass);
+    const acting = sim.motion?.trajectories.map(({ to }) => to) ?? [];
+    const focus = target && distance(target.point, rig.centerOfMass) <= this.camera.settings.targetRange ? [target.point] : [];
+    if (aim?.pose && distance(aim.target, rig.centerOfMass) <= this.camera.settings.targetRange) focus.push(aim.target);
+    const subject = projectedBounds([...bodyScreen, ...[...focus, ...acting].map((p) => this.projection.project(p))]);
+    // A nearby usable next hold nudges the framing without forcing a wide zoom.
+    const nearby = this.volumes
+      .filter(({ hold, point, panel }) => hold.onRoute !== false && hold.hands && point.y > rig.chest.y &&
+        distance(point, rig.chest) < .95 && this.projection.facing(panel?.normal ?? v(0,0,1)))
+      .sort((a,b) => distance(a.point, rig.chest) - distance(b.point, rig.chest))[0];
     const velocity = this.projection.project(sim.centerVelocity);
     const action = sim.actionTelemetry;
     const heading = action.active ? this.projection.project(action.direction) : v();
-    this.camera.update(elapsed, this.projection.project(rig.centerOfMass), snap, subject,
-      { referenceHeight: this.referenceHeight, velocity, heading, burst: action.active && action.tier === 'burst' ? 1 : 0 });
+    this.camera.update(elapsed, center, snap, subject,
+      { referenceHeight: this.referenceHeight, velocity, heading, burst: action.active && action.tier === 'burst' ? 1 : 0,
+        nearby: nearby ? sub(this.projection.project(nearby.point), center) : undefined });
   }
 
   updateHolds(volumes: readonly HoldVolume[]): void {
     this.lastFrame = undefined;
     this.volumes = volumes;
     this.projection.set(this.panels.length ? 0 : this.route.wallAngle, this.view);
+    this.faces = visibleFaces(this.projection, this.panels, volumes);
+    this.depth.rebuild(this.faces, (p) => this.projectDepth(p));
+    this.actor.reset();
+    this.parts = undefined;
     const corners = routeVertices(this.panels, volumes, this.route);
     this.camera.setBounds(projectedBounds(corners.map((p) => this.projection.project(p))));
     this.rockArt.clear();
     const marks = routeLandmarks(this.route);
-    for (const volume of volumes) {
+    for (const [index, volume] of volumes.entries()) {
       const points = volume.surfaces.flatMap(({ points }) => points.map((p) => this.project(p)));
       const bounds = projectedBounds(points);
       const x = Math.floor(bounds.minX) - 3;
@@ -219,9 +245,14 @@ export class Renderer {
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(bounds.maxX) - x + 4;
       canvas.height = Math.ceil(bounds.maxY) - y + 4;
-      const ctx = canvas.getContext('2d')!;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
       ctx.translate(-x, -y);
       this.paintHold(ctx, volume, marks.get(volume.id));
+      const paint = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      for (let row = 0; row < canvas.height; row++) for (let col = 0; col < canvas.width; col++) {
+        if (!this.depth.rockPixelVisible(x + col, y + row, index)) paint.data[(row * canvas.width + col) * 4 + 3] = 0;
+      }
+      ctx.putImageData(paint, 0, 0);
       this.rockArt.set(volume, { canvas, x, y, areas: {}, label: { x: this.project(volume.point).x, y: bounds.maxY + 4 } });
     }
     for (const [canvas, paint] of [[this.background, true], [this.qualityLayer, false]] as const) {
@@ -289,7 +320,7 @@ export class Renderer {
     ctx.clip();
   }
 
-  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false): void {
+  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null): void {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
     const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.quality, view.motion, view.ids]
@@ -297,8 +328,8 @@ export class Renderer {
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 630 : 220));
-    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, sim.phase, selected, overview, !!this.impulses.length].join('|');
-    if (!this.impulses.length && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
+    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
+    if (!this.impulses.length && !this.actor.fade.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
     ctx.fillStyle = '#294039';
@@ -327,7 +358,7 @@ export class Renderer {
       ctx.restore();
       return;
     }
-    this.drawActor(sim, view.bones, !!view.ids);
+    this.drawActor(sim, view.bones, !!view.ids, now);
     this.drawFeedback(now);
     if (view.motion) {
       const trace = sim.actionTelemetry.trace;
@@ -362,6 +393,13 @@ export class Renderer {
           pixelRect(ctx, target.x, target.y - 3, 1, 7, color);
         }
       }
+    }
+    if (target && this.camera.mode === 'follow') {
+      const p = this.project(target.point);
+      ctx.strokeStyle = '#ffe2a2';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(p.x) - 3.5, Math.round(p.y) - 3.5, 7, 7);
+      pixelRect(ctx, p.x, p.y, 1, 1, '#fff4cc');
     }
     if (aim && this.camera.mode === 'follow' && sim.phase === 'Climbing') this.drawAim(aim, selected, view);
     else if (view.bones && view.range) {
@@ -613,7 +651,7 @@ export class Renderer {
     this.ctx.stroke();
   }
 
-  private drawActor(sim: Simulation, bones: boolean, names: boolean): void {
+  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number): void {
     const { rig, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
     const chest = this.project(rig.chest);
@@ -627,16 +665,19 @@ export class Renderer {
       attire[`${id}End`] = hand ? [8, '#e6b580'] : [8, '#394e50'];
     }
     const order = [...LIMBS.map((id) => `${id}Upper`), ...LIMBS.map((id) => `${id}Lower`), 'torso', 'pelvis', 'head', ...LIMBS.map((id) => `${id}End`)];
-    const actor = order.map((id, layer) => {
-      const bone = rig.bones[id];
-      const at = id === 'head' || id.endsWith('End') ? bone.end : blend(bone.start, bone.end, .5);
-      return { id, volume: undefined as HoldVolume | undefined, layer: this.skin[id]?.layer ?? layer,
-        depth: this.projection.project(at).z + (id.endsWith('End') ? .055 : 0) };
-    });
-    const rocks = volumes.map((volume) => ({ id: '', volume, layer: 0, depth: this.projection.project(volume.point).z }));
+    const contacts = LIMBS.map((id) => sim.limbs[id].contact?.style ?? '').join('/');
+    if (this.parts?.rig !== rig || this.parts.debug !== bones || this.parts.contacts !== contacts) {
+      const items = order.map((id, layer) => {
+        const { start, end } = rig.bones[id];
+        const tip = this.projectDepth(end);
+        const padding = this.skin[id] ? 48 : id === 'head' ? 25 : id === 'pelvis' || id === 'torso' ? 18 : 7;
+        return { id, start: id === 'head' ? tip : this.projectDepth(start), end: tip, padding, layer: this.skin[id]?.layer ?? layer };
+      }).sort((a,b) => a.layer - b.layer);
+      this.parts = { rig, debug: bones, contacts, items };
+    }
     ctx.save();
     this.clipWall(ctx);
-    for (const { id } of actor) {
+    for (const { id } of this.parts.items) {
       const bone = rig.bones[id];
       const width = id === 'torso' ? 22 : id === 'head' ? 16 : id === 'pelvis' ? 18 : attire[id][0] * .8;
       const a = this.project(this.wallShadow(bone.start)), b = this.project(this.wallShadow(bone.end));
@@ -649,12 +690,11 @@ export class Renderer {
       ctx.stroke();
     }
     ctx.restore();
-    for (const { id, volume } of [...actor, ...rocks].sort((a, b) => a.depth - b.depth || a.layer - b.layer)) {
-      if (volume) { ctx.globalAlpha = 1; this.hold(ctx, volume, names); continue; }
-      ctx.globalAlpha = bones ? .53 : 1;
+    for (const volume of volumes) this.hold(ctx, volume, names);
+    this.actor.draw(ctx, this.parts.items, (ctx, id) => {
       const bone = rig.bones[id];
       const sprite = this.skin[id];
-      if (sprite) { this.drawSprite(bone, sprite); continue; }
+      if (sprite) { this.drawSprite(ctx, bone, sprite); return; }
       if (id === 'torso') {
         line(ctx, pelvis, chest, 31, OUTLINE);
         line(ctx, { x: pelvis.x, y: pelvis.y - 1 }, { x: chest.x, y: chest.y + 2 }, 26, '#a85e43');
@@ -698,8 +738,7 @@ export class Renderer {
           }
         }
       }
-    }
-    ctx.globalAlpha = 1;
+    }, now, bones);
     if (!bones) return;
     line(ctx, pelvis, head, 1, '#f9dc9b');
     for (const id of LIMBS) {
@@ -713,8 +752,7 @@ export class Renderer {
     }
   }
 
-  private drawSprite(bone: Bone, sprite: Layers): void {
-    const ctx = this.ctx;
+  private drawSprite(ctx: CanvasRenderingContext2D, bone: Bone, sprite: Layers): void {
     const p = this.project(bone.start);
     const end = this.project(bone.end);
     ctx.save();
