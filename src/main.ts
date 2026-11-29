@@ -1,6 +1,4 @@
 import './styles.css';
-import { ActionPlan } from './action-plan.ts';
-import type { ActionMode } from './action-plan.ts';
 import { FixedClock } from './clock.ts';
 import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
 import { staminaRate } from './energy.ts';
@@ -27,20 +25,17 @@ const sim = new Simulation(TEST_WALL);
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall.holds);
-const force = get<HTMLInputElement>('force-range');
 const stick = get<HTMLDivElement>('stick');
-const charge = get<HTMLButtonElement>('charge');
+const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
 let previewDirty = true;
-const plan = new ActionPlan();
 const dialog = get<HTMLDialogElement>('debug-dialog');
 let overviewMode = true;
 let portraitBlocked = false;
 let hasStarted = false;
 const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused;
-const input = new InputController(sim, renderer, { stick, range: force, charge, canvas }, {
+const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons }, {
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
-  confirm: (intent, fromCharge) => fromCharge && plan.mode !== 'single' ? plan.record(sim, intent) : plan.execute(sim, intent),
 });
 
 const pause = get<HTMLButtonElement>('pause');
@@ -48,25 +43,22 @@ const reset = get<HTMLButtonElement>('reset');
 const overview = get<HTMLButtonElement>('overview');
 const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
-const record = get<HTMLButtonElement>('record');
-const clearPlan = get<HTMLButtonElement>('clear-plan');
-const planLine = get('plan-line');
-const planEntries = get('plan-entries');
-const planModes = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-mode]'));
-const adjust = get<HTMLButtonElement>('adjust');
+const sessionTitle = get('session-title');
+const sessionSummary = get('overview-summary');
 const rest = get<HTMLButtonElement>('rest');
 const release = get<HTMLButtonElement>('release');
-const execute = get<HTMLButtonElement>('execute');
-const executeActions = execute.parentElement!;
+const debugLimb = get<HTMLSelectElement>('debug-limb');
+const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   support: get<HTMLInputElement>('draw-support'), preferred: get<HTMLInputElement>('draw-preferred'), quality: get<HTMLInputElement>('draw-quality'), range: get<HTMLInputElement>('draw-range') };
 const angle = get<HTMLInputElement>('angle');
 const depth = get<HTMLInputElement>('depth');
 const autoDepth = get<HTMLButtonElement>('auto-depth');
-const selected = get('selected-limb');
 const notice = get('notice');
-const forceValue = get('force-value');
+const chargeReadout = get('charge-readout');
+const gestureHint = get('gesture-hint');
+const limbValue = get('preview-limb');
 const directionValue = get('direction-value');
 const distanceValue = get('preview-distance');
 const holdValue = get('preview-hold');
@@ -78,7 +70,6 @@ const simState = get('sim-state');
 const simTime = get('sim-time');
 const simFps = get('sim-fps');
 const globalState = get('global-state');
-const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
 const poseButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-shift]'));
 
 angle.min = String(WORLD.minWallDeg);
@@ -87,14 +78,12 @@ angle.value = String(sim.wallAngle);
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = TEST_WALL.label;
-get('overview-summary').textContent = `${sim.wall.holds.length} 个岩点 · ${TEST_WALL.label}`;
-
-for (const button of limbButtons) button.addEventListener('click', () => input.select(button.dataset.limb as Limb));
-execute.addEventListener('click', () => input.fire());
+const wallSummary = `${sim.wall.holds.length} 个岩点 · ${TEST_WALL.label}`;
 pause.addEventListener('click', () => {
   sim.paused = !sim.paused;
-  suspendTiming();
   sim.say(sim.paused ? '已暂停。可调整墙角、重心和离墙距离进行对比。' : '模拟继续。');
+  text(debugNote, sim.notice.text);
+  suspendTiming();
 });
 function setOverview(show: boolean): void {
   overviewMode = show;
@@ -106,36 +95,34 @@ function setOverview(show: boolean): void {
   suspendTiming();
 }
 begin.addEventListener('click', () => {
+  if (sim.phase === 'Ground' && !sim.reset()) return;
   hasStarted = true;
   sim.paused = false;
   setOverview(false);
   stick.focus({ preventScroll: true });
 });
-overview.addEventListener('click', () => setOverview(true));
+overview.addEventListener('click', () => { dialog.close(); setOverview(true); });
 reset.addEventListener('click', () => {
-  input.adjust = false;
-  plan.clear();
   sim.reset();
   sim.paused = false;
   hasStarted = false;
+  dialog.close();
   setOverview(true);
 });
 get<HTMLButtonElement>('debug-open').addEventListener('click', () => {
+  debugLimb.value = input.selected;
+  text(debugNote, '');
   dialog.showModal();
   suspendTiming();
 });
-get<HTMLButtonElement>('debug-close').addEventListener('click', () => dialog.close());
-dialog.addEventListener('close', suspendTiming);
-for (const button of planModes) button.addEventListener('click', () => {
-  input.clearGestures();
-  plan.setMode(button.dataset.mode as ActionMode);
-  previewDirty = true;
-});
-record.addEventListener('click', () => { plan.record(sim, input.intent()); previewDirty = true; });
-clearPlan.addEventListener('click', () => { plan.clear(); previewDirty = true; });
-adjust.addEventListener('click', () => input.toggleAdjust());
-rest.addEventListener('click', () => { sim.toggleRest(input.selected); previewDirty = true; });
-release.addEventListener('click', () => { sim.release(input.selected); input.adjust = false; previewDirty = true; });
+function closeDebug(): void {
+  dialog.close();
+  suspendTiming();
+}
+get<HTMLButtonElement>('debug-close').addEventListener('click', closeDebug);
+dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebug(); });
+rest.addEventListener('click', () => { sim.toggleRest(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
+release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
 angle.addEventListener('input', () => { sim.setWallAngle(angle.valueAsNumber); previewDirty = true; });
 depth.addEventListener('input', () => { sim.setDepth(depth.valueAsNumber / 100); previewDirty = true; });
 autoDepth.addEventListener('click', () => { sim.setDepth(null); previewDirty = true; });
@@ -185,9 +172,6 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   const nextAbilities = Object.fromEntries(ABILITIES.map((key) => [key, abilities[key].valueAsNumber])) as Abilities;
   const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
   if (sim.reset(nextBody, nextAbilities)) {
-    input.clearGestures();
-    input.adjust = false;
-    plan.clear();
     hasStarted = false;
     setOverview(true);
     sim.say('已应用角色参数并重置姿态。', 'ok');
@@ -199,8 +183,6 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   for (const key of ABILITIES) abilities[key].value = String(DEFAULT_ABILITIES[key]);
   for (const key of bodyKeys) bodies[key].value = String(DEFAULT_BODY[key]);
   sim.reset(DEFAULT_BODY, DEFAULT_ABILITIES);
-  input.adjust = false;
-  plan.clear();
   hasStarted = false;
   setOverview(true);
   text(get('profile-note'), '已恢复默认角色参数。');
@@ -246,63 +228,52 @@ const stats = {
   tension: metric('身体张力 / 横倾 / 俯仰'), unstable: metric('全身失稳值'), motion: metric('当前动作'), speed: metric('移动速度 · m/s'),
 };
 
-function updateInterface(aim: Preview, fps: number): void {
-  const selection = input.selected;
-  const limb = sim.limbs[selection];
-  if (!limb.contact && input.adjust) input.adjust = false;
-  const changing = sim.phase !== 'Climbing' || !!sim.motion || plan.running;
-  const ready = gameplayAllowed() && !changing;
-  const dual = plan.mode !== 'single';
+function updateCharge(now: number): void {
+  const progress = input.chargeProgress(now);
   for (const button of limbButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.limb === selection));
-    button.disabled = !ready;
+    const active = button.dataset.limb === input.activeLimb;
+    button.dataset.active = String(active);
+    button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
+    button.style.setProperty('--charge-angle', `${active ? progress * 360 : 0}deg`);
   }
-  text(selected, LIMB_LABELS[selection]);
+  stick.style.setProperty('--dx', `${input.direction.x * 102}%`);
+  stick.style.setProperty('--dy', `${-input.direction.y * 102}%`);
+  text(chargeReadout, input.activeLimb ? pct(progress) : '—');
+}
+
+function updateInterface(aim: Preview | null, fps: number): void {
+  const selection = input.selected;
+  const debugState = sim.limbs[debugLimb.value as Limb];
+  const changing = sim.phase !== 'Climbing' || !!sim.motion;
+  const ready = gameplayAllowed() && sim.phase === 'Climbing';
+  const ended = sim.phase === 'Ground' && !overviewMode;
+  for (const button of limbButtons) button.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
-  text(pause, sim.paused ? '继续' : '暂停');
+  text(pause, sim.paused ? '继续模拟' : '暂停模拟');
   pause.disabled = overviewMode;
   overview.setAttribute('aria-pressed', String(overviewMode));
   overview.disabled = overviewMode;
-  overviewSheet.hidden = !overviewMode;
-  text(begin, hasStarted ? '继续攀爬' : '开始攀爬');
-  adjust.setAttribute('aria-pressed', String(input.adjust));
-  rest.setAttribute('aria-pressed', String(limb.resting));
-  adjust.disabled = !ready || !limb.contact;
-  release.disabled = !ready || !limb.contact;
-  rest.disabled = !ready || limb.phase === 'Slipping';
-  execute.disabled = !ready || input.charging || (dual && !plan.ready);
-  charge.disabled = !ready;
-  force.disabled = !ready;
-  stick.setAttribute('aria-disabled', String(!gameplayAllowed()));
-  for (const button of planModes) {
-    button.setAttribute('aria-pressed', String(button.dataset.mode === plan.mode));
-    button.disabled = !ready;
-  }
-  planLine.hidden = record.hidden = !dual;
-  executeActions.dataset.dual = String(dual);
-  record.disabled = !ready || input.charging;
-  clearPlan.disabled = !ready || !plan.entries.length;
-  text(execute, dual ? (plan.mode === 'sync' ? '同步执行' : '顺序执行') : '执行');
-  const planSummary = plan.entries.map((entry) => `${LIMB_LABELS[entry.limb]} ${Math.round(entry.force * 100)}%`).join(plan.mode === 'sequence' ? ' → ' : ' + ');
-  text(planEntries, planSummary || '录入两个肢体');
-  planEntries.title = planSummary;
+  game.dataset.session = String(overviewMode || ended);
+  overviewSheet.hidden = !(overviewMode || ended);
+  text(sessionTitle, ended ? '本次攀爬结束' : '线路预览');
+  text(sessionSummary, ended ? '回到起始姿态，再试一次。' : wallSummary);
+  text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
+  rest.setAttribute('aria-pressed', String(debugState.resting));
+  rest.disabled = changing || debugState.phase === 'Slipping';
+  release.disabled = changing || sim.paused || !debugState.contact;
+  stick.setAttribute('aria-disabled', String(!ready));
+  text(gestureHint, input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲` : '短按微调 · 按住蓄力，松开出手');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
-  const currentForce = Math.round(input.force * 100);
-  if (force.valueAsNumber !== currentForce) force.value = String(currentForce);
-  text(forceValue, `${currentForce}%`);
-  charge.dataset.active = String(input.charging);
-  text(charge, input.charging ? (dual ? '松开录入' : '松开执行') : '蓄力');
   const angleFromUp = Math.round((deg(Math.atan2(input.direction.x, input.direction.y)) + 360) % 360) % 360;
   text(directionValue, `${angleFromUp}°`);
-  stick.style.setProperty('--dx', `${input.direction.x * 102}%`);
-  stick.style.setProperty('--dy', `${-input.direction.y * 102}%`);
-  text(distanceValue, overviewMode ? '—' : `${Math.round(aim.distance * 100)} cm`);
-  text(holdValue, overviewMode ? '—' : aim.possibleContact?.hold.id ?? '—');
-  text(statusValue, overviewMode ? '预览' : sim.motion ? '动作中' : aim.pose ? '可达' : '受限');
-  statusValue.dataset.tone = overviewMode || aim.pose || sim.motion ? 'normal' : 'warn';
-  statusValue.title = aim.reason || '根据当前接触求解姿态';
+  text(limbValue, input.activeLimb ? LIMB_LABELS[input.activeLimb] : '—');
+  text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
+  text(holdValue, aim?.possibleContact?.hold.id ?? '—');
+  text(statusValue, overviewMode ? '预览' : aim ? sim.motion ? '待接续' : aim.pose ? '可达' : '受限' : sim.motion ? '动作中' : '—');
+  statusValue.dataset.tone = aim && !aim.pose && !sim.motion ? 'warn' : 'normal';
+  statusValue.title = aim?.reason ?? '';
   text(notice, sim.notice.text);
   notice.dataset.tone = sim.notice.level;
   const currentAngle = sim.wallAngle;
@@ -356,8 +327,7 @@ function updateInterface(aim: Preview, fps: number): void {
   text(stats.speed, vector(sim.kinematics.velocity));
 }
 
-let preview = sim.preview(input.intent());
-let queued: { limb: Limb; preview: Preview; order: number | null }[] = [];
+let preview: Preview | null = null;
 let last: number | undefined;
 let fps = 0;
 let uiTime = 0;
@@ -367,7 +337,9 @@ function suspendTiming(): void {
   last = undefined;
   clock.clear();
   input.clearGestures();
+  preview = null;
   previewDirty = true;
+  updateCharge(performance.now());
   updateInterface(preview, fps);
 }
 document.addEventListener('visibilitychange', suspendTiming);
@@ -383,19 +355,19 @@ function frame(now: number): void {
   last = now;
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
-  input.update(now);
-  if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { sim.step(seconds); plan.step(sim); });
+  if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { sim.step(seconds); input.step(); });
   renderer.track(sim.rig, elapsed);
   previewTime += elapsed;
   uiTime += elapsed;
-  if (previewTime > (previewDirty ? 0.036 : 0.14)) {
-    preview = sim.preview(input.intent());
-    queued = plan.entries.map((intent, index) => ({ limb: intent.limb, preview: sim.preview(intent), order: plan.mode === 'sequence' ? index + 1 : null }));
+  if (!input.activeLimb) preview = null;
+  else if (previewDirty || previewTime > 0.036) {
+    preview = input.preview(now);
     previewDirty = false;
     previewTime = 0;
   }
   const view = Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])) as Overlays;
-  renderer.draw(sim, input.selected, preview, view, queued);
+  renderer.draw(sim, input.selected, preview, view);
+  updateCharge(now);
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
   requestAnimationFrame(frame);
 }

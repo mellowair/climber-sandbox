@@ -145,7 +145,7 @@ export class Renderer {
     quality.globalAlpha = 1;
   }
 
-  draw(sim: Simulation, selected: Limb, aim: Preview, view: Overlays, queued: readonly { limb: Limb; preview: Preview; order: number | null }[]): void {
+  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays): void {
     const ctx = this.ctx;
     ctx.fillStyle = '#655e50';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -156,25 +156,13 @@ export class Renderer {
     ctx.scale(ratio, ratio);
     ctx.drawImage(this.background, 0, 0);
     if (view.quality) ctx.drawImage(this.qualityLayer, 0, 0);
-    if (this.camera.mode === 'follow' && sim.phase === 'Climbing' && !sim.motion) {
-      this.drawAim(aim, selected, view);
-      if (view.targets) for (const { limb, preview, order } of queued) {
-        const at = this.project(preview.target);
-        const color = LIMB_COLOR[limb];
-        pixelRect(ctx, at.x - 4, at.y - 4, 8, 1, color);
-        pixelRect(ctx, at.x - 4, at.y + 3, 8, 1, color);
-        pixelRect(ctx, at.x - 4, at.y - 3, 1, 6, color);
-        pixelRect(ctx, at.x + 3, at.y - 3, 1, 6, color);
-        if (order) label(ctx, String(order), { x: at.x + 8, y: at.y - 6 }, OUTLINE);
-      }
-    }
     this.drawActor(sim.rig, view.bones);
     if (view.preferred) for (const hold of sim.wall.holds) this.arrow(this.project(hold.position), hold.preferredDirection, 15, '#553b71');
     for (const id of LIMBS) {
       const state = sim.limbs[id];
       const p = this.project(sim.rig.limbs[id].end);
       const color = state.phase === 'Slipping' ? '#f45342' : LIMB_COLOR[id];
-      if ((id === selected && this.camera.mode === 'follow') || state.phase === 'Slipping') {
+      if ((aim && id === selected && this.camera.mode === 'follow') || state.phase === 'Slipping') {
         pixelRect(ctx, p.x - 5, p.y - 5, 10, 1, color);
         pixelRect(ctx, p.x - 5, p.y + 4, 10, 1, color);
         pixelRect(ctx, p.x - 5, p.y - 4, 1, 8, color);
@@ -190,6 +178,7 @@ export class Renderer {
       }
       if (view.support && state.contact) this.arrow(this.project(state.contact.point), sim.loads.forces[id], Math.min(53, 9 + length(sim.loads.forces[id]) * 0.68), '#1d5750');
     }
+    if (aim && this.camera.mode === 'follow' && sim.phase === 'Climbing') this.drawAim(aim, selected, view);
     if (view.com) {
       const mass = this.project(sim.rig.centerOfMass);
       pixelRect(ctx, mass.x - 5, mass.y, 11, 1, OUTLINE);

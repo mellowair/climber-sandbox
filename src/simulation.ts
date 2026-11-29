@@ -18,7 +18,7 @@ export type Preview = {
 };
 
 type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number };
-type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number };
+type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number; transition?: number };
 export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
 
 export class Simulation {
@@ -188,8 +188,8 @@ export class Simulation {
     }) ?? null;
   }
 
-  preview(intent: PlayerIntent, execute = false): Preview {
-    const plan = this.projectIntent(intent, execute);
+  preview(intent: PlayerIntent, execute = false, whileMoving = false): Preview {
+    const plan = this.projectIntent(intent, execute, undefined, whileMoving);
     if (plan.reason) return { ...plan, pose: null };
     const pose = searchPose(this.pose, this.body, this.abilities, this.anchors(intent.limb), { [intent.limb]: plan.target }, sub(plan.target, plan.origin), this.depthTarget());
     return { ...plan, pose, reason: pose ? '' : '现有支撑和关节限制下，该目标不可达。' };
@@ -199,7 +199,7 @@ export class Simulation {
     return contact.hold.id !== otherContact.hold.id || (isHand(id) && isHand(other) && contact.hold.match && distance(contact.point, otherContact.point) >= MOVE.minSeparation);
   }
 
-  private projectIntent(intent: PlayerIntent, execute: boolean, leaving?: ReadonlySet<Limb>): Omit<Preview, 'pose'> {
+  private projectIntent(intent: PlayerIntent, execute: boolean, leaving?: ReadonlySet<Limb>, whileMoving = false): Omit<Preview, 'pose'> {
     const { limb: id, adjust } = intent;
     const chain = chainFor(this.body, this.abilities, this.pose, id);
     const origin = this.rig.limbs[id].end;
@@ -216,17 +216,17 @@ export class Simulation {
     const projectedRange = Math.sqrt(Math.max(0, max * max - (chain.anchor.z - target.z) ** 2));
     let reason = '';
     if (this.phase !== 'Climbing') reason = '请重置姿态后再次出手。';
-    else if (this.motion) reason = '等待当前动作完成。';
+    else if (this.motion && !whileMoving) reason = '等待当前动作完成。';
     else if (state.phase === 'Slipping') reason = '这个肢体正在脱落。';
     else if (state.stamina < MOVE.minStamina) reason = '该肢体体力不足。';
     else if (force < MOVE.minForce || length(direction) < MOVE.stickDeadzone) reason = '先设置方向和力度。';
     else if (adjust && !state.contact) reason = '微调需要已有接触。';
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
     else if (target.x < WORLD.minX || target.x > WORLD.maxX || target.y < WORLD.minY || target.y > WORLD.maxY) reason = '目标离开测试岩墙。';
-    return { origin, target, direction, distance: travel, possibleContact, fromRoot: chain.anchor, projectedRange, reason };
+    return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason };
   }
 
-  execute(intent: PlayerIntent): boolean {
+  execute(intent: PlayerIntent, transition?: number): boolean {
     const id = intent.limb;
     const state = this.limbs[id];
     if (this.paused) { this.say('继续模拟后才能执行动作。', 'warn'); return false; }
@@ -237,7 +237,7 @@ export class Simulation {
       return false;
     }
     if (!intent.adjust && state.contact && this.supports().length <= 1) { this.say('静态换点需要保留其他支撑。可先移动自由肢体。', 'warn'); return false; }
-    this.startMotion(plan.pose, [[intent, plan]]);
+    this.startMotion(plan.pose, [[intent, plan]], transition);
     this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}出手，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
     return true;
   }
@@ -275,9 +275,9 @@ export class Simulation {
     return true;
   }
 
-  private startMotion(pose: Pose, commands: readonly (readonly [PlayerIntent, Omit<Preview, 'pose'>])[]): void {
+  private startMotion(pose: Pose, commands: readonly (readonly [PlayerIntent, Omit<Preview, 'pose'>])[], transition?: number): void {
     const prepared = commands.map(([intent, plan]) => this.beginTrajectory(intent, plan));
-    this.motion = { start: this.pose, end: pose, elapsed: 0,
+    this.motion = { start: this.pose, end: pose, elapsed: 0, transition,
       duration: Math.max(...prepared.map(({ duration }) => duration)), trajectories: prepared.map(({ trajectory }) => trajectory) };
   }
 
@@ -434,7 +434,7 @@ export class Simulation {
     const motion = this.motion!;
     motion.elapsed += dt;
     const progress = clamp01(motion.elapsed / motion.duration);
-    const blendValue = ease(progress);
+    const blendValue = motion.transition === undefined ? ease(progress) : easedMotion(motion.elapsed, motion.duration, motion.transition);
     const targets = this.anchors();
     for (const trajectory of motion.trajectories) delete targets[trajectory.id];
     const candidatePose = limitPose(this.pose, blendPose(motion.start, motion.end, blendValue), this.body, this.abilities, targets).pose;
@@ -517,3 +517,13 @@ export class Simulation {
 }
 
 const RIGID_CONTACT_EPSILON = 1e-7;
+
+function easedMotion(elapsed: number, duration: number, transition: number): number {
+  const span = clamp(transition, 0, duration / 2);
+  const t = clamp(elapsed, 0, duration);
+  if (span === 0) return t / duration;
+  const area = duration - span;
+  if (t < span) return t * t / (2 * span * area);
+  if (t > duration - span) return 1 - (duration - t) ** 2 / (2 * span * area);
+  return (t - span / 2) / area;
+}

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { ActionPlan } from '../src/action-plan.ts';
 import { Camera } from '../src/camera.ts';
 import { FixedClock } from '../src/clock.ts';
-import { LOAD, MASS, MOVE, WORLD } from '../src/config.ts';
+import { CLIMB_INPUT, LOAD, MASS, MOVE, WORLD } from '../src/config.ts';
+import { LimbGestures } from '../src/limb-gestures.ts';
 import { loadRate, staminaRate } from '../src/energy.ts';
 import { positionQuality, wallPoint } from '../src/holds.ts';
 import { directionQuality, solveWrench, wallGravity } from '../src/loads.ts';
@@ -421,4 +422,118 @@ test('landscape: sequence starts the second recorded intent after the first come
   }
   assert.ok(reachedSecond);
   assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F04');
+});
+
+function chargeFor(sim: Simulation, limb: Limb, target: Vec3): number {
+  const force = aimAt(sim, limb, target).force;
+  const reach = chainFor(sim.body, sim.abilities, sim.pose, limb).lengths.reduce((a, b) => a + b, 0) * MOVE.normalTravel;
+  const base = CLIMB_INPUT.tapMaxTravel / reach;
+  return 1000 * (CLIMB_INPUT.tapSeconds + (force - base) / (1 - base) * (CLIMB_INPUT.chargeSeconds - CLIMB_INPUT.tapSeconds));
+}
+
+test('five controls: hold preview tracks direction and duration and release captures one action', () => {
+  const sim = make();
+  const input = new LimbGestures();
+  const id = 'rightHand';
+  const hold = TEST_WALL.holds.find((item) => item.id === 'C02')!;
+  const intent = aimAt(sim, id, hold.position);
+  assert.ok(input.begin(id, 17, 100));
+  assert.equal(input.begin('leftFoot', 18, 105), false);
+  assert.ok(input.progress(400) > 0);
+  near(input.progress(1300), 1);
+  const early = input.preview(sim, v(-1, 0), 170)!;
+  const duration = chargeFor(sim, id, hold.position);
+  const late = input.preview(sim, intent.direction, 100 + duration)!;
+  assert.ok(late.distance > early.distance + .2);
+  assert.ok(early.target.x < early.origin.x && late.target.x > late.origin.x);
+  assert.equal(late.possibleContact?.hold.id, 'C02');
+  assert.equal(input.finish(sim, 18, intent.direction, 100 + duration), false);
+  assert.ok(input.finish(sim, 17, intent.direction, 100 + duration));
+  assert.equal(sim.motion!.transition, CLIMB_INPUT.transitionSeconds);
+  assert.equal(input.finish(sim, 17, intent.direction, 110 + duration), false);
+  advance(sim, .7);
+  assert.equal(sim.limbs[id].contact?.hold.id, 'C02');
+  nearPoint(sim.limbs[id].contact!.point, hold.position);
+});
+
+test('five controls: repeat short taps on one limb keep its hold and the other anchors', () => {
+  const sim = make();
+  const input = new LimbGestures();
+  const id = 'rightHand';
+  const before = sim.limbs[id].contact!.point;
+  const pinned = sim.anchors(id);
+  assert.ok(input.begin(id, 'Digit2', 0));
+  assert.ok(input.finish(sim, 'Digit2', v(1), 55));
+  assert.equal(sim.limbs[id].phase, 'Adjusting');
+  sim.step(1 / 30);
+  assert.ok(input.begin(id, 'Digit2', 140));
+  assert.ok(input.finish(sim, 'Digit2', v(-1), 195));
+  assert.equal(input.pendingLimb, id);
+  let startedTwice = false;
+  for (let i = 0; i < 28; i++) {
+    sim.step(1 / 30);
+    input.step(sim);
+    if (!input.pendingLimb && sim.motion) startedTwice = true;
+    assert.equal(sim.limbs[id].contact?.hold.id, 'J02');
+    for (const other of LIMBS) if (other !== id) nearPoint(sim.rig.limbs[other].end, pinned[other]!);
+  }
+  assert.ok(startedTwice);
+  nearPoint(sim.limbs[id].contact!.point, before);
+});
+
+test('five controls: a buffered move starts on the first available tick and consumes only the latest input', () => {
+  const sim = make();
+  const input = new LimbGestures();
+  const hold = TEST_WALL.holds.find((item) => item.id === 'C02')!;
+  const intent = aimAt(sim, 'rightHand', hold.position);
+  const finishAt = chargeFor(sim, 'rightHand', hold.position);
+  input.begin('rightHand', 1, 0);
+  assert.ok(input.finish(sim, 1, intent.direction, finishAt));
+  const first = sim.motion;
+  const leftFoot = sim.limbs.leftFoot.contact!.point;
+  input.begin('leftFoot', 2, finishAt + 20);
+  assert.ok(input.finish(sim, 2, v(1), finishAt + 65));
+  input.begin('rightFoot', 3, finishAt + 100);
+  const captured = { x: -1, y: 0 };
+  assert.ok(input.finish(sim, 3, captured, finishAt + 145));
+  captured.x = 1;
+  assert.equal(input.pendingLimb, 'rightFoot');
+  for (let i = 0; i < 20 && sim.motion === first; i++) {
+    sim.step(1 / 30);
+    input.step(sim);
+  }
+  assert.equal(sim.motion?.elapsed, 0);
+  assert.equal(sim.motion?.trajectories[0].id, 'rightFoot');
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'C02');
+  assert.equal(input.pendingLimb, null);
+  advance(sim, .7);
+  for (let i = 0; i < 3; i++) input.step(sim);
+  assert.equal(sim.motion, null);
+  nearPoint(sim.limbs.leftFoot.contact!.point, leftFoot);
+  assert.ok(sim.limbs.rightFoot.contact!.point.x < .42);
+});
+
+test('five controls: cancel, expire, or reject once and accept the next deliberate press', () => {
+  const sim = make();
+  const input = new LimbGestures();
+  input.begin('rightHand', 5, 0);
+  input.cancel(5);
+  assert.equal(input.finish(sim, 5, v(1), 500), false);
+  assert.equal(sim.motion, null);
+  input.begin('rightHand', 6, 600);
+  assert.equal(input.finish(sim, 6, v(Math.sqrt(3) / 2, .5), 2000), false);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'J02');
+  input.begin('rightHand', 7, 2050);
+  assert.ok(input.finish(sim, 7, v(1), 2100));
+  input.begin('leftFoot', 8, 2150);
+  assert.ok(input.finish(sim, 8, v(1), 2200));
+  sim.time += CLIMB_INPUT.bufferSeconds + .01;
+  input.step(sim);
+  assert.equal(input.pendingLimb, null);
+  input.begin('rightFoot', 9, 2220);
+  input.clear();
+  assert.equal(input.finish(sim, 9, v(1), 2400), false);
+  advance(sim, .4);
+  assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'F01');
+  assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F02');
 });

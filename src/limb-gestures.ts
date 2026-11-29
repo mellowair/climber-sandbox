@@ -1,0 +1,94 @@
+import { CLIMB_INPUT, MOVE } from './config.ts';
+import { clamp01, mix, unit, v } from './math.ts';
+import type { Vec2 } from './math.ts';
+import type { Limb, PlayerIntent } from './model.ts';
+import { chainFor } from './rig.ts';
+import { LIMB_LABELS } from './simulation.ts';
+import type { Preview, Simulation } from './simulation.ts';
+
+type Source = string | number;
+type Press = { limb: Limb; source: Source; since: number };
+type Gesture = { limb: Limb; direction: Vec2; seconds: number };
+
+function intentFor(sim: Simulation, { limb, direction, seconds }: Gesture): PlayerIntent {
+  const chain = chainFor(sim.body, sim.abilities, sim.pose, limb);
+  const fullTravel = MOVE.normalTravel * chain.lengths.reduce((sum, n) => sum + n, 0);
+  const { tapSeconds, tapMinTravel, tapMaxTravel, chargeSeconds } = CLIMB_INPUT;
+  if (seconds <= tapSeconds) {
+    const travel = mix(tapMinTravel, tapMaxTravel, clamp01(seconds / tapSeconds));
+    const origin = sim.rig.limbs[limb].end;
+    const target = v(origin.x + direction.x * travel, origin.y + direction.y * travel, origin.z);
+    const adjust = sim.findContact(limb, target, true) !== null;
+    return { limb, direction, force: clamp01(travel / (adjust ? MOVE.adjustmentTravel : fullTravel)), adjust };
+  }
+  const ramp = clamp01((seconds - tapSeconds) / Math.max(0.001, chargeSeconds - tapSeconds));
+  return { limb, direction, force: mix(clamp01(tapMaxTravel / fullTravel), 1, ramp), adjust: false };
+}
+
+export class LimbGestures {
+  selected: Limb = 'rightHand';
+  active: Press | null = null;
+  private queued: { gesture: Gesture; expiresAt: number } | null = null;
+
+  get pendingLimb(): Limb | null { return this.queued?.gesture.limb ?? null; }
+
+  begin(limb: Limb, source: Source, now: number): boolean {
+    if (this.active) return false;
+    this.selected = limb;
+    this.active = { limb, source, since: now };
+    return true;
+  }
+
+  progress(now: number): number {
+    return this.active ? clamp01(this.seconds(now) / CLIMB_INPUT.chargeSeconds) : 0;
+  }
+
+  preview(sim: Simulation, direction: Vec2, now: number): Preview | null {
+    if (!this.active) return null;
+    const target = this.gesture(this.active.limb, direction, this.seconds(now));
+    return sim.preview(intentFor(sim, target), true, true);
+  }
+
+  finish(sim: Simulation, source: Source, direction: Vec2, now: number): boolean {
+    if (this.active?.source !== source) return false;
+    const gesture = this.gesture(this.active.limb, direction, this.seconds(now));
+    this.active = null;
+    this.queued = null;
+    if (sim.phase !== 'Climbing' || sim.paused) return false;
+    if (!sim.motion) return this.execute(sim, gesture);
+    this.queued = { gesture, expiresAt: sim.time + CLIMB_INPUT.bufferSeconds };
+    sim.say(`${LIMB_LABELS[gesture.limb]}已缓冲，当前动作结束后接续。`);
+    return true;
+  }
+
+  cancel(source?: Source): void {
+    if (source === undefined || this.active?.source === source) this.active = null;
+  }
+
+  clear(): void { this.cancel(); this.queued = null; }
+
+  step(sim: Simulation): void {
+    if (sim.phase !== 'Climbing') { this.clear(); return; }
+    const next = this.queued;
+    if (!next || sim.paused) return;
+    if (sim.time > next.expiresAt) {
+      this.queued = null;
+      sim.say('缓冲动作已过期，可以再次按下肢体按钮。');
+    } else if (!sim.motion) {
+      this.queued = null;
+      this.execute(sim, next.gesture);
+    }
+  }
+
+  private seconds(now: number): number {
+    return Math.max(0, (now - this.active!.since) / 1000);
+  }
+
+  private gesture(limb: Limb, direction: Vec2, seconds: number): Gesture {
+    return { limb, direction: unit(v(direction.x, direction.y), v()), seconds };
+  }
+
+  private execute(sim: Simulation, gesture: Gesture): boolean {
+    return sim.execute(intentFor(sim, gesture), CLIMB_INPUT.transitionSeconds);
+  }
+}

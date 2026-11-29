@@ -13,7 +13,7 @@
       <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢体力"></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
-        <div class="hud-buttons"><button id="overview" aria-pressed="true">全墙</button><button id="pause" aria-pressed="false">暂停</button><button id="reset">重置</button><button id="debug-open">调试</button></div>
+        <div class="hud-buttons"><button id="debug-open">调试</button></div>
       </div>
     </header>
 
@@ -21,6 +21,7 @@
       <section class="aim-zone pane" aria-labelledby="aim-title">
         <div class="zone-heading"><h2 id="aim-title">方向</h2><output id="direction-value">34°</output></div>
         <div class="preview-readout" aria-label="动作预览">
+          <div><span>肢体</span><strong id="preview-limb">—</strong></div>
           <div><span>移动</span><strong id="preview-distance">—</strong></div>
           <div><span>岩点</span><strong id="preview-hold">—</strong></div>
           <div><span>姿态</span><strong id="preview-status">预览</strong></div>
@@ -36,29 +37,16 @@
       </section>
 
       <section class="action-zone pane" aria-labelledby="controls-title">
-        <div class="zone-heading"><h2 id="controls-title">动作</h2><span id="selected-limb">右手</span></div>
-        <div class="limb-choice" role="group" aria-label="选择肢体">
-          <button data-limb="leftHand" aria-pressed="false"><i class="limb-dot"></i>左手 <kbd>1</kbd></button>
-          <button data-limb="rightHand" aria-pressed="true"><i class="limb-dot"></i>右手 <kbd>2</kbd></button>
-          <button data-limb="leftFoot" aria-pressed="false"><i class="limb-dot"></i>左脚 <kbd>3</kbd></button>
-          <button data-limb="rightFoot" aria-pressed="false"><i class="limb-dot"></i>右脚 <kbd>4</kbd></button>
+        <div class="zone-heading"><h2 id="controls-title">肢体</h2><output id="charge-readout" aria-label="蓄力进度">—</output></div>
+        <div class="limb-choice" role="group" aria-label="按住肢体蓄力，松开发力">
+          <button class="limb-button" type="button" data-limb="leftHand" disabled><span>左手 <kbd>1</kbd></span></button>
+          <button class="limb-button" type="button" data-limb="rightHand" disabled><span>右手 <kbd>2</kbd></span></button>
+          <button class="limb-button" type="button" data-limb="leftFoot" disabled><span>左脚 <kbd>3</kbd></span></button>
+          <button class="limb-button" type="button" data-limb="rightFoot" disabled><span>右脚 <kbd>4</kbd></span></button>
         </div>
-        <div class="force-section">
-          <label class="field-label" for="force-range">力度 <output id="force-value">45%</output></label>
-          <input id="force-range" type="range" min="0" max="100" step="1" value="45">
-        </div>
-        <div class="plan-modes" role="group" aria-label="动作模式">
-          <button data-mode="single" aria-pressed="true">单肢</button><button data-mode="sync" aria-pressed="false">同步</button><button data-mode="sequence" aria-pressed="false">顺序</button>
-        </div>
-        <div class="plan-line" id="plan-line" hidden><output id="plan-entries" aria-live="polite"></output><button id="clear-plan" type="button">清空</button></div>
-        <div class="execute-actions">
-          <button id="charge" class="charge" type="button">蓄力</button><button id="record" type="button" hidden>录入</button><button id="execute" class="primary" type="button">执行</button>
-        </div>
-        <div class="mode-actions">
-          <button id="adjust" aria-pressed="false">微调</button><button id="rest" aria-pressed="false">恢复</button><button id="release" class="danger">释放</button>
-        </div>
+        <p class="gesture-hint" id="gesture-hint">短按微调 · 按住蓄力，松开出手</p>
         <div class="overview-sheet" id="overview-sheet">
-          <strong>线路预览</strong><span id="overview-summary">完整测试岩墙</span><button id="begin" class="primary" type="button">开始攀爬</button>
+          <strong id="session-title">线路预览</strong><span id="overview-summary">完整测试岩墙</span><button id="begin" class="primary" type="button">开始攀爬</button>
         </div>
       </section>
     </div>
@@ -70,7 +58,12 @@
 
   <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
     <header class="debug-header"><h2 id="debug-title">攀岩调试</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
-    <p class="keyboard">1–4 选肢体 · 方向键瞄准 · 空格蓄力 · Enter 执行</p>
+    <p class="keyboard">方向键瞄准 · 按住 1–4 蓄力 · 松开出手</p>
+    <div class="debug-actions">
+      <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="reset" type="button">重置姿态</button>
+      <label for="debug-limb">调试肢体</label><select id="debug-limb"><option value="leftHand">左手</option><option value="rightHand" selected>右手</option><option value="leftFoot">左脚</option><option value="rightFoot">右脚</option></select>
+      <button id="rest" type="button" aria-pressed="false">恢复标记</button><button id="release" type="button" class="danger">释放接触</button><span id="debug-action-note" role="status"></span>
+    </div>
     <section class="card telemetry" aria-labelledby="effort-title">
       <header class="card-header"><h2 id="effort-title">四肢负荷</h2></header>
       <div id="limb-details" class="limb-details"></div>

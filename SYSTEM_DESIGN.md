@@ -28,6 +28,7 @@ flowchart LR
 | `simulation.ts` | 推进姿态、肢体状态、手脚绑定、失稳与掉落，提供独立身体调整及岩点编辑入口 |
 | `clock.ts` | 固定步长及中断缓冲。渲染帧率不参与计算公式 |
 | `input.ts` | Pointer Events、摇杆、力度、蓄力、鼠标及键盘，形成单次玩家意图 |
+| `limb-gestures.ts` | 蓄力和短按判定、松手快照、单槽输入缓冲、动作结束后重新求解 |
 | `action-plan.ts` | 记录两个肢体意图，管理同步启动和顺序队列 |
 | `camera.ts`、`landscape.ts` | 世界到视口的投影、全墙预览、平滑跟随、缩放观察接口和手机转屏状态 |
 | `main.ts`、`hold-editor.ts` | 配置控件、模拟调度、调试数值和测试期间的岩点编辑 |
@@ -39,7 +40,7 @@ flowchart LR
 
 角色阶段为 `Climbing`、`Falling`、`Ground`。肢体独立处于 `Attached`、`Free`、`Moving`、`Adjusting`、`Slipping`，`resting` 单独保存。普通换点先解除旧接触，精细调整在当前岩点内部移动并降低支撑。达到失稳阈值时移除接触，`Slipping` 用于表现脱离后的短暂过渡。
 
-`PlayerIntent` 携带独立的肢体、方向、力度和微调模式。计划器保存两个肢体的意图。同步时先检查留存支撑和落点间距，再为两个目标搜索共同姿态。`Motion.trajectories` 同时起步并按最长的原动作时长推进。顺序时第一项到位后，第二项使用当时的实际姿态单独求解。`kinematics` 提供速度、方向、横倾角速度、剩余惯性、冲击、腾空及动作时间数据，供动态动作接入。
+`PlayerIntent` 携带肢体、松手方向、力度和微调判定。主操作由 `LimbGestures` 按输入来源记录一个按压。松手先清除该按压，再直接执行或覆盖唯一缓冲位。动作结束的同一计算步清除并尝试缓冲指令。同步和顺序依旧由 `ActionPlan` 与 `Motion.trajectories` 提供底层扩展入口。`kinematics` 提供速度、方向、横倾角速度、剩余惯性、冲击、腾空及动作时间数据。
 
 ## 视口与触屏
 

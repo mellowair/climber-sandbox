@@ -31,10 +31,15 @@ export const POSE = {
 export const MOVE = {
   minForce: 0.018, normalTravel: 1, adjustmentTravel: 0.098, minDuration: 0.19, maxDuration: 0.55,
   adjustmentDuration: 0.30, adjustmentSupport: 0.51, adjustmentCost: 1.45, adjustmentMissCost: 0.55,
-  chargeSeconds: 1.22, overshootStarts: 0.76, overshoot: 0.065, impulseStart: 0.70, impulse: 13,
+  overshootStarts: 0.76, overshoot: 0.065, impulseStart: 0.70, impulse: 13,
   impulseDamping: 5.5, handCost: 4.8, footCost: 3.2, minSeparation: 0.062, stickDeadzone: 0.10,
   depthMovingOffset: 0.05, minStamina: 1.1,
   costBase: 0.18, costExponent: 1.46, costCoordination: [1.22, 0.73], durationPower: [1.15, 0.85],
+};
+
+export const CLIMB_INPUT = {
+  chargeSeconds: 1.2, tapSeconds: 0.16, tapMinTravel: 0.024, tapMaxTravel: 0.043,
+  bufferSeconds: 0.55, transitionSeconds: 0.065, slideTolerancePx: 10,
 };
 
 export const LOAD = {
