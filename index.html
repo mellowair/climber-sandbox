@@ -13,19 +13,11 @@
       <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢体力"></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
-        <div class="hud-buttons"><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
+        <div class="hud-buttons"><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
       </div>
     </header>
 
     <div class="arena">
-      <section class="route-tools pane" aria-labelledby="route-tools-title">
-        <h2 id="route-tools-title">观察角度</h2>
-        <div class="view-buttons" role="group" aria-label="预览视角">
-          <button type="button" data-route-view="front" aria-pressed="false" disabled>正面</button>
-          <button type="button" data-route-view="side" aria-pressed="false" disabled>侧面</button>
-          <button type="button" data-route-view="oblique" aria-pressed="true" disabled>斜侧面</button>
-        </div>
-      </section>
       <section class="aim-zone pane" aria-labelledby="aim-title">
         <div class="zone-heading"><h2 id="aim-title">方向</h2><output id="direction-value">34°</output></div>
         <div class="preview-readout" aria-label="动作预览">
@@ -42,6 +34,11 @@
         <canvas id="wall-canvas" width="640" height="360" aria-label="测试岩墙，可点按或拖动以设置出手方向"></canvas>
         <canvas id="route-canvas" aria-label="三维线路，可拖动旋转、双指或滚轮缩放" hidden></canvas>
         <p id="route-preview-note" class="route-preview-note" role="status" hidden></p>
+        <div class="route-tools" role="group" aria-label="预览视角">
+          <button type="button" data-route-view="front" aria-pressed="false" disabled>正面</button>
+          <button type="button" data-route-view="side" aria-pressed="false" disabled>侧面</button>
+          <button type="button" data-route-view="oblique" aria-pressed="true" disabled>斜侧面</button>
+        </div>
         <div class="wall-tags"><span id="wall-title">动作测试岩墙</span><span id="sim-state">全墙预览</span></div>
         <div class="wall-message" id="notice" aria-live="polite">查看全墙后开始攀爬。</div>
       </section>
@@ -61,7 +58,7 @@
         <output id="live-move" class="live-move" aria-hidden="true"></output>
         <div class="overview-sheet" id="overview-sheet">
           <strong id="session-title">线路预览</strong><span id="overview-summary">完整测试岩墙</span>
-          <div class="route-legend" aria-label="岩点标记"><span><i></i>起步</span><span><i></i>结束</span><span class="route-active"><i></i>线路岩点</span><span class="route-inactive"><i></i>非线路</span></div>
+          <div class="route-legend" aria-label="岩点标记"><span><i></i>起步</span><span><i></i>双手合点结束</span></div>
           <output class="route-hold-data" id="route-hold-data" aria-live="polite">点按岩点查看尺寸</output>
           <button id="begin" class="primary" type="button">开始攀爬</button>
         </div>

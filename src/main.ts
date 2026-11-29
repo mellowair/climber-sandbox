@@ -1,5 +1,6 @@
 import './styles.css';
 import { FixedClock } from './clock.ts';
+import { ClimbSound } from './climb-sound.ts';
 import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
 import { FOLLOW_CAMERA } from './camera.ts';
 import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
@@ -29,7 +30,18 @@ const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自
 const sim = new Simulation(GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
-const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes);
+const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
+const sound = new ClimbSound();
+const mute = get<HTMLButtonElement>('sound-toggle');
+mute.addEventListener('click', () => {
+  sound.muted = !sound.muted;
+  mute.setAttribute('aria-pressed', String(sound.muted));
+  if (!sound.muted) sound.enable();
+});
+sim.events.subscribe((event) => {
+  sound.play(event);
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) renderer.feedback(event);
+});
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
 const power = get<HTMLButtonElement>('power');
@@ -99,7 +111,8 @@ function reflectHold(holdId: string | null): void {
   const { hold, depth } = volume;
   const cm = (meters: number) => (meters * 100).toFixed(1);
   const angle = hold.rotationDeg;
-  text(routeHoldData, `${hold.id} · ${hold.type} · ${hold.onRoute === false ? '非线路' : '线路'}\n宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°`);
+  const patches = [hold.hands && '金色手区', hold.feet && '蓝色脚区'].filter(Boolean).join(' · ');
+  text(routeHoldData, `${hold.id} · ${hold.type}\n宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°${patches ? '\n' + patches : ''}`);
 }
 
 function reflectRouteView(view: RouteView | null): void {
@@ -137,7 +150,7 @@ routeCanvas.addEventListener('webglcontextrestored', () => {
 async function mountRoutePreview() {
   try {
     const { RoutePreview3D } = await import('./route-preview.ts');
-    routePreview = new RoutePreview3D(routeCanvas, sim.wall, sim.holdVolumes, () => reflectRouteView(null), reflectHold);
+    routePreview = new RoutePreview3D(routeCanvas, sim.wall, sim.holdVolumes, () => reflectRouteView(null), reflectHold, sim.wallPanels);
     routeStatus = 'ready';
   } catch {
     routeStatus = 'fallback';
@@ -182,6 +195,7 @@ begin.addEventListener('click', () => {
   if (sim.phase === 'Ground' && !sim.reset()) return;
   hasStarted = true;
   sim.paused = false;
+  sound.enable();
   setOverview(false);
   stick.focus({ preventScroll: true });
 });
@@ -329,7 +343,7 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
 });
 
 mountHoldEditor(sim, () => {
-  renderer.updateHolds(sim.holdVolumes);
+  renderer.syncRoute(sim.holdVolumes, sim.wallPanels);
   routePreview?.syncHolds(sim.holdVolumes);
   reflectHold(inspectedHold);
   previewDirty = true;
@@ -414,9 +428,9 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${actionNames[action]}`);
   statusValue.dataset.tone = aim && !aim.pose && !sim.motion ? 'warn' : 'normal';
   statusValue.title = aim?.reason || (aim?.tier ? ACTION_LABELS[aim.tier] : '');
-  text(notice, sim.notice.text);
-  notice.hidden = !devMode && !sim.paused && sim.notice.level !== 'warn';
-  notice.dataset.tone = sim.notice.level;
+  text(notice, sim.completed ? `双手合点完成 · ${sim.completedTime!.toFixed(1)} 秒` : sim.notice.text);
+  notice.hidden = !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
+  notice.dataset.tone = sim.completed ? 'ok' : sim.notice.level;
   const currentAngle = sim.wallAngle;
   text(angleValue, `${angle.value}°`);
   text(wallType, `墙角 ${currentAngle}°`);
@@ -425,8 +439,9 @@ function updateInterface(aim: Preview | null, fps: number): void {
   if (document.activeElement !== depth) depth.value = String((sim.manualDepth ?? clearance) * 100);
   text(depthValue, `${(clearance * 100).toFixed(1)} cm`);
   const count = LIMBS.filter((id) => sim.limbs[id].contact).length;
-  text(simState, overviewMode ? '全墙预览' : sim.paused ? '已暂停' : sim.phase === 'Falling' ? '掉落中' : sim.phase === 'Ground' ? '尝试结束' : `${count} 点支撑`);
-  text(simTime, `${sim.time.toFixed(1)}s`);
+  text(simState, overviewMode ? '全墙预览' : sim.completed ? '已完攀' : sim.paused ? '已暂停'
+    : sim.phase === 'Falling' ? '掉落中' : sim.phase === 'Ground' ? '尝试结束' : `${count} 点支撑`);
+  text(simTime, `${(sim.completedTime ?? sim.time).toFixed(1)}s`);
   for (const id of LIMBS) {
     const state = sim.limbs[id];
     const panel = cards[id];

@@ -3,7 +3,7 @@ import type { Hold, HoldType } from './model.ts';
 import type { Simulation } from './simulation.ts';
 
 const numeric = {
-  x: ['X · m', -1.42, 1.42, .001], y: ['Y · m', 0, 2.58, .001], z: ['接触面 Z · m', 0, .5, .001],
+  x: ['X · m', -1.42, 1.42, .001], y: ['Y · m', 0, 2.58, .001], z: ['最大凸出 Z · m', 0, .5, .001],
   baseDepth: ['安装面 Z · m', 0, .5, .001],
   sizeX: ['外形半宽 · m', .02, .65, .001], sizeY: ['外形半高 · m', .02, .50, .001], rotation: ['旋转 °', -180, 180, .1],
   extentX: ['有效半宽 · m', .02, .65, .001], extentY: ['有效半高 · m', .02, .50, .001],
@@ -81,7 +81,8 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
     };
     for (const key of Object.keys(values) as (keyof typeof numeric)[]) entry[key].value = String(values[key]);
     for (const key of flagsList) checks[key].checked = key === 'onRoute' ? hold.onRoute !== false : hold[key];
-    kind.textContent = `${hold.type} · ${hold.wallRegion}`;
+    const patches = hold.contactPatches;
+    kind.textContent = `${hold.type} · ${hold.wallRegion}${patches ? ` · 手区 ${patches.hand.length} / 脚区 ${patches.foot.length}` : ''}`;
   }
   const n = (key: keyof typeof numeric) => entry[key].valueAsNumber;
   const apply = (patch: Partial<Hold>) => {

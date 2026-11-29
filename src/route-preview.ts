@@ -1,14 +1,15 @@
 import {
-  AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, Float32BufferAttribute, GridHelper, Group,
-  Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, Raycaster, RingGeometry, Scene, TOUCH, Vector2, Vector3, WebGLRenderer,
+  AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, Float32BufferAttribute, GridHelper, Group, PlaneGeometry,
+  LineBasicMaterial, LineLoop, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
+  Raycaster, RingGeometry, Scene, TOUCH, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { contactOutlines } from './holds.ts';
 import { rad } from './math.ts';
 import type { Vec3 } from './math.ts';
 import type { HoldType, RouteData } from './model.ts';
-import { routeLandmarks } from './route-geometry.ts';
-import type { HoldVolume } from './route-geometry.ts';
-import { wallFrames } from './wall-segments.ts';
+import { fitPerspective, panelSurfaces, routeLandmarks, routePad, routeVertices } from './route-geometry.ts';
+import type { HoldVolume, Surface } from './route-geometry.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 
 export type RouteView = 'front' | 'side' | 'oblique';
@@ -19,34 +20,33 @@ const colors: Record<HoldType, number> = {
 };
 const markerColors = { start: 0x9debb1, finish: 0xffce75 };
 const directions: Record<RouteView, [number, number, number]> = {
-  front: [0, 0, 1], side: [1, .01, .11], oblique: [.65, -.12, 1],
+  front: [0, -.07, 1], side: [1, -.12, .19], oblique: [.55, -.135, 1],
 };
 const panelColors = [0xada28a, 0xbea987, 0xb79a7d, 0xa68773, 0x927e6f];
 const space = ({ x, y, z }: Vec3) => new Vector3(x, y, z);
 const panelBasis = (panel: SegmentFrame) => new Matrix4().makeBasis(space(panel.right), space(panel.up), space(panel.normal));
 
-export function holdMeshGeometry({ face, base }: HoldVolume): BufferGeometry {
+function surfaceMeshGeometry(surfaces: readonly Surface[]): BufferGeometry {
   const vertices: number[] = [];
-  const triangle = (...points: Vec3[]) => {
-    for (const p of points) vertices.push(p.x, p.y, p.z);
-  };
-  for (let i = 1; i < face.length - 1; i++) {
-    triangle(face[0], face[i], face[i + 1]);
-    triangle(base[0], base[i + 1], base[i]);
-  }
-  const caps = vertices.length / 3;
-  for (let i = 0; i < face.length; i++) {
-    const n = (i + 1) % face.length;
-    triangle(base[i], base[n], face[n]);
-    triangle(base[i], face[n], face[i]);
-  }
   const geometry = new BufferGeometry();
+  const group = (kind: number) => {
+    const start = vertices.length / 3;
+    for (const face of surfaces) {
+      if ((face.kind === 'top' ? 0 : 1) !== kind) continue;
+      const [a, ...rest] = face.points;
+      for (let i = 0; i < rest.length - 1; i++) {
+        for (const p of [a, rest[i], rest[i + 1]]) vertices.push(p.x, p.y, p.z);
+      }
+    }
+    geometry.addGroup(start, vertices.length / 3 - start, kind);
+  };
+  group(0); group(1);
   geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
-  geometry.addGroup(0, caps, 0);
-  geometry.addGroup(caps, vertices.length / 3 - caps, 1);
   geometry.computeVertexNormals();
   return geometry;
 }
+
+export const holdMeshGeometry = ({ surfaces }: HoldVolume) => surfaceMeshGeometry(surfaces);
 
 export function applyRouteAngle(object: Group, degrees: number): void {
   object.rotation.x = rad(degrees);
@@ -58,6 +58,7 @@ export class RoutePreview3D {
   private readonly wall = new Group();
   private readonly rocks = new Group();
   private readonly slabs = new Group();
+  private readonly patches = new Group();
   private readonly camera = new PerspectiveCamera(37, 1, .03, 65);
   private readonly controls: OrbitControls;
   private readonly grid: GridHelper;
@@ -71,13 +72,16 @@ export class RoutePreview3D {
   private view: RouteView | null = 'oblique';
   private settingView = false;
   private angle = NaN;
+  private panels: readonly SegmentFrame[] = [];
+  private volumes: readonly HoldVolume[] = [];
   private fitNeedsUpdate = true;
+  private pad?: Mesh;
   private width = 0;
   private height = 0;
   private readonly route: RouteData;
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[],
-    onCustomView: () => void, onPick: (holdId: string | null) => void) {
+    onCustomView: () => void, onPick: (holdId: string | null) => void, panels: readonly SegmentFrame[] = []) {
     this.route = route;
     const context = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'low-power' });
     if (!context) throw new Error('WebGL 2 is unavailable');
@@ -86,6 +90,9 @@ export class RoutePreview3D {
     this.renderer.shadowMap.enabled = true;
     this.scene.background = new Color('#142a23');
     this.scene.add(this.wall, new AmbientLight(0xc7dec9, 1.3), this.light, this.light.target);
+    const fill = new DirectionalLight(0xdcebf8, 1.35);
+    fill.position.set(1.5, -3, 4);
+    this.scene.add(fill);
     this.light.position.set(-2, 4, 4);
     this.light.castShadow = true;
     this.light.shadow.mapSize.set(1024, 1024);
@@ -106,7 +113,7 @@ export class RoutePreview3D {
     slab.position.set(this.center.x, this.center.y, -.09);
     slab.receiveShadow = true;
     this.rayTargets.push(slab);
-    this.wall.add(this.slabs, this.rocks);
+    this.wall.add(this.slabs, this.rocks, this.patches);
     this.slabs.add(slab);
     const panelMaterial = new MeshStandardMaterial({ color: '#a09171', roughness: .9 });
     for (const x of [minX + (maxX - minX) / 3, maxX - (maxX - minX) / 3]) {
@@ -115,7 +122,12 @@ export class RoutePreview3D {
       this.slabs.add(seam);
     }
     const gridSpan = Math.max(maxX - minX, maxY - minY) * 2.25;
-    this.grid = new GridHelper(gridSpan, 20, 0x5a786a, 0x314f42);
+    const floor = new Mesh(new PlaneGeometry(gridSpan, gridSpan), new MeshStandardMaterial({ color: '#344840', roughness: .98 }));
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -.018;
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+    this.grid = new GridHelper(gridSpan, 20, 0x557167, 0x415b50);
     this.scene.add(this.grid);
     this.camera.position.set(3, 2, 5);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -131,7 +143,7 @@ export class RoutePreview3D {
       }
     });
     this.camera.lookAt(this.center);
-    if (route.segments?.length) this.syncPanels(wallFrames(route));
+    if (panels.length) this.syncPanels(panels);
     else this.setAngle(route.wallAngle);
     this.syncHolds(volumes);
     this.bindPick(canvas, onPick);
@@ -164,6 +176,20 @@ export class RoutePreview3D {
       const materials = mesh.material as MeshStandardMaterial[];
       for (const material of materials) material.emissive.setHex(mesh.name === this.selected ? 0x53351c : 0);
     }
+    for (const item of this.patches.children) if (item instanceof LineLoop) {
+      item.geometry.dispose();
+      (item.material as LineBasicMaterial).dispose();
+    }
+    this.patches.clear();
+    const selected = this.volumes.find(({ id }) => id === this.selected);
+    if (selected) for (const [limb, color] of [['leftHand', 0xffce75], ['leftFoot', 0x91d9ed]] as const) {
+      if (!(limb === 'leftHand' ? selected.hold.hands : selected.hold.feet)) continue;
+      for (const patch of contactOutlines(selected, limb)) {
+        if (patch.length < 3) continue;
+        const vertices = patch.map((p) => space(p).addScaledVector(space(selected.normal), .002));
+        this.patches.add(new LineLoop(new BufferGeometry().setFromPoints(vertices), new LineBasicMaterial({ color })));
+      }
+    }
     this.dirty = true;
   }
 
@@ -181,6 +207,7 @@ export class RoutePreview3D {
   }
 
   syncPanels(panels: readonly SegmentFrame[]): void {
+    this.panels = panels;
     const materials = new Set<MeshStandardMaterial>();
     this.slabs.traverse((object) => {
       if (!(object instanceof Mesh)) return;
@@ -190,26 +217,36 @@ export class RoutePreview3D {
     materials.forEach((material) => material.dispose());
     this.slabs.clear();
     this.rayTargets.length = 0;
-    const points = panels.flatMap((panel) => panel.face);
-    const z = points.map((point) => point.z);
-    const { minX, maxX, minY, maxY } = this.route.bounds;
-    this.center.set((minX + maxX) / 2, (minY + maxY - .24) / 2, (Math.min(...z) + Math.max(...z)) / 2);
     for (const [i, panel] of panels.entries()) {
-      const { width, length, thickness } = panel.segment;
       const color = new Color(panelColors[i % panelColors.length]);
-      const slab = new Mesh(new BoxGeometry(width, length, thickness),
-        new MeshStandardMaterial({ color, roughness: .9 }));
-      slab.position.copy(space(panel.at({ x: 0, y: length / 2, z: -thickness / 2 })));
-      slab.setRotationFromMatrix(panelBasis(panel));
+      const slab = new Mesh(surfaceMeshGeometry(panelSurfaces(panel)), [
+        new MeshStandardMaterial({ color, roughness: .9 }),
+        new MeshStandardMaterial({ color: color.clone().multiplyScalar(.68), roughness: .95 }),
+      ]);
       slab.receiveShadow = true;
+      slab.castShadow = true;
       this.slabs.add(slab);
       this.rayTargets.push(slab);
     }
-    this.angle = NaN;
-    this.setAngle(0);
+    if (this.pad) {
+      this.scene.remove(this.pad);
+      this.pad.geometry.dispose();
+      (this.pad.material as MeshStandardMaterial).dispose();
+    }
+    if (panels.length) {
+      const { minX, maxX, minZ, maxZ, height } = routePad(panels[0]);
+      this.pad = new Mesh(new BoxGeometry(maxX - minX, height, maxZ - minZ),
+        new MeshStandardMaterial({ color: '#687e96', roughness: .98 }));
+      this.pad.receiveShadow = true;
+      this.pad.position.set((minX + maxX) / 2, height / 2, (minZ + maxZ) / 2);
+      this.scene.add(this.pad);
+    }
+    this.grid.position.y = -.012;
+    this.fitNeedsUpdate = true;
   }
 
   syncHolds(volumes: readonly HoldVolume[]): void {
+    this.volumes = volumes;
     this.rocks.traverse((object) => {
       if (!(object instanceof Mesh)) return;
       object.geometry.dispose();
@@ -234,40 +271,37 @@ export class RoutePreview3D {
       this.rockTargets.push(mesh);
       const p = space(volume.point), normal = space(volume.normal);
       const basis = volume.panel ? panelBasis(volume.panel) : new Matrix4();
-      if (hold.type === 'Volume' || hold.type === 'Macro') {
-        const trim = new Mesh(new BoxGeometry(hold.size.x * 1.28, .009, .003),
-          new MeshBasicMaterial({ color: '#a6bcba' }));
-        trim.position.copy(p).addScaledVector(normal, .002);
-        trim.setRotationFromMatrix(basis);
-        trim.rotateZ(rad(hold.rotationDeg));
-        this.rocks.add(trim);
-      }
       const mark = landmarks.get(hold.id);
-      if (!mark && (!this.route.segments || hold.onRoute === false)) continue;
-      const radius = Math.hypot(hold.size.x, hold.size.y) + (mark ? .032 : .016);
-      const halo = new Mesh(new RingGeometry(radius - (mark ? .013 : .006), radius, 32),
-        new MeshBasicMaterial({ color: mark ? markerColors[mark] : 0xe4c291 }));
+      if (!mark) continue;
+      const radius = Math.hypot(hold.size.x, hold.size.y) + .025;
+      const halo = new Mesh(new RingGeometry(radius - .014, radius, 32),
+        new MeshBasicMaterial({ color: markerColors[mark] }));
       halo.position.copy(p).addScaledVector(normal, .012);
       halo.setRotationFromMatrix(basis);
       this.rocks.add(halo);
     }
     this.highlight();
+    this.fitNeedsUpdate = true;
   }
 
   setView(view: RouteView): void {
     this.view = view;
     this.settingView = true;
-    const { minX, maxX, minY, maxY } = this.route.bounds;
-    const span = Math.max(maxX - minX, maxY - minY);
-    const tan = Math.tan(rad(this.camera.fov / 2)) * Math.min(this.camera.aspect, 1);
-    const distance = span * .62 / tan;
-    const offset = new Vector3(...directions[view]).applyQuaternion(this.wall.quaternion).normalize();
-    if (Math.abs(offset.y) > .999) offset.z += .035;
+    const offset = new Vector3(...directions[view]).normalize();
+    const points = routeVertices(this.panels, this.volumes, this.route).map((p) => space(p).applyQuaternion(this.wall.quaternion));
+    let fit = fitPerspective(points, offset, this.camera.fov, this.camera.aspect);
+    if (fit.center.y + offset.y * fit.distance < .32) {
+      offset.y = 0;
+      offset.normalize();
+      fit = fitPerspective(points, offset, this.camera.fov, this.camera.aspect);
+    }
+    const { center, distance } = fit;
     const damping = this.controls.enableDamping;
     this.controls.enableDamping = false;
     this.controls.update();
-    this.controls.minDistance = Math.min(1.35, span * .48);
-    this.controls.maxDistance = Math.max(distance * 2.3, span * 3);
+    this.controls.minDistance = 1.2;
+    this.controls.maxDistance = Math.max(distance * 2.3, 12);
+    this.controls.target.copy(space(center));
     this.camera.position.copy(this.controls.target).addScaledVector(offset, distance);
     this.controls.update();
     this.controls.enableDamping = damping;
@@ -286,9 +320,12 @@ export class RoutePreview3D {
       this.camera.aspect = width / height;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(width, height, false);
-      if (this.fitNeedsUpdate || this.view) this.setView(this.view ?? 'oblique');
-      this.fitNeedsUpdate = false;
+      this.fitNeedsUpdate = true;
       this.dirty = true;
+    }
+    if (this.fitNeedsUpdate) {
+      this.setView(this.view ?? 'oblique');
+      this.fitNeedsUpdate = false;
     }
     this.controls.update();
     if (!this.dirty) return;

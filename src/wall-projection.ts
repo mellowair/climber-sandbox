@@ -2,10 +2,10 @@ import { add, clamp, dot, rad, scale, sub } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 
 export type WallView = { yaw: number; pitch: number };
-export const DEFAULT_WALL_VIEW: WallView = { yaw: 15, pitch: 10 };
+export const DEFAULT_WALL_VIEW: WallView = { yaw: 23, pitch: 17 };
 export const WALL_VIEW_LIMITS = { yaw: [-30, 30], pitch: [0, 25] } as const;
 
-/** Orthographic view of wall-local metres. Larger projected Z is nearer the camera. */
+/** Orthographic view of world metres for the segmented wall. Larger Z is nearer the camera. */
 export class WallProjection {
   private right: Vec3 = { x: 1, y: 0, z: 0 };
   private up: Vec3 = { x: 0, y: 1, z: 0 };
@@ -35,6 +35,8 @@ export class WallProjection {
       z: this.near.x * x + this.near.y * y + this.near.z * z,
     };
   }
+
+  facing(normal: Vec3): boolean { return dot(this.near, normal) > .0001; }
 
   atDepth(point: Vec2, z = 0): Vec3 {
     const x = point.x - this.right.z * z;

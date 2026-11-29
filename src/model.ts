@@ -31,6 +31,8 @@ export type Body = {
 };
 
 export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Macro' | 'Volume';
+export type ContactStyle = 'jug' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'edge' | 'toe' | 'palm';
+export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[] };
 export type Hold = {
   id: string;
   type: HoldType;
@@ -55,11 +57,13 @@ export type Hold = {
   hands: boolean;
   feet: boolean;
   match: boolean;
+  sculpted?: boolean;
+  contactPatches?: { hand: readonly ContactPatch[]; foot: readonly ContactPatch[] };
   extensions: Readonly<Record<string, unknown>>;
 };
 
 export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number;
-  readonly normal?: Vec3; readonly preferredWorldDirection?: Vec3 };
+  readonly normal?: Vec3; readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {
