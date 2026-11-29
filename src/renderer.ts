@@ -1,13 +1,14 @@
-import { WORLD } from './config.ts';
 import { Camera } from './camera.ts';
 import { positionQuality } from './holds.ts';
-import { clamp, length, rad, rotateZ, unit, v } from './math.ts';
+import { clamp, length, unit } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import { gravityDirection } from './wall-geometry.ts';
-import type { Hold, HoldType, Limb } from './model.ts';
+import type { HoldType, Limb, RouteData } from './model.ts';
 import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
+import { routeLandmarks } from './route-geometry.ts';
+import type { HoldVolume } from './route-geometry.ts';
 
 const OUTLINE = '#26383a';
 const TEXTURE = { width: 360, height: 292 };
@@ -16,7 +17,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
   Jug: ['#4c775f', '#6f9b78', '#9dbc8d'], Crimp: ['#a2513c', '#c66c50', '#e79a66'],
   Sloper: ['#8a596c', '#a87686', '#c7989a'], Pinch: ['#4f636f', '#6a8794', '#99aeb1'],
   Pocket: ['#91653d', '#b28153', '#d6a46b'], Edge: ['#956743', '#b58e58', '#dab780'],
-  Foothold: ['#496771', '#69899a', '#97b1b1'], Volume: ['#75654d', '#928168', '#baa682'],
+  Foothold: ['#496771', '#69899a', '#97b1b1'], Volume: ['#35434a', '#627779', '#a6bab3'],
 };
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
@@ -64,7 +65,7 @@ function label(ctx: CanvasRenderingContext2D, text: string, point: Vec2, color: 
 }
 
 export class Renderer {
-  readonly camera = new Camera(WORLD);
+  readonly camera: Camera;
   private ctx: CanvasRenderingContext2D;
   private background: HTMLCanvasElement;
   private qualityLayer: HTMLCanvasElement;
@@ -72,21 +73,25 @@ export class Renderer {
   private origin: Vec2;
   private canvas: HTMLCanvasElement;
   private skin: Skin;
+  private readonly route: RouteData;
 
-  constructor(canvas: HTMLCanvasElement, holds: readonly Hold[], skin: Skin = {}) {
+  constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[], skin: Skin = {}) {
     this.canvas = canvas;
     this.skin = skin;
+    this.route = route;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.ctx.imageSmoothingEnabled = false;
-    this.scale = Math.min((TEXTURE.width - 37) / (WORLD.maxX - WORLD.minX), (TEXTURE.height - 30) / (WORLD.maxY - WORLD.minY));
-    this.origin = { x: TEXTURE.width / 2, y: TEXTURE.height - 17 };
+    this.camera = new Camera(route.bounds);
+    const { minX, maxX, minY, maxY } = route.bounds;
+    this.scale = Math.min((TEXTURE.width - 37) / (maxX - minX), (TEXTURE.height - 30) / (maxY - minY));
+    this.origin = { x: TEXTURE.width / 2 - (minX + maxX) / 2 * this.scale, y: TEXTURE.height - 17 + minY * this.scale };
     this.background = document.createElement('canvas');
     this.background.width = TEXTURE.width;
     this.background.height = TEXTURE.height;
     this.qualityLayer = document.createElement('canvas');
     this.qualityLayer.width = TEXTURE.width;
     this.qualityLayer.height = TEXTURE.height;
-    this.updateHolds(holds);
+    this.updateHolds(volumes);
     this.resize();
   }
 
@@ -118,20 +123,24 @@ export class Renderer {
     return this.camera.unproject({ x, y });
   }
 
-  updateHolds(holds: readonly Hold[]): void {
-    this.camera.setBounds(holds.reduce((bounds, hold) => {
-      const radius = Math.hypot(hold.size.x, hold.size.y);
+  updateHolds(volumes: readonly HoldVolume[]): void {
+    this.camera.setBounds(volumes.reduce((bounds, { bounds: hold }) => {
       return {
-        minX: Math.min(bounds.minX, hold.position.x - radius), maxX: Math.max(bounds.maxX, hold.position.x + radius),
-        minY: Math.min(bounds.minY, hold.position.y - radius), maxY: Math.max(bounds.maxY, hold.position.y + radius),
+        minX: Math.min(bounds.minX, hold.minX), maxX: Math.max(bounds.maxX, hold.maxX),
+        minY: Math.min(bounds.minY, hold.minY), maxY: Math.max(bounds.maxY, hold.maxY),
       };
-    }, { minX: WORLD.minX, maxX: WORLD.maxX, minY: WORLD.minY, maxY: WORLD.maxY }));
+    }, this.route.bounds));
     const layer = this.background.getContext('2d')!;
     this.wall(layer);
+    const byDepth = [...volumes].sort((a, b) => a.hold.position.z - b.hold.position.z);
+    for (const volume of byDepth) {
+      const offset = 1 + volume.hold.position.z * this.scale * .33;
+      poly(layer, volume.face.map((p) => { const at = this.project(p); return { x: at.x + offset * .7, y: at.y + offset }; }), '#806c57');
+    }
+    for (const volume of byDepth) this.hold(layer, volume);
     const quality = this.qualityLayer.getContext('2d')!;
     quality.clearRect(0, 0, this.qualityLayer.width, this.qualityLayer.height);
-    for (const hold of holds) {
-      this.hold(layer, hold);
+    for (const { hold } of volumes) {
       const center = this.project(hold.position);
       const extent = Math.ceil(Math.hypot(hold.effective.x, hold.effective.y) * this.scale);
       for (let dy = -extent; dy <= extent; dy += 2) {
@@ -146,7 +155,7 @@ export class Renderer {
     quality.globalAlpha = 1;
   }
 
-  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays): void {
+  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false): void {
     const ctx = this.ctx;
     ctx.fillStyle = '#655e50';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -156,6 +165,21 @@ export class Renderer {
     ctx.translate(pivot.x - this.origin.x * ratio, pivot.y - this.origin.y * ratio);
     ctx.scale(ratio, ratio);
     ctx.drawImage(this.background, 0, 0);
+    if (overview) {
+      const landmarks = routeLandmarks(this.route);
+      for (const { hold } of sim.holdVolumes) {
+        const mark = landmarks.get(hold.id);
+        if (!mark) continue;
+        const p = this.project(hold.position);
+        ctx.strokeStyle = mark === 'start' ? '#b9ffd0' : '#ffd887';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.hypot(hold.size.x, hold.size.y) * this.scale + 3, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
     if (view.quality) ctx.drawImage(this.qualityLayer, 0, 0);
     this.drawActor(sim.rig, view.bones);
     if (view.contacts) {
@@ -266,23 +290,34 @@ export class Renderer {
     for (let x = 22; x < 360; x += 51) pixelRect(ctx, x, 279, 1, 8, '#4d685a');
   }
 
-  private hold(ctx: CanvasRenderingContext2D, hold: Hold): void {
+  private hold(ctx: CanvasRenderingContext2D, volume: HoldVolume): void {
+    const { hold, face, base, depth } = volume;
     const center = this.project(hold.position);
     const [dark, mid, light] = PALETTE[hold.type];
-    const shape = hold.shape === 'box' ? [[-1,-.65],[-.83,-1],[.77,-1],[1,-.6],[1,.64],[.79,1],[-.78,1],[-1,.6]]
-      : hold.shape === 'wedge' ? [[-.72,-1],[.7,-1],[1,.73],[.69,1],[-.73,.92],[-1,.62]]
-        : [[-1,-.15],[-.64,-.90],[.2,-1],[.8,-.7],[1,.08],[.70,.84],[-.36,1],[-.9,.63]];
-    const points = (factor: number, offset: number) => shape.map(([x, y]) => {
-      const delta = rotateZ(v(x * hold.size.x * factor, y * hold.size.y * factor), rad(hold.rotationDeg));
-      return { x: center.x + delta.x * this.scale, y: center.y - delta.y * this.scale + offset };
+    const top = face.map((p) => this.project(p));
+    const under = base.map((p) => {
+      const at = this.project(p);
+      return { x: at.x + depth * this.scale * .28, y: at.y + depth * this.scale * .43 };
     });
-    poly(ctx, points(1.05, 2), '#8d745e');
-    poly(ctx, points(1, 0), dark);
-    poly(ctx, points(.83, -1), mid);
-    line(ctx, { x: center.x - 3, y: center.y - 2 }, { x: center.x + 3, y: center.y - 3 }, 1, light);
+    poly(ctx, under, dark);
+    for (let i = 0; i < top.length; i++) {
+      const j = (i + 1) % top.length;
+      poly(ctx, [top[i], top[j], under[j], under[i]], dark);
+    }
+    poly(ctx, top, mid);
+    if (hold.type === 'Volume') {
+      for (let i = 0; i < top.length; i++) {
+        const j = (i + 1) % top.length;
+        poly(ctx, [top[i], top[j], center], i % 2 ? dark : mid);
+        if (i % 2 === 0) line(ctx, top[i], center, 1, light);
+      }
+    } else {
+      const highest = top.reduce((best, p) => p.y < best.y ? p : best, top[0]);
+      line(ctx, highest, { x: highest.x + (center.x - highest.x) * .7, y: highest.y + (center.y - highest.y) * .45 }, 1, light);
+    }
     pixelRect(ctx, center.x, center.y + 1, hold.type === 'Pocket' ? 3 : 1, hold.type === 'Pocket' ? 3 : 1, dark);
     if (hold.match) pixelRect(ctx, center.x - 7, center.y, 2, 2, '#eed599');
-    label(ctx, hold.id, { x: center.x, y: center.y + hold.size.y * this.scale + (hold.rotationDeg > 45 ? 12 : 8) }, '#5a4f3e');
+    label(ctx, hold.id, { x: center.x, y: Math.max(...under.map((p) => p.y)) + 4 }, '#5a4f3e');
   }
 
   private drawAim(aim: Preview, id: Limb, view: Overlays): void {
@@ -309,6 +344,13 @@ export class Renderer {
     }
     ctx.restore();
     if (!view.targets) return;
+    if (aim.obstacle) {
+      const p = this.project(aim.obstacle.point);
+      pixelRect(ctx, p.x - 5, p.y - 5, 11, 11, '#724537');
+      label(ctx, aim.obstacle.holdId, { x: p.x, y: p.y - 12 }, '#603b2e');
+      line(ctx, { x: p.x - 3, y: p.y - 3 }, { x: p.x + 3, y: p.y + 3 }, 1, '#ffd396');
+      line(ctx, { x: p.x + 3, y: p.y - 3 }, { x: p.x - 3, y: p.y + 3 }, 1, '#ffd396');
+    }
     if (aim.possibleContact) {
       const hold = aim.possibleContact.hold;
       const center = this.project(hold.position);

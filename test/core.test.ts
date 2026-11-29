@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Group, Vector3 } from 'three';
 import { ActionPlan } from '../src/action-plan.ts';
 import { Camera } from '../src/camera.ts';
 import { FixedClock } from '../src/clock.ts';
@@ -16,6 +17,8 @@ import { chainFor, solveLimb } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
 import { TEST_WALL } from '../src/test-wall.ts';
 import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
+import { holdVolume, routeLandmarks, traceHoldPath } from '../src/route-geometry.ts';
+import { applyRouteAngle, holdMeshGeometry } from '../src/route-preview.ts';
 
 const near = (a: number, b: number, epsilon = 1e-5) => assert.ok(Math.abs(a - b) <= epsilon, `${a} must equal ${b} ± ${epsilon}`);
 const nearPoint = (a: Vec3, b: Vec3, epsilon = 1e-5) => near(distance(a, b), 0, epsilon);
@@ -741,4 +744,83 @@ test('V0.2 B4: out-of-reach grip recovery keeps the original hand, and invalid s
   assert.equal(sim.time, 0);
   sim.step(30);
   near(sim.time, 1 / 30);
+});
+
+test('3D preview meshes use the same world vertices, thickness, rotation and start contacts as 2D', () => {
+  const sim = new Simulation(TEST_WALL, { geometryOnly: true });
+  for (const volume of sim.holdVolumes) {
+    const { hold, face, base, depth, bounds } = volume;
+    const geometry = holdMeshGeometry(volume);
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    nearPoint(box.min, v(bounds.minX, bounds.minY, hold.baseDepth ?? 0), 1e-6);
+    nearPoint(box.max, v(bounds.maxX, bounds.maxY, hold.position.z), 1e-6);
+    near(box.max.z - box.min.z, depth, 1e-6);
+    const vertices = geometry.getAttribute('position');
+    const unused = [...face, ...base];
+    for (let i = 0; i < vertices.count; i++) {
+      const point = v(vertices.getX(i), vertices.getY(i), vertices.getZ(i));
+      assert.ok([...face, ...base].some((vertex) => distance(point, vertex) < 1e-6), hold.id);
+      const index = unused.findIndex((vertex) => distance(point, vertex) < 1e-6);
+      if (index >= 0) unused.splice(index, 1);
+    }
+    assert.deepEqual(unused, []);
+    geometry.dispose();
+  }
+  const landmarks = routeLandmarks(sim.wall);
+  assert.deepEqual([...landmarks.values()].sort(), ['finish', 'finish', 'start', 'start', 'start', 'start']);
+  for (const id of LIMBS) {
+    const { hold, point } = sim.limbs[id].contact!;
+    assert.equal(landmarks.get(hold.id), 'start');
+    assert.equal(point.z, sim.holdVolumes.find((volume) => volume.id === hold.id)!.face[0].z);
+  }
+});
+
+test('route angle, hold edits and their render and physics geometry refer to the same route state', () => {
+  const sim = new Simulation({ ...TEST_WALL, wallAngle: 17 }, { geometryOnly: true });
+  assert.equal(sim.wallAngle, 17);
+  const group = new Group();
+  for (const angle of [-45, 0, 37, 90]) {
+    sim.setWallAngle(angle);
+    assert.equal(sim.wall.wallAngle, angle);
+    applyRouteAngle(group, sim.wall.wallAngle);
+    const hold = sim.wall.holds.find((item) => item.id === 'C02')!.position;
+    const side = wallSide(hold, sim.wallAngle);
+    const world = group.localToWorld(new Vector3(hold.x, hold.y, hold.z));
+    nearPoint(world, v(hold.x, side.y, side.x), 1e-10);
+    nearPoint(sim.posture.gravity, gravityDirection(angle), 1e-10);
+  }
+  const footprint = sim.holdVolumes.find((item) => item.id === 'C02')!;
+  const moved = v(footprint.hold.position.x + .02, footprint.hold.position.y, footprint.hold.position.z + .03);
+  assert.ok(sim.editHold('C02', { position: moved, baseDepth: .01, size: { x: .11, y: .077 }, rotationDeg: 29 }));
+  const edited = sim.holdVolumes.find((item) => item.id === 'C02')!;
+  near(edited.depth, .091);
+  assert.deepEqual(edited.hold.position, moved);
+  assert.equal(edited.hold, sim.wall.holds.find((hold) => hold.id === 'C02'));
+  assert.notDeepEqual(edited.face, footprint.face);
+  const intent = aimAt(sim, 'rightHand', moved);
+  const contact = sim.preview(intent).possibleContact;
+  nearPoint(contact!.point, moved);
+  assert.notDeepEqual(TEST_WALL.holds.find((hold) => hold.id === 'C02')!.position, moved);
+});
+
+test('a shared solid blocks the actual reach path and warns in 2D without detaching supports', () => {
+  const blocker = { ...TEST_WALL.holds.find((hold) => hold.id === 'V01')!, id: 'Block',
+    position: v(.59, 1.85, .23), shape: 'box' as const, rotationDeg: 18, size: { x: .035, y: .05 }, hands: false, feet: false };
+  const sim = new Simulation({ ...TEST_WALL, holds: [...TEST_WALL.holds, blocker] }, { geometryOnly: true });
+  const contact = sim.anchors();
+  const intent = aimAt(sim, 'rightHand', sim.wall.holds.find((hold) => hold.id === 'C02')!.position);
+  const plan = sim.preview(intent);
+  assert.equal(plan.possibleContact?.hold.id, 'C02');
+  assert.equal(plan.obstacle?.holdId, 'Block');
+  assert.equal(plan.pose, null);
+  assert.equal(sim.execute(intent), false);
+  assert.match(sim.notice.text, /Block/);
+  assert.deepEqual(sim.anchors(), contact);
+  assert.equal(sim.motion, null);
+
+  const solid = holdVolume(blocker);
+  assert.equal(traceHoldPath([solid], v(.42, 1.85, .24), v(.75, 1.85, .24)), null);
+  assert.equal(traceHoldPath([solid], v(.42, 1.85, .19), v(.75, 1.85, .19))?.holdId, 'Block');
+  assert.equal(traceHoldPath([solid], v(.42, 1.85, .23), v(.75, 1.85, .23)), null);
 });

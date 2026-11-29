@@ -2,6 +2,7 @@ import { clamp, clamp01, rad, rotateZ, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand } from './model.ts';
 import type { Contact, Hold, Limb } from './model.ts';
+import { pointInHoldFace } from './route-geometry.ts';
 
 export function localPoint(hold: Hold, point: Vec2): Vec2 {
   return rotateZ(v(point.x - hold.position.x, point.y - hold.position.y), -rad(hold.rotationDeg));
@@ -22,7 +23,7 @@ function boundary(hold: Hold, p: Vec2): number {
 
 export function positionQuality(hold: Hold, world: Vec2): number | null {
   const local = localPoint(hold, world);
-  if (boundary(hold, local) > 1 + 1e-8) return null;
+  if (boundary(hold, local) > 1 + 1e-8 || !pointInHoldFace(hold, local)) return null;
   const spots = hold.sweetSpots.length ? hold.sweetSpots : [{ x: 0, y: 0 }];
   const normalizedDistance = Math.min(...spots.map((p) => Math.hypot((local.x - p.x) / hold.effective.x, (local.y - p.y) / hold.effective.y)));
   const decline = Math.pow(normalizedDistance, hold.positionFalloff);

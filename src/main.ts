@@ -11,6 +11,7 @@ import { ABILITIES, LIMBS, limbMap } from './model.ts';
 import type { Abilities, Ability, Body, Limb, LimbPhase } from './model.ts';
 import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
+import type { RoutePreview3D, RouteView } from './route-preview.ts';
 import { LIMB_LABELS, Simulation } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { TEST_WALL } from './test-wall.ts';
@@ -23,7 +24,7 @@ const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自
 const sim = new Simulation(TEST_WALL, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
-const renderer = new Renderer(canvas, sim.wall.holds);
+const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes);
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
 let previewDirty = true;
@@ -68,6 +69,66 @@ const depthValue = get('depth-value');
 const simState = get('sim-state');
 const simTime = get('sim-time');
 const poseButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-shift]'));
+const routeCanvas = get<HTMLCanvasElement>('route-canvas');
+const routeNote = get('route-preview-note');
+const routeHoldData = get('route-hold-data');
+const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-route-view]'));
+let routePreview: RoutePreview3D | undefined;
+let routeStatus: 'loading' | 'ready' | 'fallback' = 'loading';
+let inspectedHold: string | null = null;
+
+function reflectHold(holdId: string | null): void {
+  inspectedHold = holdId;
+  const volume = sim.holdVolumes.find((item) => item.id === holdId);
+  if (!volume) { text(routeHoldData, '点按岩点查看尺寸'); return; }
+  const { hold, depth } = volume;
+  const cm = (meters: number) => (meters * 100).toFixed(1);
+  const angle = hold.rotationDeg;
+  text(routeHoldData, `${hold.id} · 宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°`);
+}
+
+function reflectRouteView(view: RouteView | null): void {
+  for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.routeView === view));
+}
+
+function showRouteSurface(): void {
+  const use3D = overviewMode && routeStatus === 'ready' && !!routePreview;
+  routeCanvas.hidden = !use3D;
+  canvas.hidden = use3D;
+  routeHoldData.hidden = !use3D;
+  game.dataset.routePreview = routeStatus;
+  routeNote.hidden = !overviewMode;
+  text(routeNote, routeStatus === 'loading' ? '正在载入三维线路…' : use3D
+    ? '拖动旋转 · 双指或滚轮缩放' : '三维预览不可用 · 当前显示正视图');
+  for (const button of viewButtons) button.disabled = !use3D;
+  renderer.resize();
+}
+
+for (const button of viewButtons) button.addEventListener('click', () => {
+  const view = button.dataset.routeView as RouteView;
+  routePreview?.setView(view);
+  reflectRouteView(view);
+});
+routeCanvas.addEventListener('webglcontextlost', () => {
+  routeStatus = 'fallback';
+  showRouteSurface();
+});
+routeCanvas.addEventListener('webglcontextrestored', () => {
+  routeStatus = 'ready';
+  routePreview?.syncHolds(sim.holdVolumes);
+  showRouteSurface();
+});
+
+async function mountRoutePreview() {
+  try {
+    const { RoutePreview3D } = await import('./route-preview.ts');
+    routePreview = new RoutePreview3D(routeCanvas, sim.wall, sim.holdVolumes, () => reflectRouteView(null), reflectHold);
+    routeStatus = 'ready';
+  } catch {
+    routeStatus = 'fallback';
+  }
+  showRouteSurface();
+}
 
 angle.min = String(WORLD.minWallDeg);
 angle.max = String(WORLD.maxWallDeg);
@@ -89,6 +150,7 @@ function setOverview(show: boolean): void {
     renderer.camera.overview();
     renderer.camera.update(0, sim.rig.centerOfMass, true);
   } else renderer.camera.follow();
+  showRouteSurface();
   suspendTiming();
 }
 begin.addEventListener('click', () => {
@@ -120,7 +182,12 @@ get<HTMLButtonElement>('debug-close').addEventListener('click', closeDebug);
 dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebug(); });
 get<HTMLButtonElement>('pose-step').addEventListener('click', () => { sim.stepPose(); previewDirty = true; });
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
-angle.addEventListener('input', () => { sim.setWallAngle(angle.valueAsNumber); previewDirty = true; });
+angle.addEventListener('input', () => {
+  sim.setWallAngle(angle.valueAsNumber);
+  angle.value = String(sim.wallAngle);
+  routePreview?.setAngle(sim.wallAngle);
+  previewDirty = true;
+});
 depth.addEventListener('input', () => { sim.setDepth(depth.valueAsNumber / 100); previewDirty = true; });
 autoDepth.addEventListener('click', () => { sim.setDepth(null); previewDirty = true; });
 const halfStep = POSE.manualStep;
@@ -186,7 +253,12 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   text(get('profile-note'), '已恢复默认角色参数。');
 });
 
-mountHoldEditor(sim, () => { renderer.updateHolds(sim.wall.holds); previewDirty = true; });
+mountHoldEditor(sim, () => {
+  renderer.updateHolds(sim.holdVolumes);
+  routePreview?.syncHolds(sim.holdVolumes);
+  reflectHold(inspectedHold);
+  previewDirty = true;
+});
 
 const cards = limbMap((id) => {
   const hud = document.createElement('div');
@@ -243,8 +315,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(directionValue, `${angleFromUp}°`);
   text(limbValue, input.activeLimb ? LIMB_LABELS[input.activeLimb] : '—');
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
-  text(holdValue, aim?.possibleContact?.hold.id ?? '—');
-  text(statusValue, overviewMode ? '预览' : aim ? sim.motion ? '待接续' : aim.pose ? '可达' : '受限' : sim.motion ? '动作中' : '—');
+  text(holdValue, aim?.obstacle?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
+  text(statusValue, overviewMode ? '预览' : aim ? sim.motion ? '待接续' : aim.obstacle ? '路径受阻' : aim.pose ? '可达' : '受限' : sim.motion ? '动作中' : '—');
   statusValue.dataset.tone = aim && !aim.pose && !sim.motion ? 'warn' : 'normal';
   statusValue.title = aim?.reason ?? '';
   text(notice, sim.notice.text);
@@ -302,7 +374,7 @@ function frame(now: number): void {
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
   if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { sim.step(seconds); input.step(); });
-  renderer.track(sim.rig, elapsed);
+  if (!canvas.hidden) renderer.track(sim.rig, elapsed);
   previewTime += elapsed;
   uiTime += elapsed;
   if (!input.activeLimb) preview = null;
@@ -312,11 +384,14 @@ function frame(now: number): void {
     previewTime = 0;
   }
   const view = Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])) as Overlays;
-  renderer.draw(sim, input.selected, preview, view);
+  if (!canvas.hidden) renderer.draw(sim, input.selected, preview, view, overviewMode);
+  else if (!portraitBlocked && !dialog.open) routePreview?.render();
   updateCharge(now);
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
   requestAnimationFrame(frame);
 }
 
 updateInterface(preview, fps);
+showRouteSurface();
+void mountRoutePreview();
 requestAnimationFrame(frame);

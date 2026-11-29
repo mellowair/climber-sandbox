@@ -3,7 +3,8 @@ import type { Hold, HoldType } from './model.ts';
 import type { Simulation } from './simulation.ts';
 
 const numeric = {
-  x: ['X · m', -1.42, 1.42, .001], y: ['Y · m', 0, 2.58, .001], z: ['Z · m', 0, .5, .001],
+  x: ['X · m', -1.42, 1.42, .001], y: ['Y · m', 0, 2.58, .001], z: ['接触面 Z · m', 0, .5, .001],
+  baseDepth: ['安装面 Z · m', 0, .5, .001],
   sizeX: ['外形半宽 · m', .02, .35, .001], sizeY: ['外形半高 · m', .02, .30, .001], rotation: ['旋转 °', -180, 180, .1],
   extentX: ['有效半宽 · m', .02, .35, .001], extentY: ['有效半高 · m', .02, .30, .001],
   grip: ['抓握质量', 0, 1.5, .01], foot: ['踩踏质量', 0, 1.5, .01], edge: ['边缘质量下限', .01, 1, .01],
@@ -39,7 +40,10 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
   const shape = makeSelect('形状', shapes);
   const entry = Object.fromEntries(Object.entries(numeric).map(([id, [label, lo, hi, step]]) => {
     const node = document.createElement('input');
-    Object.assign(node, { name: id, type: 'number', min: String(lo), max: String(hi), step: String(step), required: true });
+    const { minX, maxX, minY, maxY } = sim.wall.bounds;
+    Object.assign(node, { name: id, type: 'number',
+      min: String(id === 'x' ? minX : id === 'y' ? minY : lo), max: String(id === 'x' ? maxX : id === 'y' ? maxY : hi),
+      step: String(step), required: true });
     makeLabel(label, node);
     return [id, node];
   })) as Record<keyof typeof numeric, HTMLInputElement>;
@@ -58,7 +62,8 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
     shape.value = hold.shape;
     const { position, size, effective, preferredDirection } = hold;
     const values: Record<keyof typeof numeric, number> = {
-      x: position.x, y: position.y, z: position.z, sizeX: size.x, sizeY: size.y, rotation: hold.rotationDeg,
+      x: position.x, y: position.y, z: position.z, baseDepth: hold.baseDepth ?? 0,
+      sizeX: size.x, sizeY: size.y, rotation: hold.rotationDeg,
       extentX: effective.x, extentY: effective.y, grip: hold.grip, foot: hold.step, edge: hold.edgeQuality, positionFalloff: hold.positionFalloff,
       directionFalloff: hold.directionFalloff, dirX: preferredDirection.x, dirY: preferredDirection.y, dirZ: preferredDirection.z,
       tolerance: hold.toleranceDeg, friction: hold.friction,
@@ -76,13 +81,16 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     apply({
-      type: holdType.value as HoldType, shape: shape.value as Hold['shape'], position: v(n('x'), n('y'), n('z')),
+      type: holdType.value as HoldType, shape: shape.value as Hold['shape'], position: v(n('x'), n('y'), n('z')), baseDepth: n('baseDepth'),
       size: { x: n('sizeX'), y: n('sizeY') }, effective: { x: n('extentX'), y: n('extentY') }, rotationDeg: n('rotation'),
       grip: n('grip'), step: n('foot'), edgeQuality: n('edge'), positionFalloff: n('positionFalloff'), directionFalloff: n('directionFalloff'),
       preferredDirection: v(n('dirX'), n('dirY'), n('dirZ')), toleranceDeg: n('tolerance'), friction: n('friction'),
       hands: checks.hands.checked, feet: checks.feet.checked, match: checks.match.checked, palmPush: checks.palmPush.checked,
     });
   });
-  document.querySelector<HTMLButtonElement>('#default-hold')!.addEventListener('click', () => apply(originals.find((hold) => hold.id === current().id)!));
+  document.querySelector<HTMLButtonElement>('#default-hold')!.addEventListener('click', () => {
+    const original = originals.find((hold) => hold.id === current().id)!;
+    apply({ ...original, baseDepth: original.baseDepth ?? 0 });
+  });
   fill();
 }

@@ -1,4 +1,4 @@
-import { CLOCK, DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, MASS, MOVE, POSE, POSE_STAGE, WORLD } from './config.ts';
+import { CLOCK, DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, MASS, MOVE, POSE, POSE_STAGE } from './config.ts';
 import { bodyMass, validMass } from './center-of-mass.ts';
 import type { MassProfile } from './center-of-mass.ts';
 import { spend, staminaRate } from './energy.ts';
@@ -8,7 +8,7 @@ import type { LoadSnapshot, Support } from './loads.ts';
 import { add, blend, clamp, clamp01, distance, dot, ease, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
-import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, WallLayout } from './model.ts';
+import type { Abilities, Body, Contact, Hold, Limb, LimbState, PlayerIntent, Pose, RouteData } from './model.ts';
 import { blendPose, boundedPose, legalPose, limitPose, searchPose } from './pose.ts';
 import type { Targets } from './pose.ts';
 import { checkPose, poseFailureText, solvePose, solvePoseTick } from './pose-solver.ts';
@@ -16,11 +16,14 @@ import type { PoseResult } from './pose-solver.ts';
 import { postureMetrics } from './posture-metrics.ts';
 import { chainFor, solveLimb, solveSkeleton } from './rig.ts';
 import type { Skeleton } from './rig.ts';
+import { holdVolume, limbObstacle, reachPathObstacle, reachPathPoint } from './route-geometry.ts';
+import type { HoldVolume, PathObstacle } from './route-geometry.ts';
 import { depthPreference, wallAngle } from './wall-geometry.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
   pose: Pose | null; fromRoot: Vec3; projectedRange: number; reason: string;
+  obstacle?: PathObstacle;
 };
 
 type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number; goal?: 'free' | 'grip' };
@@ -30,7 +33,9 @@ export type ReachOutcome = 'attached' | 'free' | 'miss' | 'limited';
 export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
 
 export class Simulation {
-  readonly wall: WallLayout;
+  readonly wall: RouteData;
+  private volumes: HoldVolume[];
+  get holdVolumes(): readonly HoldVolume[] { return this.volumes; }
   body: Body = { ...DEFAULT_BODY };
   abilities: Abilities = { ...DEFAULT_ABILITIES };
   mass: MassProfile = { ...MASS };
@@ -38,7 +43,7 @@ export class Simulation {
   pose: Pose;
   rig: Skeleton;
   loads: LoadSnapshot;
-  wallAngle: number = WORLD.initialWallDeg;
+  get wallAngle(): number { return this.wall.wallAngle; }
   phase: 'Climbing' | 'Falling' | 'Ground' = 'Climbing';
   paused = false;
   notice = { text: '拖方向摇杆瞄准，再蓄力出手。', level: 'info' as 'info' | 'warn' | 'ok' };
@@ -56,9 +61,11 @@ export class Simulation {
   centerVelocity = v();
   private sampledCenter = v();
 
-  constructor(wall: WallLayout, options: { geometryOnly?: boolean } = {}) {
+  constructor(wall: RouteData, options: { geometryOnly?: boolean } = {}) {
     this.geometryOnly = options.geometryOnly ?? false;
     this.wall = structuredClone(wall);
+    this.wall.wallAngle = wallAngle(wall.wallAngle);
+    this.volumes = this.wall.holds.map(holdVolume);
     this.pose = wall.initialPose;
     this.rig = solveSkeleton(this.body, this.abilities, this.pose, limbMap(() => v()));
     this.loads = this.computeLoads();
@@ -83,23 +90,28 @@ export class Simulation {
       return { hold, point, quality };
     });
     const targets = limbMap((id) => contacts[id].point);
-    let pose = boundedPose(this.wall.initialPose);
-    let feasible = legalPose(pose, body, abilities, targets);
-    if (!feasible) {
+    const fit = (candidate: Pose) => {
+      if (!legalPose(candidate, body, abilities, targets)) return null;
+      const rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass);
+      return this.geometryOnly && limbObstacle(this.volumes, rig) ? null : rig;
+    };
+    let pose = boundedPose(this.wall.initialPose, this.wall.bounds);
+    let rig = fit(pose);
+    if (!rig) {
       const starts = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.36, 0.36];
       outer: for (const dy of starts) {
         for (const dx of starts) {
           for (const dz of [0, -0.1, 0.09, -0.18]) {
-            const candidate = boundedPose({ ...this.wall.initialPose, pelvis: add(this.wall.initialPose.pelvis, v(dx, dy, dz)) });
-            if (!legalPose(candidate, body, abilities, targets)) continue;
+            const candidate = boundedPose({ ...this.wall.initialPose, pelvis: add(this.wall.initialPose.pelvis, v(dx, dy, dz)) }, this.wall.bounds);
+            rig = fit(candidate);
+            if (!rig) continue;
             pose = candidate;
-            feasible = true;
             break outer;
           }
         }
       }
     }
-    if (!feasible) {
+    if (!rig) {
       this.say('这些身体参数无法维持四个起始接触。可增加臂展或放宽关节范围。', 'warn');
       return false;
     }
@@ -118,7 +130,7 @@ export class Simulation {
     this.momentum = v();
     this.airTime = 0;
     this.time = 0;
-    this.rig = solveSkeleton(this.body, this.abilities, this.pose, targets, undefined, this.mass);
+    this.rig = rig;
     this.sampledCenter = this.rig.centerOfMass;
     this.centerVelocity = v();
     this.loads = this.computeLoads({});
@@ -131,7 +143,7 @@ export class Simulation {
       this.say('当前姿态校验失败，已保留原有墙角。', 'warn');
       return;
     }
-    this.wallAngle = wallAngle(degrees, this.wallAngle);
+    this.wall.wallAngle = wallAngle(degrees, this.wallAngle);
     if (!this.geometryOnly) this.loads = this.computeLoads();
   }
 
@@ -171,7 +183,11 @@ export class Simulation {
     const hold = this.wall.holds.find((item) => item.id === id);
     if (!hold) return false;
     const next = { ...hold, ...patch };
-    if (next.effective.x <= 0 || next.effective.y <= 0 || next.position.z < 0 || length(next.preferredDirection) < 1e-5) {
+    const base = next.baseDepth ?? 0;
+    if (![...Object.values(next.position), next.size.x, next.size.y, base, next.rotationDeg,
+      next.effective.x, next.effective.y, length(next.preferredDirection)].every(Number.isFinite)
+      || next.size.x <= 0 || next.size.y <= 0 || next.effective.x <= 0 || next.effective.y <= 0
+      || base < 0 || next.position.z < base || length(next.preferredDirection) < 1e-5) {
       this.say('有效范围、离墙深度或受力方向无效。', 'warn');
       return false;
     }
@@ -186,7 +202,13 @@ export class Simulation {
       this.say('起始岩点的位置和可用部位由测试墙配置固定，可现场改变质量及受力方向。', 'warn');
       return false;
     }
+    const volume = holdVolume(next);
+    if (this.geometryOnly && limbObstacle([volume], this.rig)) {
+      this.say('调整后的岩点会穿过当前肢体，请先移动肢体。', 'warn');
+      return false;
+    }
     Object.assign(hold, next);
+    this.volumes = this.volumes.map((item) => item.id === id ? { ...volume, hold } : item);
     let released = 0;
     let kept = false;
     const occupied = LIMBS.filter((limb) => this.limbs[limb].contact?.hold.id === id);
@@ -223,7 +245,7 @@ export class Simulation {
   preview(intent: PlayerIntent, execute = false, whileMoving = false): Preview {
     const plan = this.projectIntent(intent, execute, undefined, whileMoving);
     if (plan.reason) return { ...plan, pose: null };
-    if (this.geometryOnly) return this.planReach(intent.limb, plan, intent.force, execute);
+    if (this.geometryOnly) return this.planReach(intent.limb, plan, intent.force, execute, intent.adjust);
     const pose = searchPose(this.pose, this.body, this.abilities, this.anchors(intent.limb), { [intent.limb]: plan.target }, sub(plan.target, plan.origin), this.depthTarget());
     return { ...plan, pose, reason: pose ? '' : '现有支撑和关节限制下，该目标不可达。' };
   }
@@ -255,7 +277,7 @@ export class Simulation {
     else if (force < MOVE.minForce || length(direction) < MOVE.stickDeadzone) reason = '先设置方向和力度。';
     else if (adjust && !state.contact) reason = '微调需要已有接触。';
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
-    else if (target.x < WORLD.minX || target.x > WORLD.maxX || target.y < WORLD.minY || target.y > WORLD.maxY) reason = '目标离开测试岩墙。';
+    else if (target.x < this.wall.bounds.minX || target.x > this.wall.bounds.maxX || target.y < this.wall.bounds.minY || target.y > this.wall.bounds.maxY) reason = '目标离开测试岩墙。';
     return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason };
   }
 
@@ -444,7 +466,8 @@ export class Simulation {
 
   private poseContext(anchors = this.anchors(), goals: Targets = {}) {
     const free = limbMap((id) => this.limbs[id].point);
-    return { current: this.pose, previous: this.rig, body: this.body, abilities: this.abilities, anchors, free, goals, mass: this.mass };
+    return { current: this.pose, previous: this.rig, body: this.body, abilities: this.abilities, anchors, free, goals, mass: this.mass,
+      volumes: this.volumes, bounds: this.wall.bounds };
   }
 
   setMass(profile: MassProfile): boolean {
@@ -486,10 +509,16 @@ export class Simulation {
     return true;
   }
 
-  private planReach(id: Limb, plan: Omit<Preview, 'pose'>, force: number, record: boolean): Preview {
+  private planReach(id: Limb, plan: Omit<Preview, 'pose'>, force: number, record: boolean, adjusting = false): Preview {
     const context = this.poseContext(this.anchors(id), { [id]: plan.target });
     const request = { ...context, direction: plan.direction, force, wallAngle: this.wallAngle,
       depth: this.depthTarget() };
+    const obstacle = reachPathObstacle(this.volumes, plan.origin, plan.target, adjusting);
+    if (obstacle) {
+      if (record) this.poseReport = { ...this.checkCurrentPose(), pose: this.pose, feasible: false, reason: 'hold-obstacle',
+        obstacleId: obstacle.holdId, displacement: 0, candidates: 0, milliseconds: 0 };
+      return { ...plan, obstacle, pose: null, reason: `路径受 ${obstacle.holdId} 阻挡。` };
+    }
     let result = solvePose(request);
     let target = plan.target;
     if (!result.feasible && !plan.possibleContact && result.reason !== 'invalid-input') {
@@ -497,22 +526,25 @@ export class Simulation {
       const chain = chainFor(this.body, this.abilities, this.pose, id);
       for (const fraction of [0.75, 0.5, 0.25, 0.125]) {
         const partial = add(plan.origin, scale(desired, fraction));
-        if (distance(partial, plan.origin) < POSE_STAGE.contactTolerance || !solveLimb(chain, partial).valid) continue;
+        if (distance(partial, plan.origin) < POSE_STAGE.contactTolerance || !solveLimb(chain, partial).valid
+          || reachPathObstacle(this.volumes, plan.origin, partial, adjusting)) continue;
         target = partial;
         result = solvePose({ ...request, goals: { [id]: target } });
         if (result.feasible) break;
       }
     }
     if (record) this.poseReport = result;
+    const blockedBy = this.volumes.find((volume) => volume.id === result.obstacleId);
     return { ...plan, target, distance: distance(plan.origin, target), pose: result.feasible ? result.pose : null,
-      reason: result.reason ? poseFailureText[result.reason] + '。' : '' };
+      obstacle: blockedBy ? { holdId: blockedBy.id, point: blockedBy.hold.position, ratio: 1 } : undefined,
+      reason: result.obstacleId ? `肢体受 ${result.obstacleId} 阻挡。` : result.reason ? poseFailureText[result.reason] + '。' : '' };
   }
 
   private moveBody(request: Pose): boolean {
     const started = performance.now();
     const start = this.pose;
     const context = this.poseContext();
-    const limit = limitPose(start, request, this.body, this.abilities, context.anchors);
+    const limit = limitPose(start, request, this.body, this.abilities, context.anchors, this.wall.bounds);
     const span = Math.max(1, Math.ceil(distance(start.pelvis, limit.pose.pelvis) / POSE.pathSpaceStep),
       Math.ceil(Math.max(Math.abs(start.lean - limit.pose.lean), Math.abs(start.pitch - limit.pose.pitch)) / rad(3)));
     let accepted = start;
@@ -572,7 +604,7 @@ export class Simulation {
     const progress = clamp01(motion.elapsed / motion.duration);
     const t = motion.transition === undefined ? ease(progress) : easedMotion(motion.elapsed, motion.duration, motion.transition);
     motion.stage = progress < 0.5 ? 'Moving' : 'Following';
-    const target = blend(from, to, t);
+    const target = reachPathPoint(from, to, t, adjusting);
     const requested = blendPose(motion.start, motion.end, t);
     const quality = adjusting && contact ? positionQuality(contact.hold, target) : null;
     const result = solvePoseTick({ ...this.poseContext(this.anchors(id), { [id]: target }), requested });
@@ -593,7 +625,7 @@ export class Simulation {
       attached: `${LIMB_LABELS[id]}接触 ${state.contact?.hold.id}。`,
       free: `${LIMB_LABELS[id]}移至自由位置，可作为配重。`,
       miss: `${LIMB_LABELS[id]}未碰到所瞄准的岩点，保留自由姿态。`,
-      limited: `${LIMB_LABELS[id]}动作受限，停在最后可行位置。`,
+      limited: `${LIMB_LABELS[id]}${result.obstacleId ? `受 ${result.obstacleId} 阻挡` : '动作受限'}，停在最后可行位置。`,
     };
     this.say(messages[this.lastReach], this.lastReach === 'attached' ? 'ok' : this.lastReach === 'free' ? 'info' : 'warn');
     motion.stage = 'Contact';

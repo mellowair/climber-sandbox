@@ -35,6 +35,7 @@ export type Hold = {
   id: string;
   type: HoldType;
   position: Vec3;
+  baseDepth?: number;
   size: Vec2;
   shape: 'ellipse' | 'box' | 'wedge';
   rotationDeg: number;
@@ -70,10 +71,13 @@ export type LimbState = {
   impulse: number;
 };
 export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean };
-export type WallLayout = {
+export type RouteData = {
   label: string;
   regionId?: string;
+  wallAngle: number;
+  bounds: { minX: number; maxX: number; minY: number; maxY: number };
   holds: readonly Hold[];
   initialPose: Pose;
   initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;
+  finishHoldIds: readonly string[];
 };

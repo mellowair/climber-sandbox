@@ -1,6 +1,6 @@
-import { DEFAULT_VIEW } from './config.ts';
+import { DEFAULT_VIEW, WORLD } from './config.ts';
 import { v } from './math.ts';
-import type { Hold, HoldType, WallLayout } from './model.ts';
+import type { Hold, HoldType, RouteData } from './model.ts';
 
 function hold(id: string, type: HoldType, x: number, y: number, z: number, options: Partial<Hold> = {}): Hold {
   const radius = type === 'Volume' ? { x: 0.19, y: 0.13 } : { x: 0.105, y: 0.062 };
@@ -13,9 +13,11 @@ function hold(id: string, type: HoldType, x: number, y: number, z: number, optio
   };
 }
 
-export const TEST_WALL: WallLayout = {
+export const TEST_WALL: RouteData = {
   label: '动作测试岩墙',
   regionId: 'test-wall',
+  wallAngle: WORLD.initialWallDeg,
+  bounds: { minX: WORLD.minX, maxX: WORLD.maxX, minY: WORLD.minY, maxY: WORLD.maxY },
   initialPose: DEFAULT_VIEW,
   initialContacts: {
     leftHand: { holdId: 'J01', local: { x: 0, y: 0 } },
@@ -23,6 +25,7 @@ export const TEST_WALL: WallLayout = {
     leftFoot: { holdId: 'F01', local: { x: 0, y: 0 } },
     rightFoot: { holdId: 'F02', local: { x: 0, y: 0 } },
   },
+  finishHoldIds: ['H01', 'E01'],
   holds: [
     hold('J01', 'Jug', -0.46, 1.73, 0.105, { grip: 1.03, rotationDeg: 12, preferredDirection: v(0.1, 1, -0.55), toleranceDeg: 149 }),
     hold('J02', 'Jug', 0.48, 1.70, 0.09, { grip: 0.97, rotationDeg: -13, preferredDirection: v(-0.12, 1, -0.48), toleranceDeg: 142 }),

@@ -2,15 +2,15 @@ import { POSE, RIG, WORLD } from './config.ts';
 import { add, blend, clamp, distance, finitePoint, mix, rad, scale, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { LIMBS } from './model.ts';
-import type { Abilities, Body, LimbMap, Pose } from './model.ts';
+import type { Abilities, Body, LimbMap, Pose, RouteData } from './model.ts';
 import { chainFor, frame, solveLimb } from './rig.ts';
 
 export type Targets = Partial<LimbMap<Vec3>>;
 export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t), lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t) });
 
-export function boundedPose(pose: Pose): Pose {
+export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Pose {
   return {
-    pelvis: v(clamp(pose.pelvis.x, WORLD.minX + 0.06, WORLD.maxX - 0.06), clamp(pose.pelvis.y, WORLD.minY + 0.28, WORLD.maxY - 0.18), clamp(pose.pelvis.z, POSE.minDepth, POSE.maxDepth)),
+    pelvis: v(clamp(pose.pelvis.x, bounds.minX + 0.06, bounds.maxX - 0.06), clamp(pose.pelvis.y, bounds.minY + 0.28, bounds.maxY - 0.18), clamp(pose.pelvis.z, POSE.minDepth, POSE.maxDepth)),
     lean: clamp(pose.lean, -rad(POSE.maxLean), rad(POSE.maxLean)),
     pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(POSE.maxPitch)),
   };
@@ -26,9 +26,9 @@ export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets:
   });
 }
 
-export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets): { pose: Pose; limited: boolean } {
+export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets, bounds?: RouteData['bounds']): { pose: Pose; limited: boolean } {
   if (!finitePoint(to.pelvis) || !Number.isFinite(to.lean) || !Number.isFinite(to.pitch)) return { pose: from, limited: true };
-  const target = boundedPose(to);
+  const target = boundedPose(to, bounds);
   const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)), Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)));
   for (let i = 1; i <= slices; i++) {
     if (legalPose(blendPose(from, target, i / slices), body, abilities, targets)) continue;
