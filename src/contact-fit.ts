@@ -9,6 +9,7 @@ export const CONTACT_FIT = {
   footprint: { hand: { x: .034, y: .027 }, foot: { x: .031, y: .026 } },
   engagedRadius: .46, engagedSamples: 8, minimumFit: .46, comfortable: .78,
   nominalDepth: .020,
+  partial: { across: .58, along: .70, minCoverage: .375, maxFingers: 3, areaSupport: .70, fingerSupport: .36 },
 };
 
 function styleOf(limb: Limb, contact: Contact): ContactStyle {
@@ -123,7 +124,25 @@ export function contactPlacement(limb: Limb, contact: Contact, body: Body, appro
   const footMode = !isHand(limb) ? contact.treadEdge || coverage < .75 ? 'PartialContact' : sideBrace ? 'BraceContact' : 'FullContact' : undefined;
   // Partial tread accepts genuine overlap, while an authored incompatible shoe opening still fails at full coverage.
   const fit = factor || (footMode === 'PartialContact' && contact.region && !contact.fitGeometry && !contact.hold.fitGeometry ? 1 : 0);
-  return fit > 0 ? { footprint, fit, ...(footMode && { coverage, footMode }) } : { footprint, fit: 0, reason: 'geometry' };
+  return fit > 0 ? { footprint, fit, coverage, footMode } : { footprint, fit: 0, reason: 'geometry' };
+}
+
+export function partialContact(contact: Contact, limb: Limb, body: Body): Contact | null {
+  const full = contact.placement ?? contactPlacement(limb, contact, body);
+  const mode = full.footprint.mode;
+  const hand = isHand(limb);
+  if (full.reason || full.physicalFootprint || contact.auxiliary || (!contact.region && !contact.volumeSurface)
+    || (hand ? !['jug', 'crimp', 'edge', 'sloper', 'palm'].includes(mode) : mode !== 'toe' && mode !== 'sideEdge')) return null;
+  const rule = CONTACT_FIT.partial;
+  const pad = full.footprint;
+  const footprint = { ...pad, x: pad.x * rule.across, y: pad.y * rule.along };
+  const coverage = footprintCoverage(contact, footprint);
+  if (coverage < rule.minCoverage) return null;
+  const fingers = hand ? Math.min(rule.maxFingers, Math.floor(2 * footprint.x * coverage / (body.fingerWidthCm / 100))) : undefined;
+  if (fingers === 0) return null;
+  return { ...contact, placement: { ...full, footprint, physicalFootprint: pad,
+    coverage: hand ? coverage : coverage * rule.across, footMode: hand ? undefined : 'PartialContact',
+    fingers, engagement: hand ? rule.areaSupport * coverage * rule.across * rule.along + rule.fingerSupport * (fingers ?? 0) / 4 : undefined } };
 }
 
 export function placeContact(limb: Limb, contact: Contact, body: Body, approach: Vec3): Contact {

@@ -23,6 +23,7 @@ export type AssistReading = {
 type Request = {
   mode: AssistMode; limb: Limb; origin: Vec3; direction: Vec3; speed: number; control: number; stability: number;
   volumes: readonly HoldVolume[]; manual: Contact | null; accepts: (contact: Contact) => boolean;
+  occupied?: (holdId: string) => boolean; priority?: (contact: Contact) => number;
   retain?: string; onlyHold?: string; disabled?: boolean;
 };
 
@@ -58,6 +59,38 @@ function nearby(volume: HoldVolume, point: Vec3, radius: number): boolean {
     Math.max(0, low.y - point.y, point.y - high.y), Math.max(0, low.z - point.z, point.z - high.z)) <= radius;
 }
 
+export function sharingSamples(volume: HoldVolume, limb: Limb, origin: Vec3, radius: number): Contact[] {
+  if (radius <= 0) return [];
+  const results: Contact[] = [];
+  const record = (sample: Contact | null) => {
+    if (sample && distance(sample.point, origin) <= radius && !results.some((other) => distance(other.point, sample.point) < .003)) results.push(sample);
+  };
+  const offsets = [.35, .64, .93].flatMap((fraction) => Array.from({ length: 12 }, (_, step) => {
+    const angle = step * Math.PI / 6;
+    return v(Math.cos(angle) * radius * fraction, Math.sin(angle) * radius * fraction);
+  }));
+  if (volume.hold.type === 'Volume') {
+    for (const contact of volumeContacts(volume, limb, origin, radius)) {
+      for (const { x, y } of offsets) {
+        const point = add(contact.point, add(scale(contact.surfaceRight!, x), scale(contact.surfaceUp!, y)));
+        const sample = volumeContacts(volume, limb, point, .005).find((next) => next.volumeSurface?.id === contact.volumeSurface?.id);
+        record(sample ?? null);
+      }
+    }
+    return results;
+  }
+  const { hold } = volume;
+  const point = localPoint(hold, toLocal(volume, origin));
+  const patches = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'] ?? [{ center: v(), radius: hold.effective }];
+  const sampleAt = (x: number, y: number) => record(panelContact(volume, wallPoint(hold, v(x, y)), limb));
+  for (const patch of patches) {
+    const close = nearest(v(point.x, point.y), patch.center, patch.radius);
+    sampleAt(patch.center.x, patch.center.y);
+    for (const { x, y } of offsets) sampleAt(close.x + x, close.y + y);
+  }
+  return results;
+}
+
 export function snapContact(request: Request): AssistReading {
   const { mode, limb, origin, manual, volumes, accepts, onlyHold, retain } = request;
   const stability = clamp01(finite(request.stability));
@@ -74,9 +107,15 @@ export function snapContact(request: Request): AssistReading {
     if (!allowed(volume)) continue;
     const limit = volume.id === retain ? radius * SNAP.retention : radius;
     const exact = manual?.hold.id === volume.id ? manual : null;
+    const occupied = request.occupied?.(volume.id);
     if (exact) candidates.push({ sample: exact, volume,
       score: retain && retain !== volume.id ? radius * .42 : 0, manual: true });
-    if (limit <= 0 || exact || !nearby(volume, origin, limit)) continue;
+    if (limit <= 0 || (exact && !occupied) || !nearby(volume, origin, limit)) continue;
+    if (occupied) for (const sample of sharingSamples(volume, limb, origin, limit)) {
+      const delta = sub(sample.point, origin);
+      if (dot(delta, heading) >= limit * SNAP.backwardsLimit)
+        candidates.push({ sample, volume, score: length(delta), manual: false });
+    }
     for (const sample of volumeContacts(volume, limb, origin, limit)) {
       const delta = sub(sample.point, origin);
       const d = length(delta);
@@ -106,25 +145,41 @@ export function snapContact(request: Request): AssistReading {
     }
   }
   candidates.sort((a, b) => a.score - b.score || Number(b.manual) - Number(a.manual));
-  for (const entry of candidates.slice(0, SNAP.maxChecks)) {
-    const { sample, volume } = entry;
-    if (!accepts(sample)) continue;
-    let candidate = sample;
-    let kind: AssistReading['kind'] = entry.manual ? 'manual' : 'region';
-    const baseline = entry.manual ? sample.point : origin;
-    const best = volume.hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot']?.flatMap(({ center, best }) => best?.length ? best : [center])
-      ?? volume.hold.sweetSpots;
-    if (bestRadius > 0 && !sample.volumeSurface) {
-      const nearestBest = best.map((point) => panelContact(volume, wallPoint(volume.hold, point), limb))
-        .filter((contact): contact is Contact => !!contact && distance(contact.point, baseline) <= bestRadius
-          && distance(contact.point, sample.point) > 1e-6 && contact.quality > sample.quality + 1e-6)
-        .sort((a, b) => distance(a.point, baseline) - distance(b.point, baseline))
-        .find(accepts);
-      if (nearestBest) { candidate = nearestBest; kind = 'best'; }
+  const groups = new Map<string, typeof candidates>();
+  for (const entry of candidates) {
+    const group = groups.get(entry.volume.id) ?? [];
+    if (!group.some(({ sample }) => distance(sample.point, entry.sample.point) < .003)) group.push(entry);
+    groups.set(entry.volume.id, group);
+  }
+  const priority = request.priority ?? (() => 0);
+  let checks = 0;
+  for (const group of groups.values()) {
+    const ordered = group.map((entry) => ({ ...entry, priority: priority(entry.sample) }))
+      .filter((entry) => entry.priority < 3 && (entry.priority !== 2 || entry.manual))
+      .sort((a, b) => a.priority - b.priority || a.score - b.score);
+    // Reserve checks for partial and occupied-position candidates if higher-priority paths fail IK.
+    const ranked = [0, 1, 2].flatMap((rank) => ordered.filter((entry) => entry.priority === rank).slice(0, rank === 0 ? 5 : rank === 1 ? 4 : 2));
+    for (const entry of ranked) {
+      if (checks++ >= SNAP.maxChecks) return read;
+      const { sample, volume } = entry;
+      if (!accepts(sample)) continue;
+      let candidate = sample;
+      let kind: AssistReading['kind'] = entry.manual ? 'manual' : 'region';
+      const baseline = entry.manual ? sample.point : origin;
+      const best = volume.hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot']?.flatMap(({ center, best }) => best?.length ? best : [center])
+        ?? volume.hold.sweetSpots;
+      if (bestRadius > 0 && !sample.volumeSurface && entry.priority < 2) {
+        const nearestBest = best.map((point) => panelContact(volume, wallPoint(volume.hold, point), limb))
+          .filter((contact): contact is Contact => !!contact && distance(contact.point, baseline) <= bestRadius
+            && distance(contact.point, sample.point) > 1e-6 && contact.quality > sample.quality + 1e-6)
+          .sort((a, b) => distance(a.point, baseline) - distance(b.point, baseline))
+          .find((contact) => priority(contact) <= entry.priority && accepts(contact));
+        if (nearestBest) { candidate = nearestBest; kind = 'best'; }
+      }
+      return { ...read, candidate, kind, correction: distance(candidate.point, baseline),
+        before: entry.manual ? sample.quality : panelContact(volume, toLocal(volume, origin), limb)?.quality ?? null,
+        after: candidate.quality };
     }
-    return { ...read, candidate, kind, correction: distance(candidate.point, baseline),
-      before: entry.manual ? sample.quality : panelContact(volume, toLocal(volume, origin), limb)?.quality ?? null,
-      after: candidate.quality };
   }
   return read;
 }

@@ -78,6 +78,7 @@ export class RoutePreview3D {
   private pad?: Mesh;
   private width = 0;
   private height = 0;
+  private pixelRatio = 0;
   private readonly route: RouteData;
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[],
@@ -86,7 +87,6 @@ export class RoutePreview3D {
     const context = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'low-power' });
     if (!context) throw new Error('WebGL 2 is unavailable');
     this.renderer = new WebGLRenderer({ canvas, context });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
     this.renderer.shadowMap.enabled = true;
     this.scene.background = new Color('#142a23');
     this.scene.add(this.wall, new AmbientLight(0xc7dec9, 1.3), this.light, this.light.target);
@@ -314,6 +314,12 @@ export class RoutePreview3D {
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     if (width < 1 || height < 1) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 1.6);
+    if (ratio !== this.pixelRatio) {
+      this.pixelRatio = ratio;
+      this.renderer.setPixelRatio(ratio);
+      this.dirty = true;
+    }
     if (width !== this.width || height !== this.height) {
       this.width = width;
       this.height = height;

@@ -27,3 +27,27 @@ export const BODY_FIT_LAB: RouteData = { ...CONTACT_LAB, label: '体型测试 ·
       contactPatches: { hand: [{ ...hand.contactPatches!.hand[0], style: 'pinch' }], foot: [] } },
   ],
 };
+
+export const MATCH_HOLDS: readonly Hold[] = [
+  { ...hand, id: 'M01', position: v(0, .636, .101), size: { x: .154, y: .070 },
+    contactPatches: {
+      hand: [{ center: v(), style: 'jug', radius: { x: .124, y: .053 } }], foot: [],
+    } },
+  { ...hand, id: 'M02', type: 'Sloper', shape: 'ellipse', position: v(0, .807, .113), size: { x: .159, y: .074 },
+    contactPatches: {
+      hand: [{ center: v(), style: 'sloper', radius: { x: .129, y: .058 } }], foot: [],
+    } },
+  { ...hand, id: 'M03', type: 'Edge', shape: 'rail', position: v(0, .945, .084), size: { x: .059, y: .027 },
+    contactCapacity: { ...hand.contactCapacity, footprint: { hand: { x: .047, y: .064 } } },
+    contactPatches: {
+      hand: [{ center: v(), style: 'edge', radius: { x: .042, y: .020 } }], foot: [],
+    } },
+  { ...hand, id: 'M04', type: 'Crimp', shape: 'rail', position: v(0, .493, .087), size: { x: .056, y: .029 },
+    match: false, contactCapacity: { allowMatch: false, maxHandContacts: 1, maxTotalContacts: 1, allowSwap: true },
+    contactPatches: { hand: [{ center: v(), style: 'crimp', radius: { x: .040, y: .023 } }], foot: [] } },
+  { ...hand, id: 'M05', type: 'Jug', shape: 'rail', position: v(0, .325, .114), size: { x: .128, y: .060 },
+    contactPatches: { hand: [
+      { center: v(-.059), style: 'jug', radius: { x: .051, y: .037 }, best: [v(-.059)] },
+      { center: v(.059), style: 'jug', radius: { x: .051, y: .037 }, best: [v(.059)] },
+    ], foot: [] } },
+];

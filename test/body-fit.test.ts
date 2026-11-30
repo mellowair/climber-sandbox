@@ -58,7 +58,7 @@ test('shoulder, hip, palm and foot dimensions change world IK without shifting f
   assert.ok(sim.checkCurrentPose().feasible);
 });
 
-test('identical T03 foot targets match for the compact preset and swap for the broad preset', () => {
+test('identical T03 foot targets allow full compact and partial broad matches when the shoes clear', () => {
   const outcome = ['compact', 'broad'].map((name) => {
     const sim = new Simulation(BODY_FIT_LAB);
     assert.ok(sim.reset(bodyPreset(name as 'compact' | 'broad')));
@@ -77,12 +77,14 @@ test('identical T03 foot targets match for the compact preset and swap for the b
   });
   const [compact, broad] = outcome;
   assert.deepEqual(compact.sim.occupiedContacts('T03').map(({ limb }) => limb), ['leftFoot', 'rightFoot']);
-  assert.deepEqual(broad.sim.occupiedContacts('T03').map(({ limb }) => limb), ['rightFoot']);
-  assert.ok(compact.events.includes('FootMatch') && broad.events.includes('FootSwap'));
-  assert.ok(compact.next.placement!.footprint.x < broad.next.placement!.footprint.x);
+  assert.deepEqual(broad.sim.occupiedContacts('T03').map(({ limb }) => limb), ['leftFoot', 'rightFoot']);
+  assert.ok(compact.events.includes('FootMatch') && broad.events.includes('FootMatch'));
+  assert.equal(compact.next.placement!.footMode, 'FullContact');
+  assert.equal(broad.next.placement!.footMode, 'PartialContact');
+  assert.ok(compact.next.placement!.footprint.x < broad.next.placement!.physicalFootprint!.x);
   assert.ok(compact.report.remaining > broad.report.remaining);
   assert.deepEqual(compact.next.point, broad.next.point);
-  assert.equal(broad.sim.support!.limbs.leftFoot.demand, 0);
+  assert.ok(broad.sim.support!.limbs.rightFoot.gripCapacity < compact.sim.support!.limbs.rightFoot.gripCapacity);
 });
 
 test('toe approach angle changes collision at fixed points and side edge and sole have distinct dimensions', () => {
@@ -149,16 +151,17 @@ test('fixed contact retains its orientation through body shifts until the user c
   assert.ok(sim.checkCurrentPose().feasible);
 });
 
-test('identical close hand placements match for small hands and swap for large hands', () => {
+test('identical close hand placements use full or partial match based on hand size', () => {
   for (const preset of ['compact', 'broad'] as const) {
     const sim = new Simulation(CONTACT_LAB);
     assert.ok(sim.reset(bodyPreset(preset)));
     const events: string[] = [];
     sim.events.subscribe(({ type }) => events.push(type));
     attach(sim, 'leftHand', contact(sim, 'leftHand', 'T02', -.029));
-    attach(sim, 'rightHand', contact(sim, 'rightHand', 'T02', .029));
+    const hand = attach(sim, 'rightHand', contact(sim, 'rightHand', 'T02', .029));
     const occupied = sim.occupiedContacts('T02').map(({ limb }) => limb);
-    assert.deepEqual(occupied, preset === 'compact' ? ['leftHand', 'rightHand'] : ['rightHand']);
-    assert.ok(events.includes(preset === 'compact' ? 'HandMatch' : 'HandSwap'));
+    assert.deepEqual(occupied, ['leftHand', 'rightHand']);
+    assert.ok(events.includes('HandMatch') && !events.includes('HandSwap'));
+    assert.equal(!!hand.placement?.fingers, preset === 'broad');
   }
 });

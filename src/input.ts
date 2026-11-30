@@ -45,6 +45,7 @@ export class InputController {
     window.addEventListener('keydown', (event) => this.keydown(event));
     window.addEventListener('keyup', (event) => this.keyup(event));
     window.addEventListener('blur', () => this.clearGestures());
+    window.addEventListener('pagehide', () => this.clearGestures());
   }
 
   get selected(): Limb { return this.controls.selected; }
@@ -56,6 +57,11 @@ export class InputController {
   get waitNeutral(): boolean { return this.controls.waitNeutral; }
   get lastSwap() { return this.controls.lastSwap; }
   get selectedTarget(): WorldTarget | null { return this.target; }
+  get pointerState() {
+    return { stick: this.aiming, canvas: this.dragging?.id ?? null,
+      limbs: Object.fromEntries(LIMBS.map((limb) => [limb,
+        this.limbPress?.limb === limb ? this.limbPress.source : null])) };
+  }
   chargeProgress(now: number): number { return this.controls.progress(now); }
 
   private directionFor(limb: Limb, screen: Vec2): Vec2 {
@@ -136,8 +142,8 @@ export class InputController {
     stick.addEventListener('pointermove', (event) => { if (event.pointerId === this.aiming) aim(event); });
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) stick.addEventListener(name, (event) => {
       if (event.pointerId !== this.aiming) return;
+      if (name !== 'pointerup') { this.clearGestures(); return; }
       this.aiming = null;
-      if (name !== 'pointerup') this.controls.stopDirect(false);
       this.keyboardAim();
     });
   }
@@ -154,11 +160,11 @@ export class InputController {
       if (this.dragging?.id !== event.pointerId) return;
       if (this.aiming === null) this.aim((event.clientX - this.dragging.start.x) / 38, (this.dragging.start.y - event.clientY) / 38, false);
     });
-    const end = (event: PointerEvent, released: boolean) => {
+    canvas.addEventListener('pointerup', (event) => {
       if (this.dragging?.id !== event.pointerId) return;
       const { start } = this.dragging;
       this.dragging = null;
-      if (released && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) {
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) {
         const limb = this.controls.press?.limb ?? this.selected;
         const pick = this.renderer.pickAt(event.clientX, event.clientY);
         this.setTarget(pick && this.supportsTarget(limb, pick) ? pick : null);
@@ -169,10 +175,10 @@ export class InputController {
         }
       }
       this.keyboardAim();
-    };
-    canvas.addEventListener('pointerup', (event) => end(event, true));
-    canvas.addEventListener('pointercancel', (event) => end(event, false));
-    canvas.addEventListener('lostpointercapture', (event) => end(event, false));
+    });
+    for (const name of ['pointercancel', 'lostpointercapture'] as const) canvas.addEventListener(name, (event) => {
+      if (this.dragging?.id === event.pointerId) this.clearGestures();
+    });
   }
 
   private mountLimb(node: HTMLButtonElement): void {
@@ -182,13 +188,10 @@ export class InputController {
       event.preventDefault();
       node.setPointerCapture(event.pointerId);
     });
-    node.addEventListener('pointermove', (event) => {
-      if (this.limbPress?.source === event.pointerId && !inside(node, event, CLIMB_INPUT.slideTolerancePx)) this.endLimb(event.pointerId, false);
+    node.addEventListener('pointerup', (event) => this.endLimb(event.pointerId, true, event.timeStamp));
+    for (const name of ['pointercancel', 'lostpointercapture'] as const) node.addEventListener(name, (event) => {
+      if (this.limbPress?.source === event.pointerId) this.clearGestures();
     });
-    node.addEventListener('pointerup', (event) => this.endLimb(event.pointerId, inside(node, event), event.timeStamp));
-    node.addEventListener('pointercancel', (event) => this.endLimb(event.pointerId, false));
-    node.addEventListener('lostpointercapture', (event) => this.endLimb(event.pointerId, false));
-    node.addEventListener('contextmenu', (event) => event.preventDefault());
     node.addEventListener('click', (event) => {
       if (event.detail === 0 && !(event instanceof PointerEvent && event.pointerType)) this.select(limb);
     });
@@ -263,9 +266,4 @@ export class InputController {
     if (this.arrows.delete(event.key)) this.keyboardAim();
     if (event.code === this.limbPress?.source) { event.preventDefault(); this.endLimb(event.code, true, event.timeStamp); }
   }
-}
-
-function inside(node: HTMLElement, event: PointerEvent, slop = 0): boolean {
-  const box = node.getBoundingClientRect();
-  return event.clientX >= box.left - slop && event.clientX <= box.right + slop && event.clientY >= box.top - slop && event.clientY <= box.bottom + slop;
 }

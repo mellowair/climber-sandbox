@@ -50,7 +50,8 @@ export type ContactFitGeometry = {
 export type ContactRegion = { center: Vec2; radius: Vec2; shape: 'ellipse' | 'hold' };
 export type ContactFootprint = { x: number; y: number; depth: number; angle: number; mode: ContactStyle };
 export type FootContactMode = 'FullContact' | 'PartialContact' | 'BraceContact' | 'WallSmear' | 'FreeLimb';
-export type ContactPlacement = { footprint: ContactFootprint; fit: number; coverage?: number; footMode?: FootContactMode; reason?: 'region' | 'geometry' };
+export type ContactPlacement = { footprint: ContactFootprint; physicalFootprint?: ContactFootprint; fit: number; coverage?: number;
+  footMode?: FootContactMode; fingers?: number; engagement?: number; reason?: 'region' | 'geometry' };
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
 export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry };

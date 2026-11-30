@@ -86,7 +86,7 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const quality = contact?.quality ?? 0;
     const muscleCapacity = baseStrength * jointFactor * fatigueFactor;
     const fitFactor = contact?.placement?.fit ?? (contact ? 1 : 0);
-    const engagement = contact && !hand ? footSupportFactor(contact, rig.limbs[id].wrist) : 1;
+    const engagement = !contact ? 1 : hand ? contact.placement?.engagement ?? 1 : footSupportFactor(contact, rig.limbs[id].wrist);
     const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * fitFactor * engagement * (anchor?.strength ?? 1);
     const impactBase = hold?.impactTolerance ?? hold?.extensions.impactTolerance ?? defaults?.impact ?? 1;
     const impactTolerance = typeof impactBase === 'number' && Number.isFinite(impactBase) ? clamp(impactBase, .1, 3) : 1;
@@ -159,7 +159,7 @@ export function supportDrive(contacts: readonly Support[], profile: AbilityProfi
     const alignment = Math.max(0, ...rays.map((ray) => dot(ray, direction)));
     const hand = isHand(limb);
     const chain = rig.limbs[limb];
-    const engagement = hand ? 1 : footSupportFactor(contact, chain.wrist);
+    const engagement = hand ? contact.placement?.engagement ?? 1 : footSupportFactor(contact, chain.wrist);
     const alone = hand ? contact.hold.grip : contact.hold.step;
     const quality = contact.quality * (contact.volumeSurface?.quality ?? alone) * (contact.placement?.fit ?? 1) * engagement;
     if (!rays.length) continue;

@@ -1,5 +1,5 @@
 import { rad, v } from './math.ts';
-import { BODY_FIT_LAB, CONTACT_LAB } from './contact-lab.ts';
+import { BODY_FIT_LAB, CONTACT_LAB, MATCH_HOLDS } from './contact-lab.ts';
 import type { RouteData } from './model.ts';
 import { dynamicLab } from './dynamic-lab.ts';
 
@@ -7,6 +7,7 @@ export const TRAINING_LABS = {
   vertical: '对照训练 · 垂直墙 0°',
   overhang: '对照训练 · 仰角墙 25°',
   technique: '专项训练 · 边踩、抵墙与高抬脚',
+  match: '专项训练 · 完整并手、部分并手与换手',
   'reach-0': '可达对照 · 0°',
   'reach-30': '可达对照 · 30°',
   'reach-45': '可达对照 · 45°',
@@ -33,6 +34,7 @@ export function trainingLab(id: string | null): RouteData | undefined {
   const route: RouteData = { ...base, label, wallAngle: angle,
     segments: [{ ...slab, label, angle }, { ...upper, label, angle }],
     initialPose: { ...base.initialPose, pelvis, pitch: id.startsWith('reach-') ? a : .30 * a } };
+  if (id === 'match') return { ...route, holds: [...base.holds.slice(0, 4), ...MATCH_HOLDS] };
   if (id.startsWith('reach-')) {
     const jug = base.holds.find(({ id }) => id === 'J02')!;
     return { ...route, holds: [...base.holds,

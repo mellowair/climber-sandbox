@@ -218,9 +218,9 @@ export class Renderer {
   resize(): void {
     const box = this.canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
-    const pixelSize = clamp(box.width / TEXTURE.width, 1, 2.5);
-    const width = Math.round(box.width / pixelSize);
-    const height = Math.round(box.height / pixelSize);
+    const detail = Math.min(window.devicePixelRatio || 1, 2, TEXTURE.width / box.width, TEXTURE.height / box.height);
+    const width = Math.max(1, Math.round(box.width * detail));
+    const height = Math.max(1, Math.round(box.height * detail));
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;

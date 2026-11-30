@@ -46,17 +46,19 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
       sampled = { rig: sim.rig, volume, limb, report: inspectContactSpace(volume, limb, sim.body, sim.rig.limbs[limb].wrist, occupied) };
     }
     if (sampled) {
-      const { area, remaining, matches, swaps, maxFit, conflicts } = sampled.report;
+      const { area, remaining, matches, partialMatches, swaps, maxFit, conflicts } = sampled.report;
       const hasPeer = occupied.some((item) => item.limb !== limb);
-      const status = hasPeer ? matches ? '可并点' : swaps ? '部分位置可换点' : '不能并点' : '无其他肢体占用';
+      const status = hasPeer
+        ? `完整并点 ${matches ? '可' : '不可'} · 部分并点 ${partialMatches ? '可' : '不可'} · 占位换点 ${swaps ? '可' : '不可'}`
+        : '无其他肢体占用';
       const last = sim.lastContactConflict ? contactConflictText[sim.lastContactConflict] : '';
       const frequent = (Object.keys(conflicts) as (keyof typeof conflicts)[]).sort((a, b) => conflicts[b]! - conflicts[a]!)[0];
       const issue = last ? '最近尝试 · ' + last : frequent ? '常见限制 · ' + contactConflictText[frequent] : '';
-      const value = `${LIMB_LABELS[limb]} · 剩余有效空间约 ${(remaining * 10000).toFixed(1)} / ${(area * 10000).toFixed(1)} cm² · ${status} · K_fit 上限 ${maxFit.toFixed(2)}${issue ? ' · ' + issue : ''}`;
+      const value = `${LIMB_LABELS[limb]} · 完整接触剩余空间约 ${(remaining * 10000).toFixed(1)} / ${(area * 10000).toFixed(1)} cm² · ${status} · K_fit 上限 ${maxFit.toFixed(2)}${issue ? ' · ' + issue : ''}`;
       if (space.textContent !== value) space.textContent = value;
     }
     const content = occupied.map(({ limb, contact, footprint, fit, mode }) =>
-      `${LIMB_LABELS[limb]} · ${mode} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(footprint.x)} × ${format(footprint.y)} m / ${Math.round(footprint.angle * 180 / Math.PI)}° · 位置 ${Math.round(contact.quality * 100)}% · K_fit ${fit.toFixed(2)}`).join(' ｜ ');
+      `${LIMB_LABELS[limb]} · ${contact.placement?.fingers ? '部分抓握 · ' + contact.placement.fingers + ' 指' : contact.placement?.footMode ?? mode} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(2 * footprint.x)} × ${format(2 * footprint.y)} m / ${Math.round(footprint.angle * 180 / Math.PI)}° · 位置 ${Math.round(contact.quality * 100)}% · K_fit ${fit.toFixed(2)}`).join(' ｜ ');
     const value = content || '当前无接触';
     if (occupancy.textContent !== value) occupancy.textContent = value;
   };

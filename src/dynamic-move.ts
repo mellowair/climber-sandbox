@@ -337,7 +337,8 @@ export class DynamicMove {
     const chain = result.rig.limbs[limb];
     let capacity = 810 * (.43 + ability * .0095) * toleranceFactor * (.30 + .70 * quality)
       * (.70 + .21 * clamp01((alignment + 1) / 2) + .09 * directionFit(contact, forceDirection))
-      * (contact.placement?.fit ?? 1) * (.48 + .52 * stamina) * (.94 - Math.max(0, chain.reach - .86) * .80);
+      * (contact.placement?.fit ?? 1) * (contact.placement?.engagement ?? 1)
+      * (.48 + .52 * stamina) * (.94 - Math.max(0, chain.reach - .86) * .80);
     const share = 1 / (1 + others.length * .25);
     let demand = this.impactForce * share;
     let ratio = demand / Math.max(1, capacity);

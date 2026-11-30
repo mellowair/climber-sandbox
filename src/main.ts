@@ -11,7 +11,10 @@ import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
 import { mountAssistDebug } from './assist-debug.ts';
-import { wireLandscape } from './landscape.ts';
+import { FullscreenManager } from './fullscreen-manager.ts';
+import { ViewportManager } from './viewport-manager.ts';
+import { protectGameGestures } from './game-gestures.ts';
+import { mountAppInstallation, standaloneApp } from './install-app.ts';
 import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, LIMBS, limbMap } from './model.ts';
@@ -65,6 +68,9 @@ sim.events.subscribe((event) => {
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
 const liveMove = get('live-move');
+const livePointers = get('live-pointer-metrics');
+const drawPointers = get<HTMLInputElement>('draw-pointers');
+const browserMetrics = get('browser-metrics');
 let previewDirty = true;
 const dialog = get<HTMLDialogElement>('debug-dialog');
 let overviewMode = true;
@@ -75,6 +81,10 @@ const input = new InputController(sim, renderer, { stick, canvas, buttons: limbB
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
 });
+protectGameGestures(document.querySelectorAll<HTMLElement>('[data-game-surface]'));
+const fullscreen = new FullscreenManager(get<HTMLButtonElement>('fullscreen-toggle'),
+  get<HTMLButtonElement>('try-landscape'), get('rotate-help'));
+mountAppInstallation(get<HTMLButtonElement>('install-app'), get('install-help'));
 
 const pause = get<HTMLButtonElement>('pause');
 const reset = get<HTMLButtonElement>('reset');
@@ -561,7 +571,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
   text(gestureHint, input.waitNeutral ? '摇杆回中后再移动' : input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲`
-    : input.dynamicReady ? '松手爆发 · 滑出取消' : input.charging ? '松手移动 · 滑出取消' : '点选肢体后推摇杆');
+    : input.dynamicReady ? '松手爆发' : input.charging ? '松手移动' : '点选肢体后推摇杆');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
@@ -607,6 +617,14 @@ function updateInterface(aim: Preview | null, fps: number): void {
     panel.bar.style.setProperty('--stamina', pct(state.stamina / ENERGY.max));
     panel.bar.style.setProperty('--recoverable', pct(state.maxStamina / ENERGY.max));
   }
+  livePointers.hidden = !devMode || !drawPointers.checked || overviewMode;
+  if (!livePointers.hidden || dialog.open) {
+    const pointers = input.pointerState;
+    const active = LIMBS.filter((id) => pointers.limbs[id] !== null).map((id) => `${LIMB_LABELS[id]} ${pointers.limbs[id]}`);
+    const state = `摇杆 ${pointers.stick ?? '—'} · 画布 ${pointers.canvas ?? '—'} · ${active.join(' / ') || '无肢体指针'} · ${input.dynamicReady ? '爆发就绪' : input.mode}`;
+    text(livePointers, state);
+    if (dialog.open) text(browserMetrics, `全屏 ${fullscreen.active ? '已进入' : fullscreen.supported ? '可用' : '不可用'} · ${standaloneApp() ? '主屏幕应用' : '浏览器页面'} · ${state}`);
+  }
   if (dialog.open) {
     text(debugNote, sim.notice.text);
     refreshPoseDebug(fps);
@@ -640,13 +658,11 @@ function updateCompetitionTime(now: number): void {
   if (!expired && sim.session.expired) input.clearGestures();
 }
 document.addEventListener('visibilitychange', () => { updateCompetitionTime(performance.now()); suspendTiming(); });
-new ResizeObserver(() => renderer.resize()).observe(canvas);
-window.addEventListener('resize', () => input.clearGestures());
-wireLandscape(game, get('rotate-prompt'), get<HTMLButtonElement>('try-landscape'), get('rotate-help'), (blocked) => {
+new ViewportManager(game, get('rotate-prompt'), (blocked) => {
   portraitBlocked = blocked;
   if (blocked && dialog.open) dialog.close();
   suspendTiming();
-});
+}, () => renderer.resize(), [canvas, routeCanvas]);
 
 function frame(now: number): void {
   updateCompetitionTime(now);

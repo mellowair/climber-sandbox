@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "攀岩实验场",
+  "short_name": "攀岩实验场",
+  "description": "横屏抱石游戏，独立控制四肢，练习静态与动态攀爬。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "theme_color": "#152622",
+  "background_color": "#12251f",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

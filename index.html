@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#152622">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="%BASE_URL%manifest.webmanifest">
+  <link rel="icon" href="%BASE_URL%icons/icon-192.png">
+  <link rel="apple-touch-icon" href="%BASE_URL%icons/apple-touch-icon.png">
   <title>攀岩实验场 · 抱石核心测试</title>
 </head>
 <body>
@@ -12,7 +18,7 @@
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
-        <div class="hud-buttons"><label class="master-volume"><span>音量</span><input id="master-volume" aria-label="主音量" type="range" min="0" max="100" value="66"></label><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
+        <div class="hud-buttons"><label class="master-volume"><span>音量</span><input id="master-volume" aria-label="主音量" type="range" min="0" max="100" value="66"></label><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="fullscreen-toggle" type="button" aria-pressed="false" hidden>全屏</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
       </div>
     </header>
 
@@ -25,13 +31,13 @@
           <div><span>岩点</span><strong id="preview-hold">—</strong></div>
           <div><span>姿态</span><strong id="preview-status">预览</strong></div>
         </div>
-        <div id="stick" class="stick" aria-label="360 度方向摇杆，可使用键盘方向键" role="application" tabindex="0"><span></span></div>
+        <div id="stick" class="stick" aria-label="360 度方向摇杆，可使用键盘方向键" role="application" tabindex="0" data-game-surface><span></span></div>
         <div class="aim-help">点选肢体后推摇杆</div>
       </section>
 
       <section class="stage" aria-label="游戏岩墙">
-        <canvas id="wall-canvas" width="640" height="360" aria-label="测试岩墙，可点按或拖动以设置出手方向"></canvas>
-        <canvas id="route-canvas" aria-label="三维线路，可拖动旋转、双指或滚轮缩放" hidden></canvas>
+        <canvas id="wall-canvas" width="640" height="360" aria-label="测试岩墙，可点按或拖动以设置出手方向" data-game-surface></canvas>
+        <canvas id="route-canvas" aria-label="三维线路，可拖动旋转、双指或滚轮缩放" data-game-surface hidden></canvas>
         <p id="route-preview-note" class="route-preview-note" role="status" hidden></p>
         <div class="route-tools" role="group" aria-label="预览视角">
           <button type="button" data-route-view="front" aria-pressed="false" disabled>正面</button>
@@ -40,11 +46,12 @@
         </div>
         <div class="wall-tags"><span id="wall-title">动作测试岩墙</span><span id="sim-state">全墙预览</span></div>
         <div class="wall-message" id="notice" aria-live="polite">查看全墙后开始攀爬。</div>
+        <output id="live-pointer-metrics" class="pointer-overlay" hidden></output>
       </section>
 
       <section class="action-zone pane" aria-labelledby="controls-title">
         <div class="zone-heading"><h2 id="controls-title">肢体</h2><output id="charge-readout" aria-label="蓄力进度">—</output></div>
-        <div class="limb-choice" role="group" aria-label="肢体选择与体力">
+        <div class="limb-choice" role="group" aria-label="肢体选择与体力" data-game-surface>
           <button class="limb-button" type="button" data-limb="leftHand" disabled><span>左手 <kbd>1</kbd></span></button>
           <button class="limb-button" type="button" data-limb="rightHand" disabled><span>右手 <kbd>2</kbd></span></button>
           <button class="limb-button" type="button" data-limb="leftFoot" disabled><span>左脚 <kbd>3</kbd></span></button>
@@ -58,12 +65,15 @@
           <output class="route-hold-data" id="route-hold-data" aria-live="polite">点按岩点查看尺寸</output>
           <select id="route-training" aria-label="切换测试线路"></select>
           <button id="begin" class="primary" type="button">开始攀爬</button>
+          <details class="app-install"><summary>安装到主屏幕</summary>
+            <div><p id="install-help">如浏览器支持安装，请在浏览器菜单中选择安装应用。</p><button id="install-app" type="button" hidden>安装游戏</button></div>
+          </details>
         </div>
       </section>
     </div>
   </main>
 
-  <div id="rotate-prompt" class="rotate-prompt" role="dialog" aria-modal="true" aria-labelledby="rotate-title" hidden>
+  <div id="rotate-prompt" class="rotate-prompt" role="dialog" aria-modal="true" aria-labelledby="rotate-title" tabindex="-1" hidden>
     <div class="rotate-card"><span class="rotate-icon" aria-hidden="true"></span><h2 id="rotate-title">请横过手机</h2><p id="rotate-help">横屏后可以双手同时操作摇杆和动作按钮。</p><button id="try-landscape" class="primary" type="button">尝试切换横屏</button></div>
   </div>
 
@@ -138,8 +148,10 @@
       <details class="profile">
         <summary>操作与辅助吸附</summary>
         <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助吸附范围</label>
-          <label class="check"><input id="draw-contact-areas" type="checkbox">显示岩点接触区</label></div>
+          <label class="check"><input id="draw-contact-areas" type="checkbox">显示岩点接触区</label>
+          <label class="check"><input id="draw-pointers" type="checkbox">攀爬时显示触控指针</label></div>
         <div id="assist-metrics" class="physics-metrics"></div>
+        <p id="browser-metrics" class="keyboard"></p>
       </details>
       <details class="profile">
         <summary>接触反馈</summary>

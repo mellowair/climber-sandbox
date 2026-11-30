@@ -1,5 +1,5 @@
 import { DEFAULT_BODY } from './config.ts';
-import { contactPlacement, contactSpaceOverlaps } from './contact-fit.ts';
+import { contactPlacement, contactSpaceOverlaps, partialContact } from './contact-fit.ts';
 import { isHand, LIMBS } from './model.ts';
 import type { Body, Contact, ContactFootprint, Hold, Limb, LimbMap } from './model.ts';
 
@@ -15,14 +15,16 @@ export const contactConflictText: Record<ContactConflict, string> = {
   occupied: '接触占用重叠', capacity: '岩点接触容量已满', geometry: '手脚尺寸与接触面不适配',
   region: '有效接触区放不下当前接触', limb: '肢体末端发生碰撞或无法退让', invalid: '岩点不支持该接触',
 };
-export type ContactDecision = { kind: 'attach' | 'match'; peer?: Limb } | { kind: 'swap'; replaced: Limb }
+export type ContactDecision = { kind: 'attach' | 'match'; peer?: Limb; partial?: Contact } | { kind: 'swap'; replaced: Limb; reason: 'occupied' | 'capacity' }
   | { kind: 'blocked'; reason: ContactConflict };
 
 export function contactCapacity(hold: Readonly<Hold>) {
   const config = hold.contactCapacity;
-  const allowMatch = config?.allowMatch ?? hold.match;
+  const broadHandRegion = hold.hands && ['Jug', 'Sloper', 'Macro'].includes(hold.type)
+    && (hold.contactPatches?.hand ?? [{ radius: hold.effective }]).some(({ radius }) => Math.max(radius.x, radius.y) >= .083);
+  const allowMatch = config?.allowMatch ?? (hold.match || broadHandRegion);
   const maxHandContacts = !hold.hands ? 0 : config?.maxHandContacts ?? (allowMatch ? 2 : 1);
-  const maxFootContacts = !hold.feet ? 0 : config?.maxFootContacts ?? (allowMatch ? 2 : 1);
+  const maxFootContacts = !hold.feet ? 0 : config?.maxFootContacts ?? ((config?.allowMatch ?? hold.match) ? 2 : 1);
   const maxTotalContacts = config?.maxTotalContacts ?? (allowMatch ? maxHandContacts + maxFootContacts : 1);
   return { allowMatch, allowSwap: config?.allowSwap ?? true, maxHandContacts, maxFootContacts, maxTotalContacts,
     footprint: config?.footprint };
@@ -54,19 +56,33 @@ export function decideContact(limb: Limb, contact: Contact, occupied: readonly O
   if (placement.reason) return { kind: 'blocked', reason: placement.reason };
   const incoming = record(limb, { ...contact, placement }, body);
   const others = occupied.filter((item) => item.limb !== limb && item.contact.hold.id === contact.hold.id);
-  const conflict = (remaining: readonly OccupiedContact[]): ContactConflict | undefined => {
+  const conflict = (remaining: readonly OccupiedContact[], next = incoming): ContactConflict | undefined => {
     if ((!policy.allowMatch && remaining.length) || remaining.length >= policy.maxTotalContacts
       || remaining.filter((item) => sameKind(item.limb)).length >= maxKind) return 'capacity';
-    if (remaining.some((item) => placementOverlaps(item, incoming))) return 'occupied';
+    if (remaining.some((item) => placementOverlaps(item, next))) return 'occupied';
   };
   const blocked = conflict(others);
   if (!blocked) {
     const peer = others.find((item) => sameKind(item.limb));
     return peer ? { kind: 'match', peer: peer.limb } : { kind: 'attach' };
   }
-  if (swap && policy.allowSwap) {
-    const replacement = others.find((item) => sameKind(item.limb) && !conflict(others.filter(({ limb }) => limb !== item.limb)));
-    if (replacement) return { kind: 'swap', replaced: replacement.limb };
+  if (blocked === 'occupied') {
+    const partial = partialContact({ ...contact, placement }, limb, body);
+    if (partial && !conflict(others, record(limb, partial, body))) {
+      const peer = others.find((item) => sameKind(item.limb));
+      return peer ? { kind: 'match', peer: peer.limb, partial } : { kind: 'attach', partial };
+    }
+  }
+  if (swap && policy.allowSwap && (blocked === 'occupied' || blocked === 'capacity')) {
+    const replacement = others.find((item) => sameKind(item.limb) && placementOverlaps(item, incoming)
+      && !conflict(others.filter(({ limb }) => limb !== item.limb)));
+    if (replacement) return { kind: 'swap', replaced: replacement.limb, reason: blocked };
   }
   return { kind: 'blocked', reason: blocked };
+}
+
+export function contactPriority(decision: ContactDecision, contact: Contact): number {
+  if (decision.kind === 'blocked') return 3;
+  if (decision.kind === 'swap') return 2;
+  return decision.partial || contact.placement?.physicalFootprint || contact.placement?.footMode === 'PartialContact' ? 1 : 0;
 }

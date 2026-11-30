@@ -4,7 +4,11 @@ import { ContactFeedback, contactQualityGrade, contactFeedbackLabel } from '../s
 import { ClimbEvents } from '../src/climb-events.ts';
 import type { ClimbEvent } from '../src/climb-events.ts';
 import { CONTACT_LAB } from '../src/contact-lab.ts';
-import { contactCapacity } from '../src/contact-management.ts';
+import { contactCapacity, contactPriority } from '../src/contact-management.ts';
+import { snapContact } from '../src/contact-assist.ts';
+import { inspectContactSpace } from '../src/contact-space.ts';
+import { abilityPreset } from '../src/support-profile.ts';
+import { trainingLab } from '../src/training-lab.ts';
 import { panelContact, wallPoint } from '../src/holds.ts';
 import { distance, length, scale, unit, v } from '../src/math.ts';
 import type { Vec3 } from '../src/math.ts';
@@ -49,6 +53,78 @@ function override(id: string, patch: Partial<Hold>) {
 }
 const handPatch = [{ center: v(), radius: { x: .145, y: .058 }, style: 'jug' as const }];
 const footPatch = [{ center: v(), radius: { x: .145, y: .058 }, style: 'toe' as const }];
+
+test('training Jug, Sloper and independent grip regions support full hand matches', () => {
+  for (const [holdId, offset] of [['M01', .055], ['M02', .069], ['M05', .059]] as const) {
+    const sim = new Simulation(trainingLab('match')!);
+    reach(sim, 'leftHand', sample(sim, 'leftHand', holdId, -offset).point);
+    const first = sim.limbs.leftHand.contact!;
+    const events = watch(sim);
+    reach(sim, 'rightHand', sample(sim, 'rightHand', holdId, offset).point);
+    assert.equal(sim.limbs.leftHand.contact, first);
+    assert.equal(sim.limbs.rightHand.contact!.placement?.fingers, undefined);
+    assert.ok(distance(first.point, sim.limbs.rightHand.contact!.point) > .08);
+    assert.ok(sim.support!.limbs.leftHand.gripCapacity > 0 && sim.support!.limbs.rightHand.gripCapacity > 0);
+    assert.equal(events.filter(({ type }) => type === 'HandMatch').length, 1);
+    assert.ok(!events.some(({ type }) => type === 'HandSwap'));
+  }
+});
+
+test('the narrow edge permits partial matching and stronger fingers improve measured capacity', () => {
+  const capacity = (strength: 'normal' | 'grip') => {
+    const sim = new Simulation(trainingLab('match')!);
+    assert.ok(sim.setAbilityProfile(abilityPreset(strength)));
+    reach(sim, 'leftHand', sample(sim, 'leftHand', 'M03', -.039).point);
+    const rock = sim.holdVolumes.find(({ id }) => id === 'M03')!;
+    const space = inspectContactSpace(rock, 'rightHand', sim.body, sim.rig.limbs.rightHand.wrist, sim.occupiedContacts('M03'));
+    assert.equal(space.matches, 0);
+    assert.ok(space.partialMatches > 0);
+    const first = sim.limbs.leftHand.contact;
+    const events = watch(sim);
+    reach(sim, 'rightHand', sample(sim, 'rightHand', 'M03', .039).point);
+    const next = sim.limbs.rightHand.contact!.placement!;
+    assert.equal(events.filter(({ type }) => type === 'HandMatch').length, 1);
+    assert.equal(sim.limbs.leftHand.contact, first);
+    assert.ok(next.fingers! >= 1 && next.engagement! < 1);
+    return sim.support!.limbs.rightHand.gripCapacity;
+  };
+  const normal = capacity('normal');
+  assert.ok(normal > 0 && capacity('grip') > 2 * normal);
+});
+
+test('a single-hand Crimp swaps an occupied slot, and never swaps for capacity alone', () => {
+  const sim = new Simulation(trainingLab('match')!);
+  const left = sample(sim, 'leftHand', 'M04');
+  reach(sim, 'leftHand', left.point);
+  const events = watch(sim);
+  const rock = sim.holdVolumes.find(({ id }) => id === 'M04')!;
+  assert.equal(sim.contactDecision('rightHand', sample(sim, 'rightHand', 'M04'), true).kind, 'swap');
+  reach(sim, 'rightHand', sample(sim, 'rightHand', 'M04').point);
+  assert.deepEqual(sim.occupiedContacts(rock.id).map(({ limb }) => limb), ['rightHand']);
+  assert.equal(events.filter(({ type }) => type === 'HandSwap').length, 1);
+
+  const single = override('T02', { contactCapacity: { allowMatch: false, maxHandContacts: 1 } });
+  reach(single, 'leftHand', sample(single, 'leftHand', 'T02', -.065).point);
+  assert.deepEqual(single.contactDecision('rightHand', sample(single, 'rightHand', 'T02', .065), true),
+    { kind: 'blocked', reason: 'capacity' });
+  assert.deepEqual(single.occupiedContacts('T02').map(({ limb }) => limb), ['leftHand']);
+});
+
+test('static assist ranks a nearby legal match above the occupied perfect grip or an alternate rock', () => {
+  const sim = new Simulation(trainingLab('match')!);
+  const best = sample(sim, 'leftHand', 'M01');
+  reach(sim, 'leftHand', best.point);
+  const manual = sample(sim, 'rightHand', 'M01');
+  const priority = (contact: Contact) => contactPriority(sim.contactDecision('rightHand', contact, true), contact);
+  assert.equal(priority(manual), 2);
+  const read = snapContact({ mode: 'DirectMove', limb: 'rightHand', origin: manual.point, direction: v(1), speed: 0,
+    control: 60, stability: 1, volumes: sim.holdVolumes, manual, occupied: () => true, priority,
+    accepts: (candidate) => priority(candidate) < 3 });
+  assert.equal(read.candidate?.hold.id, 'M01');
+  assert.equal(priority(read.candidate!), 0);
+  assert.ok(read.candidate!.point.x > manual.point.x && read.candidate!.quality < manual.quality);
+  assert.ok(distance(read.candidate!.point, manual.point) <= read.radius);
+});
 
 test('a one-foot rock swaps only on release and hands never leave their original pins', () => {
   const sim = new Simulation(CONTACT_LAB);
