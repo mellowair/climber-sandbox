@@ -35,7 +35,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -357,7 +357,7 @@ export class Renderer {
   draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null): void {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
-    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.assist, view.quality, view.motion, view.ids]
+    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas, view.assist, view.quality, view.motion, view.ids]
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
@@ -365,7 +365,7 @@ export class Renderer {
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 630
       : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
     const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
-    if (!this.impulses.length && !this.actor.fade.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
+    if (!this.impulses.length && !this.actor.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
     ctx.fillStyle = '#294039';
@@ -394,7 +394,10 @@ export class Renderer {
       ctx.restore();
       return;
     }
-    this.drawActor(sim, view.bones, !!view.ids, now, moving);
+    const focus = sim.actionLimb ?? sim.staticLimb ?? (aim || target ? selected : undefined);
+    const targetPoint = aim?.possibleContact?.point ?? target?.point;
+    this.drawActor(sim, view.bones, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : []);
+    if (view.ids) this.canvas.dataset.transparentParts = this.actor.transparentParts.join(' ');
     this.drawFeedback(now, 1 / ratio);
     if (sim.canOperate) {
       const selectedPoint = this.project(sim.rig.limbs[selected].end);
@@ -415,6 +418,24 @@ export class Renderer {
       if (read.radius > 0) this.rangeRing(origin, origin, read.radius, panel);
       ctx.strokeStyle = '#ffcf72';
       if (read.bestRadius > 0) this.rangeRing(origin, origin, read.bestRadius, panel);
+      ctx.restore();
+    }
+    if (view.areas) {
+      ctx.save();
+      ctx.strokeStyle = isHand(selected) ? '#f7cf7d' : '#7cd9ed';
+      ctx.lineWidth = 1;
+      for (const rock of sim.holdVolumes) {
+        if (!(isHand(selected) ? rock.hold.hands : rock.hold.feet)) continue;
+        for (const area of contactOutlines(rock, selected)) {
+          ctx.beginPath();
+          area.forEach((point, i) => {
+            const p = this.project(point);
+            if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+          });
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
       ctx.restore();
     }
     if (view.motion) {
@@ -764,7 +785,9 @@ export class Renderer {
     this.ctx.stroke();
   }
 
-  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number): void {
+  get transparentParts() { return this.actor.transparentParts; }
+
+  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number, focus?: Limb, targets?: readonly Vec3[]): void {
     const { rig, body, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
     const chest = this.project(rig.chest);
@@ -865,7 +888,7 @@ export class Renderer {
           markLoad();
         }
       }
-    }, now, moving);
+    }, now, moving, focus, targets);
     if (!bones) return;
     line(ctx, pelvis, head, 1, '#f9dc9b');
     for (const id of LIMBS) {

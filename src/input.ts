@@ -182,14 +182,14 @@ export class InputController {
   private mountLimb(node: HTMLButtonElement): void {
     const limb = node.dataset.limb as Limb;
     node.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !this.beginLimb(limb, event.pointerId, node)) return;
+      if (event.button !== 0 || !this.beginLimb(limb, event.pointerId, node, event.timeStamp)) return;
       event.preventDefault();
       node.setPointerCapture(event.pointerId);
     });
     node.addEventListener('pointermove', (event) => {
       if (this.limbPress?.source === event.pointerId && !inside(node, event, CLIMB_INPUT.slideTolerancePx)) this.endLimb(event.pointerId, false);
     });
-    node.addEventListener('pointerup', (event) => this.endLimb(event.pointerId, inside(node, event)));
+    node.addEventListener('pointerup', (event) => this.endLimb(event.pointerId, inside(node, event), event.timeStamp));
     node.addEventListener('pointercancel', (event) => this.endLimb(event.pointerId, false));
     node.addEventListener('lostpointercapture', (event) => this.endLimb(event.pointerId, false));
     node.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -222,18 +222,18 @@ export class InputController {
     if (this.target && !this.supportsTarget(limb, this.target)) this.clearTarget();
   }
 
-  private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement): boolean {
+  private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement, now = performance.now()): boolean {
     if (!this.hooks.enabled() || this.limbPress || this.powerSource !== null) return false;
-    if (!this.controls.begin(limb, source, performance.now())) return false;
+    if (!this.controls.begin(limb, source, now)) return false;
     this.limbPress = { limb, source, node };
     return true;
   }
 
-  private endLimb(source: Source, released: boolean): void {
+  private endLimb(source: Source, released: boolean, now = performance.now()): void {
     const press = this.limbPress;
     if (press?.source !== source) return;
     const target = this.target && this.supportsTarget(press.limb, this.target) ? this.target : undefined;
-    this.controls.finish(source, released && this.hooks.enabled(), performance.now(),
+    this.controls.finish(source, released && this.hooks.enabled(), now,
       target ? this.sim.directionToTarget(press.limb, target) : this.directionFor(press.limb, this.heading), target);
     if (released && this.target && !this.supportsTarget(this.selected, this.target)) this.clearTarget();
     this.releaseLimbPointer();

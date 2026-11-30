@@ -1,4 +1,4 @@
-# 攀岩实验场 V0.4.0
+# 攀岩实验场 V0.4.1
 
 在 12 点测试线「折角」出手、换脚和伸腿配重。3D 可看五段墙面的连接，进入 2D 后镜头跟随人物。两种视图共用三维墙体和岩点切面。
 
@@ -18,13 +18,15 @@ npm.cmd run dev
 ## 操作
 
 1. 横屏打开游戏，在 3D 观察场景拖动旋转，双指或滚轮缩放。点按岩点查看尺寸和手脚接触区。绿圈表示起步，屋檐金圈是需双手合点的结束点。点「开始攀爬」进入 2D。
-2. 点按一枚肢体按钮即可持续选中。推摇杆直接移肢，轻推可微调，摇杆回中后会尝试确认接触。换点成功时会选中刚让位的手脚。摇杆回中后即可继续移动。
+2. 点按一枚肢体按钮即可持续选中。推摇杆直接移肢，轻推可微调。剩余支撑稳定时可边推边自动确认接触，回中也可尝试确认。换点成功时会选中刚让位的手脚，摇杆回中后即可继续移动。
 3. 长按任意肢体并松开可进行较远的静态移动。想爆发时先点按 Power，再长按左手或右手。摇杆或点按岩点可以指定方向，松开手键出手。空中仍可用手部爆发补抓。
 4. 正式界面顶部可暂停、继续、重新挑战和静音。桌面按 `Shift+F2`，或用 [开发者模式](https://mellowair.github.io/climber-sandbox/?dev=1) 调整墙段、岩点、镜头、试验动作速度与查看吸附范围。
 
 电脑用 `1`–`4`、方向键和 `P`。点按岩点可标记出手位置，摇杆或方向键可以改回手动瞄准。正在移动的手臂或腿挡住岩点时会独立淡化。肢体按钮下方是各自的体力条，灰区表示累积疲劳降低的可恢复上限。持续承重、主动持姿和动作消耗体力，负荷低时恢复。
 
 ## 动态验证场景
+
+线路预览的下拉菜单可切换到 [垂直墙](https://mellowair.github.io/climber-sandbox/?lab=vertical)、[25° 仰角墙](https://mellowair.github.io/climber-sandbox/?lab=overhang) 或 [专项训练](https://mellowair.github.io/climber-sandbox/?lab=technique&dev=1)。专项训练的 `E01` 可从中心到边沿练习完整踩踏、部分踩踏与轻抵。顶栏提供主音量和静音。
 
 先试[远距离抓握](https://mellowair.github.io/climber-sandbox/?lab=reach&dev=1)，点按上方岩点，点按 Power 后按住右手蓄满并释放。也可测试[跨墙面](https://mellowair.github.io/climber-sandbox/?lab=cross&dev=1)、[扣点滑脱](https://mellowair.github.io/climber-sandbox/?lab=crimp&dev=1)、[越过 Volume](https://mellowair.github.io/climber-sandbox/?lab=volume&dev=1)和[大体积阻挡](https://mellowair.github.io/climber-sandbox/?lab=blocked&dev=1)。开发者面板可切换全部七个场景。
 

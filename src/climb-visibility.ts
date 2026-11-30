@@ -12,6 +12,10 @@ const EMPTY = -2;
 const WALL = -1;
 export const ACTOR_OCCLUSION = { opacity: .40, fadeMs: 100, depthEpsilon: .006, minPixels: 3, motionWindowMs: 75 };
 
+export function bodyBlocksTarget(viewerDepth: number, targetDepth: number, surfaceDepth: number): boolean {
+  return viewerDepth > targetDepth + ACTOR_OCCLUSION.depthEpsilon && surfaceDepth <= targetDepth + .024;
+}
+
 export class LimbVisualMotion {
   private last = new Map<Limb, { end: Vec3; moved: number }>();
 
@@ -109,7 +113,7 @@ export type FadeSettings = typeof ACTOR_OCCLUSION;
 type Fade = { from: number; to: number; start: number };
 
 export class ClimbFade {
-  private states = new Map<Limb, Fade>();
+  private states = new Map<string, Fade>();
   animating = false;
 
   readonly settings: FadeSettings;
@@ -117,7 +121,7 @@ export class ClimbFade {
 
   reset(): void { this.states.clear(); this.animating = false; }
 
-  update(limb: Limb, moving: boolean, covered: boolean, now: number): number {
+  update(limb: string, moving: boolean, covered: boolean, now: number): number {
     if (!moving) {
       this.states.delete(limb);
       return 1;

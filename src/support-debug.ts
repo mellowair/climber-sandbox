@@ -16,7 +16,7 @@ export function mountSupportDebug(sim: Simulation) {
   const energyTable = document.querySelector('#energy-rows')!;
   const fields = ['支撑状态', '失稳原因', '最近负荷脱离', '世界重力 XYZ · U', '重心 XYZ · m', '力残差 XYZ · U',
     '力矩残差 XYZ · U·m', '归一化力 / 力矩', '核心需求 / 能力 · U', '核心负荷率', '支撑力大小之和 · U',
-    '全身失稳', '尝试次数', '比赛剩余时间', '地面累计休息', '最近动作消耗'];
+    '全身失稳', '尝试次数', '比赛剩余时间', '地面累计休息', '最近动作消耗', '最近脱手或掉落原因'];
   const outputs = fields.map((field) => {
     const row = document.createElement('div');
     const caption = document.createElement('span');
@@ -33,7 +33,7 @@ export function mountSupportDebug(sim: Simulation) {
     const name = document.createElement('th');
     name.scope = 'row';
     name.textContent = LIMB_LABELS[id];
-    const cells = Array.from({ length: 12 }, () => document.createElement('td'));
+    const cells = Array.from({ length: 15 }, () => document.createElement('td'));
     row.append(name, ...cells);
     table.append(row);
     const energyRow = document.createElement('tr');
@@ -83,7 +83,8 @@ export function mountSupportDebug(sim: Simulation) {
       percent(load.normalizedForce) + ' / ' + percent(load.normalizedMoment), num(load.core.demand) + ' / ' + num(load.core.capacity),
       percent(load.core.ratio), num(load.externalMagnitude), num(sim.unstable) + ' / 100', String(session.attempts),
       session.mode === 'CompetitionMode' ? Math.ceil(session.remaining) + ' s' : '自由练习',
-      num(session.groundRestSeconds) + ' s', last ? last.kind + ' · ' + LIMBS.map((id) => LIMB_LABELS[id] + ' ' + num(last.paid[id])).join(' / ') : '—'];
+      num(session.groundRestSeconds) + ' s', last ? last.kind + ' · ' + LIMBS.map((id) => LIMB_LABELS[id] + ' ' + num(last.paid[id])).join(' / ') : '—',
+      sim.lastMotionFailure || '—'];
     outputs.forEach((node, i) => set(node, summary[i]));
     for (const id of LIMBS) {
       const limb = load.limbs[id];
@@ -99,7 +100,11 @@ export function mountSupportDebug(sim: Simulation) {
         cone ? cone.mode + ' · μ ' + num(cone.friction) : '—',
         cone ? vector(cone.surface) + ' ｜ ' + vector(cone.normal) : '—',
         vector(limb.actualDirection) + ' ｜ ' + vector(limb.preferredDirection),
-        cone ? cone.rays.map(vector).join(' ｜ ') || '无合法方向' : '—'];
+        cone ? cone.rays.map(vector).join(' ｜ ') || '无合法方向' : '—',
+        isHand(id) ? '—' : (contact?.placement?.footMode ?? 'FreeLimb') + ' · ' + percent(contact?.placement?.coverage ?? 0),
+        contact?.placement ? [contact.placement.footprint.x * 200, contact.placement.footprint.y * 200,
+          contact.placement.footprint.depth * 200].map(num).join(' × ') : '—',
+        isHand(id) ? '—' : num(limb.pressure) + ' / ' + num(limb.frictionForce)];
       rows[id].cells.forEach((node, i) => set(node, cell[i]));
       const values = [[energy.stamina, energy.maxStamina].map(num).join(' / '), num(energy.staminaChangeRate),
         percent(energy.fatigueMultiplier), num(energy.instability)];

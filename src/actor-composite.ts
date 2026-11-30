@@ -1,4 +1,4 @@
-import { ACTOR_OCCLUSION, ClimbFade } from './climb-visibility.ts';
+import { ACTOR_OCCLUSION, bodyBlocksTarget, ClimbFade } from './climb-visibility.ts';
 import type { ClimbDepth } from './climb-visibility.ts';
 import { clamp, mix } from './math.ts';
 import type { Vec3 } from './math.ts';
@@ -23,11 +23,18 @@ export class ActorComposite {
   private owner: Uint8Array;
   private alpha: Uint8Array;
   private covered: Uint8Array;
+  private focusDepth: Float32Array;
+  private focusColor: Uint8ClampedArray;
+  private focusOwner: Uint8Array;
+  private frontColor: Uint8ClampedArray;
+  private partFade = new ClimbFade({ opacity: .35 });
+  transparentParts: string[] = [];
   private image?: ImageData;
   private cachedParts?: readonly ActorPart[];
   private lastRect?: Rect;
   private scene: ClimbDepth;
   private moving = 0;
+  private targetKey = '';
   private opacityDirty = false;
 
   constructor(scene: ClimbDepth) {
@@ -41,12 +48,18 @@ export class ActorComposite {
     this.owner = new Uint8Array(paddedWidth * height);
     this.alpha = new Uint8Array(paddedWidth * height);
     this.covered = new Uint8Array(LIMBS.length);
+    this.focusDepth = new Float32Array(this.depth.length);
+    this.focusColor = new Uint8ClampedArray(this.depth.length * 4);
+    this.focusOwner = new Uint8Array(this.depth.length);
+    this.frontColor = new Uint8ClampedArray(this.depth.length * 4);
   }
 
-  reset(): void { this.fade.reset(); this.cachedParts = undefined; this.lastRect = undefined; }
+  reset(): void { this.fade.reset(); this.partFade.reset(); this.transparentParts = []; this.cachedParts = undefined; this.lastRect = undefined; }
+  get animating() { return this.fade.animating || this.partFade.animating; }
 
   configure(key: 'opacity' | 'fadeMs', value: number): void {
     this.fade.settings[key] = value;
+    this.partFade.settings[key] = value;
     this.opacityDirty = true;
   }
 
@@ -59,19 +72,21 @@ export class ActorComposite {
   }
 
   draw(ctx: CanvasRenderingContext2D, parts: readonly ActorPart[], paint: (ctx: CanvasRenderingContext2D, id: string) => void,
-    now: number, moving: number): void {
-    const changed = parts !== this.cachedParts;
-    if (changed) this.rasterize(parts, paint);
-    if (changed || this.fade.animating || this.moving !== moving || this.opacityDirty) {
-      this.moving = moving;
+    now: number, moving: number, focus?: Limb, points: readonly Vec3[] = []): void {
+    const changed = parts !== this.cachedParts || moving !== this.moving;
+    const key = [focus, ...points.flatMap(({ x,y,z }) => [x,y,z])].join('|');
+    if (changed) this.rasterize(parts, paint, moving);
+    this.moving = moving;
+    if (changed || this.animating || this.opacityDirty || key !== this.targetKey) {
+      this.updateOpacity(parts, now, moving, focus, points);
+      this.targetKey = key;
       this.opacityDirty = false;
-      this.updateOpacity(parts, now);
     }
     const rect = this.lastRect;
     if (rect) ctx.drawImage(this.output.canvas, 0, 0, rect.width, rect.height, rect.x, rect.y, rect.width, rect.height);
   }
 
-  private rasterize(parts: readonly ActorPart[], paint: (ctx: CanvasRenderingContext2D, id: string) => void): void {
+  private rasterize(parts: readonly ActorPart[], paint: (ctx: CanvasRenderingContext2D, id: string) => void, mask: number): void {
     this.cachedParts = parts;
     const rect = this.bounds(parts);
     if (!rect.width || !rect.height) { this.lastRect = undefined; return; }
@@ -88,6 +103,8 @@ export class ActorComposite {
     const limbs = parts.map(({ limb }) => limb ? LIMBS.indexOf(limb) : -1);
     this.depth.fill(-Infinity, 0, size);
     this.owner.fill(0, 0, size);
+    this.focusOwner.fill(0, 0, size);
+    this.focusDepth.fill(-Infinity, 0, size);
     pixels.fill(0, 0, size * 4);
     this.covered.fill(0);
     for (const [partIndex, part] of parts.entries()) {
@@ -108,10 +125,16 @@ export class ActorComposite {
         const along = span > .001 ? clamp(((wx + .5 - start.x) * dx + (wy + .5 - start.y) * dy) / span, 0, 1) : 1;
         const z = mix(start.z, end.z, along);
         const i = (wy - rect.y) * step + wx - rect.x;
+        const k = i * 4;
+        const limb = limbs[partIndex];
+        if (limb >= 0 && mask & (1 << limb) && z >= this.focusDepth[i] - .0001) {
+          this.focusDepth[i] = z;
+          this.focusOwner[i] = partIndex + 1;
+          for (let ch = 0; ch < 4; ch++) this.focusColor[k + ch] = rgba[j + ch];
+        }
         if (z < this.depth[i] - .0001) continue;
         this.depth[i] = z;
         this.owner[i] = partIndex + 1;
-        const k = i * 4;
         for (let ch = 0; ch < 4; ch++) pixels[k + ch] = rgba[j + ch];
       }
     }
@@ -128,21 +151,47 @@ export class ActorComposite {
       }
       this.alpha[i] = pixels[i * 4 + 3];
     }
+    this.frontColor.set(pixels.subarray(0, size * 4));
   }
 
-  private updateOpacity(parts: readonly ActorPart[], now: number): void {
+  private updateOpacity(parts: readonly ActorPart[], now: number, moving: number, focus: Limb | undefined, points: readonly Vec3[]): void {
     const rect = this.lastRect;
     if (!rect || !this.image) return;
     const { width, height } = rect;
     const step = this.image.width;
     const pixels = this.image.data;
     this.fade.animating = false;
+    this.partFade.animating = false;
     const limbs = LIMBS.map((limb, index) =>
-      this.fade.update(limb, !!(this.moving & (1 << index)), this.covered[index] >= ACTOR_OCCLUSION.minPixels, now));
-    const opacity = [0, ...parts.map(({ limb }) => limb ? limbs[LIMBS.indexOf(limb)] : 1)];
+      this.fade.update(limb, true, !!(moving & (1 << index)) && this.covered[index] >= ACTOR_OCCLUSION.minPixels, now));
+    const blockers = new Uint16Array(parts.length + 1);
+    for (const point of points) for (const [dx, dy] of [[0,0],[-2,0],[2,0],[0,-2],[0,2]]) {
+      const x = Math.floor(point.x) + dx, y = Math.floor(point.y) + dy;
+      if (x < rect.x || x >= rect.x + width || y < rect.y || y >= rect.y + height) continue;
+      const i = (y - rect.y) * step + x - rect.x;
+      const owner = this.owner[i];
+      if (owner && (!focus || parts[owner - 1].limb !== focus)
+        && bodyBlocksTarget(this.depth[i], point.z, this.scene.depth[y * this.scene.width + x])) blockers[owner] += 3;
+    }
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const i = y * step + x;
-      pixels[i * 4 + 3] = this.alpha[i] * opacity[this.owner[i]];
+      const front = this.owner[i], back = this.focusOwner[i];
+      if (front && back && parts[front - 1].limb !== parts[back - 1].limb
+        && blockers[front] < ACTOR_OCCLUSION.minPixels
+        && bodyBlocksTarget(this.depth[i], this.focusDepth[i], this.scene.depth[(rect.y + y) * this.scene.width + rect.x + x])) blockers[front]++;
+    }
+    const opacity = [0, ...parts.map(({ id, limb }, index) => Math.min(limb ? limbs[LIMBS.indexOf(limb)] : 1,
+      this.partFade.update(id, true, blockers[index + 1] >= ACTOR_OCCLUSION.minPixels, now)))];
+    this.transparentParts = parts.filter((_, i) => opacity[i + 1] < .999).map(({ id }) => id);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = y * step + x;
+      const front = this.owner[i], back = this.focusOwner[i], k = i * 4;
+      const a = this.alpha[i] / 255 * opacity[front];
+      const surface = (rect.y + y) * this.scene.width + rect.x + x;
+      const behind = front && back && front !== back && a < 1 && this.focusDepth[i] >= this.scene.depth[surface] - ACTOR_OCCLUSION.depthEpsilon;
+      const b = behind ? this.focusColor[k + 3] / 255 * opacity[back] * (1 - a) : 0;
+      if (a + b > 0) for (let ch = 0; ch < 3; ch++) pixels[k + ch] = (this.frontColor[k + ch] * a + this.focusColor[k + ch] * b) / (a + b);
+      pixels[k + 3] = 255 * (a + b);
     }
     this.output.putImageData(this.image, 0, 0, 0, 0, width, height);
   }

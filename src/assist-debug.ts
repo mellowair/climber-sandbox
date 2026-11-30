@@ -3,10 +3,10 @@ import type { Simulation } from './simulation.ts';
 import type { InputController } from './input.ts';
 import type { Preview } from './simulation.ts';
 
-export function mountAssistDebug(sim: Simulation, input: InputController) {
+export function mountAssistDebug(sim: Simulation, input: InputController, transparent: () => readonly string[], latestSound: () => string) {
   const grid = document.querySelector<HTMLElement>('#assist-metrics')!;
   const fields = ['选中肢体', '动作模式', '剩余支撑稳定性', '普通吸附范围', '最佳吸附范围', '候选岩点',
-    '实际修正距离', '位置质量前后', '最近自动选择', '摇杆中立保护'];
+    '实际修正距离', '位置质量前后', '最近自动选择', '摇杆中立保护', '接触确认原因', '当前透明部位', '最近音效事件'];
   const outputs = fields.map((label) => {
     const row = document.createElement('div');
     const heading = document.createElement('span');
@@ -30,7 +30,7 @@ export function mountAssistDebug(sim: Simulation, input: InputController) {
         : read.candidate ? read.candidate.hold.id + (read.kind === 'best' ? ' · 最佳位' : '') : '—',
       dynamic ? '—' : cm(confirmed.applied), dynamic ? '—' : quality(confirmed.before) + ' → ' + quality(confirmed.after),
       last ? LIMB_LABELS[last.from] + ' → ' + LIMB_LABELS[last.to] + ' · ' + last.time.toFixed(2) + ' s' + (last.waited ? ' · 等待过回中' : '') : '—',
-      input.waitNeutral ? '等待回中' : '可输入'];
+      input.waitNeutral ? '等待回中' : '可输入', sim.lastContactTrigger ?? '—', transparent().join(' / ') || '—', latestSound()];
     outputs.forEach((node, i) => { if (node.textContent !== values[i]) node.textContent = values[i]; });
   };
 }

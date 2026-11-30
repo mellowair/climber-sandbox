@@ -16,6 +16,7 @@ import { currentSupports, supportDrive, SUPPORT } from './support-loads.ts';
 import type { SupportSnapshot } from './support-loads.ts';
 import { contactConflictText } from './contact-management.ts';
 import type { ContactFailure } from './stability.ts';
+import { FAILURE_LABELS } from './stability.ts';
 
 export type BodyMotionState = 'Supported' | 'DynamicExecuting' | 'Airborne' | 'Swinging' | 'Unstable' | 'Falling' | 'Landed' | 'Failed';
 type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; blockedBy?: string };
@@ -114,6 +115,8 @@ export class DynamicMove {
     if (!contact) return;
     this.slipping.delete(id);
     this.hooks.detach(id);
+    if (cause !== 'push') this.sim.lastMotionFailure = contact.hold.id + ' · '
+      + (reason ? FAILURE_LABELS[reason] : cause === 'impact' ? '动态冲击超载' : '几何约束超限');
     this.limbVelocity[id] = add(this.velocity, scale(sub(this.sim.rig.limbs[id].end, this.sim.pose.pelvis), .19));
     this.sim.events.emit({ type: cause === 'push' ? 'push' : isHand(id) ? 'hand-slip' : 'foot-slip',
       point: contact.point, limb: id, holdId: contact.hold.id, cause, reason });
@@ -375,6 +378,7 @@ export class DynamicMove {
       this.active = null;
       sim.limbs[limb].phase = 'Free';
       sim.lastReach = 'miss';
+      sim.lastMotionFailure = contact.hold.id + (reject || overloaded ? ' · 动态冲击超载' : ' · 动态接触未成立');
       sim.say(exit ? '换点冲击过大，未替换原接触。' : '触到岩点，但冲击过大，未抓住。', 'warn');
       this.updateState(0);
       return true;
@@ -402,6 +406,7 @@ export class DynamicMove {
       this.sim.phase = this.state === 'Falling' ? 'Falling' : 'Climbing';
       if (this.state === 'Falling' && !this.fallReported) {
         this.fallReported = true;
+        if (!this.sim.lastMotionFailure) this.sim.lastMotionFailure = '失去全部有效支撑';
         this.sim.events.emit({ type: 'fall', point: this.sim.rig.centerOfMass });
       }
       return;

@@ -49,7 +49,8 @@ export type ContactFitGeometry = {
 };
 export type ContactRegion = { center: Vec2; radius: Vec2; shape: 'ellipse' | 'hold' };
 export type ContactFootprint = { x: number; y: number; depth: number; angle: number; mode: ContactStyle };
-export type ContactPlacement = { footprint: ContactFootprint; fit: number; reason?: 'region' | 'geometry' };
+export type FootContactMode = 'FullContact' | 'PartialContact' | 'BraceContact' | 'WallSmear' | 'FreeLimb';
+export type ContactPlacement = { footprint: ContactFootprint; fit: number; coverage?: number; footMode?: FootContactMode; reason?: 'region' | 'geometry' };
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
 export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry };
@@ -95,7 +96,8 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly surfaceRight?: Vec3; readonly surfaceUp?: Vec3;
   readonly region?: ContactRegion; readonly fitGeometry?: ContactFitGeometry; readonly placement?: ContactPlacement; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
   readonly supportNormal?: Vec3; readonly allowedWorldDirections?: readonly Vec3[];
-  readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle };
+  readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle;
+  readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {

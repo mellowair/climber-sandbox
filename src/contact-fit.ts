@@ -55,16 +55,16 @@ export function pointOnFootprint(footprint: ContactFootprint, phase: number): Ve
   return { x: along * c - across * s, y: along * s + across * c };
 }
 
-function holdsFootprint(contact: Contact, footprint: ContactFootprint): boolean {
-  if (!contact.surfaceLocal || !contact.region) return true;
+function footprintCoverage(contact: Contact, footprint: ContactFootprint): number {
+  if (!contact.surfaceLocal || !contact.region) return 1;
   const center = contact.surfaceLocal;
-  if (!positionInContactRegion(contact, center)) return false;
+  if (!contact.treadEdge && !positionInContactRegion(contact, center)) return 0;
   let within = 0;
   for (let i = 0; i < CONTACT_FIT.engagedSamples; i++) {
     const p = pointOnFootprint(footprint, i * 2 * Math.PI / CONTACT_FIT.engagedSamples);
     if (positionInContactRegion(contact, { x: center.x + p.x * CONTACT_FIT.engagedRadius, y: center.y + p.y * CONTACT_FIT.engagedRadius })) within++;
   }
-  return within >= CONTACT_FIT.minimumSamples;
+  return within / CONTACT_FIT.engagedSamples;
 }
 
 function geometricFit(limb: Limb, contact: Contact, body: Body, footprint: ContactFootprint): number {
@@ -114,9 +114,15 @@ export function contactPlacement(limb: Limb, contact: Contact, body: Body, appro
   const x = dot(tangent, right), y = dot(tangent, up);
   const angle = Math.hypot(x, y) >= .06 ? Math.atan2(y, x) : Math.PI * .5;
   const footprint = footprintFor(limb, contact, body, styleOf(limb, contact), angle);
-  if (!holdsFootprint(contact, footprint)) return { footprint, fit: 0, reason: 'region' };
+  if (!isHand(limb) && contact.auxiliary) return { footprint, fit: 1, footMode: contact.auxiliary,
+    coverage: contact.auxiliary === 'BraceContact' ? .25 : .34 };
+  const coverage = footprintCoverage(contact, footprint);
+  if (coverage < (isHand(limb) ? CONTACT_FIT.minimumSamples / CONTACT_FIT.engagedSamples : .125)) return { footprint, fit: 0, reason: 'region' };
   const factor = geometricFit(limb, contact, body, footprint);
-  return factor > 0 ? { footprint, fit: factor } : { footprint, fit: 0, reason: 'geometry' };
+  const footMode = !isHand(limb) ? contact.treadEdge || coverage < .75 ? 'PartialContact' : 'FullContact' : undefined;
+  // Partial tread accepts genuine overlap, while an authored incompatible shoe opening still fails at full coverage.
+  const fit = factor || (footMode === 'PartialContact' && contact.region && !contact.fitGeometry && !contact.hold.fitGeometry ? 1 : 0);
+  return fit > 0 ? { footprint, fit, ...(footMode && { coverage, footMode }) } : { footprint, fit: 0, reason: 'geometry' };
 }
 
 export function placeContact(limb: Limb, contact: Contact, body: Body, approach: Vec3): Contact {

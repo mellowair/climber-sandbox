@@ -9,13 +9,15 @@ import type { Support } from './loads.ts';
 
 export type AssistMode = 'DirectMove' | 'ChargedStaticMove';
 export const SNAP = {
-  baseRadius: .08, bestRatio: .33, chargedScale: .68, speedReference: 1.35, swingLimit: .94,
+  stabilityRadii: [.02, .05, .08], bestRatio: .33, bestHigh: .46, chargedScale: .68, speedReference: 1.35, swingLimit: .94,
   retention: 1.24, backwardsLimit: -.24, stepInterval: 1 / 15, maxChecks: 12,
+  autoStability: .45, autoSpeed: .78, autoDwell: .10, autoImprovement: .045,
 };
 export type AssistReading = {
   mode: AssistMode; limb: Limb; origin: Vec3; stability: number; radius: number; bestRadius: number;
   candidate: Contact | null; manual: Contact | null; correction: number; applied: number; before: number | null; after: number | null;
   kind: 'manual' | 'region' | 'best' | null;
+  trigger?: '稳定自动接触' | '稳定微调' | '摇杆回中';
 };
 type Request = {
   mode: AssistMode; limb: Limb; origin: Vec3; direction: Vec3; speed: number; control: number; stability: number;
@@ -34,10 +36,12 @@ export function remainingStability(load: SupportSnapshot, supports: readonly Sup
 
 export function snapRadii(stability: number, ability: number, speed: number, mode: AssistMode) {
   const s = clamp01(finite(stability));
-  const normal = SNAP.baseRadius * (.2 + .8 * s) * (.7 + .5 * clamp(finite(ability), 0, 100) / 100)
+  const [low, middle, high] = SNAP.stabilityRadii;
+  const base = s < .5 ? low + (middle - low) * s * 2 : middle + (high - middle) * (s - .5) * 2;
+  const normal = base * (.7 + .5 * clamp(finite(ability), 0, 100) / 100)
     * (1 - .7 * clamp01(finite(speed) / SNAP.speedReference))
     * (mode === 'ChargedStaticMove' ? SNAP.chargedScale : 1);
-  return { radius: normal, bestRadius: normal * SNAP.bestRatio };
+  return { radius: normal, bestRadius: normal * (SNAP.bestRatio + (SNAP.bestHigh - SNAP.bestRatio) * s ** 2) };
 }
 
 const toLocal = (volume: HoldVolume, point: Vec3) => volume.panel?.local(point) ?? point;

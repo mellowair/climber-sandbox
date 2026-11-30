@@ -3,7 +3,7 @@ import type { Limb } from './model.ts';
 import type { ContactFailure } from './stability.ts';
 
 export type ClimbEvent = {
-  type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'fall' | 'finish' | 'land'
+  type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'foot-friction' | 'fall' | 'finish' | 'land'
     | 'ContactGood' | 'ContactPerfect' | 'HandMatch' | 'FootMatch' | 'HandSwap' | 'FootSwap'
     | 'FatigueLevel' | 'LimbOverload';
   point: Vec3;

@@ -12,7 +12,7 @@
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
-        <div class="hud-buttons"><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
+        <div class="hud-buttons"><label class="master-volume"><span>音量</span><input id="master-volume" aria-label="主音量" type="range" min="0" max="100" value="66"></label><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
       </div>
     </header>
 
@@ -59,6 +59,7 @@
           <strong id="session-title">线路预览</strong><span id="overview-summary">完整测试岩墙</span>
           <div class="route-legend" aria-label="岩点标记"><span><i></i>起步</span><span><i></i>双手合点结束</span></div>
           <output class="route-hold-data" id="route-hold-data" aria-live="polite">点按岩点查看尺寸</output>
+          <select id="route-training" aria-label="切换测试线路"></select>
           <button id="begin" class="primary" type="button">开始攀爬</button>
         </div>
       </section>
@@ -119,7 +120,8 @@
         <div class="force-scroll" tabindex="0" aria-label="四肢受力明细，可横向滚动"><table>
           <thead><tr><th>肢体</th><th>状态 / 岩点</th><th>受力 XYZ · U</th><th>外部 / 肌肉 · U</th><th>基础力量 / 指力 · U</th>
             <th>有效 / 接触 / 肌肉 · U</th><th>接触 / 肌肉 / 综合负荷率</th><th>岩点 / 位置 / 方向质量</th><th>几何适配 K_fit</th>
-            <th>模式与摩擦</th><th>表面 / 支撑法向</th><th>实际 / 最佳方向</th><th>允许支撑方向</th></tr></thead>
+            <th>模式与摩擦</th><th>表面 / 支撑法向</th><th>实际 / 最佳方向</th><th>允许支撑方向</th>
+            <th>脚部接触 / 覆盖率</th><th>实体宽 × 长 × 深 · cm</th><th>法向压力 / 摩擦 · U</th></tr></thead>
           <tbody id="support-rows"></tbody>
         </table></div>
         <div class="form-actions"><label>测试模式 <select id="session-mode">
@@ -138,7 +140,8 @@
       </details>
       <details class="profile">
         <summary>操作与辅助吸附</summary>
-        <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助吸附范围</label></div>
+        <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助吸附范围</label>
+          <label class="check"><input id="draw-contact-areas" type="checkbox">显示岩点接触区</label></div>
         <div id="assist-metrics" class="physics-metrics"></div>
       </details>
       <details class="profile">

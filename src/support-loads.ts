@@ -10,6 +10,7 @@ import { forceQuality, HOLD_SUPPORT, supportCone } from './support-cone.ts';
 import type { SupportCone } from './support-cone.ts';
 import { ABILITY_CURVE, abilityScale } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
+import { contactPressure, footSupportFactor } from './foot-support.ts';
 
 export const SUPPORT = {
   hardLimit: STABILITY.hardLimit, vectors: { residualForce: .20, residualMoment: .29 }, iterations: 74, capacityPenalty: .16,
@@ -23,6 +24,7 @@ export type SupportState = 'Stable' | 'Overloaded' | 'Unstable' | 'Detached';
 export type SupportLimb = LimbLoad & {
   gripCapacity: number; muscleCapacity: number; gripRatio: number; muscleRatio: number; hardCapacity: number;
   baseStrength: number; baseGrip: number; fitFactor: number; cone: SupportCone | null;
+  pressure: number; frictionForce: number; engagement: number;
 };
 export type SupportSnapshot = LoadSnapshot & {
   limbs: LimbMap<SupportLimb>; core: { demand: number; capacity: number; ratio: number };
@@ -84,10 +86,11 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const quality = contact?.quality ?? 0;
     const muscleCapacity = baseStrength * jointFactor * fatigueFactor;
     const fitFactor = contact?.placement?.fit ?? (contact ? 1 : 0);
-    const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * fitFactor * (anchor?.strength ?? 1);
+    const engagement = contact && !hand ? footSupportFactor(contact, rig.limbs[id].wrist) : 1;
+    const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * fitFactor * engagement * (anchor?.strength ?? 1);
     const impactBase = hold?.impactTolerance ?? hold?.extensions.impactTolerance ?? defaults?.impact ?? 1;
     const impactTolerance = typeof impactBase === 'number' && Number.isFinite(impactBase) ? clamp(impactBase, .1, 3) : 1;
-    return { cone, contact, baseStrength, baseGrip, fitFactor, jointFactor, holdQuality, fatigueFactor, muscle, muscleCapacity, gripUnscaled, impactTolerance };
+    return { cone, contact, baseStrength, baseGrip, fitFactor, jointFactor, holdQuality, fatigueFactor, muscle, muscleCapacity, gripUnscaled, impactTolerance, engagement };
   });
   const abilityLimit = (id: Limb, ray: Vec3, impact = false) => {
     const b = bases[id];
@@ -116,7 +119,9 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const muscleRatio = safeLoadRatio(demand + b.muscle, muscleCapacity);
     const preferredDirection = b.cone?.preferred ?? null;
     const actualDirection = demand > 1e-7 ? unit(force) : null;
+    const { pressure, friction } = b.cone ? contactPressure(force, b.cone.normal) : { pressure: 0, friction: 0 };
     return { ...b, force, demand, directionQuality, gripCapacity, muscleCapacity, gripRatio, muscleRatio,
+      pressure, frictionForce: friction,
       capacity: Math.min(gripCapacity, muscleCapacity),
       hardCapacity: Math.min(gripCapacity, Math.max(0, muscleCapacity - b.muscle)) * SUPPORT.hardLimit,
       ratio: Math.max(gripRatio, muscleRatio), positionQuality: b.contact?.quality ?? 0, preferredDirection, actualDirection,

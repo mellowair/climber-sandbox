@@ -28,12 +28,19 @@ export function validAbilityProfile(profile: AbilityProfile): boolean {
     && LIMBS.every((id) => LIMB_ABILITIES.every((key) => key === 'Grip' && !isHand(id) || valid(profile.limbs[id][key])));
 }
 
-export const ABILITY_PRESETS = { normal: '普通人物', right: '极限右手', left: '极限左手', core: '核心型', power: '爆发型' };
+export const ABILITY_PRESETS = { normal: '标准人物', strength: '高力量', grip: '高指力', core: '高核心',
+  extreme: '极限属性', right: '极限右手', left: '极限左手', power: '爆发型' };
 export function abilityPreset(name: keyof typeof ABILITY_PRESETS): AbilityProfile {
   const profile = abilityProfile();
   if (name === 'right') Object.assign(profile.limbs.rightHand, { Strength: 100, Grip: 100 });
   if (name === 'left') Object.assign(profile.limbs.leftHand, { Strength: 100, Grip: 100 });
   if (name === 'core') Object.assign(profile.body, { Core: 100, Balance: 85 });
   if (name === 'power') for (const id of LIMBS) profile.limbs[id].Power = 100;
+  if (name === 'strength') for (const id of LIMBS) profile.limbs[id].Strength = 100;
+  if (name === 'grip') for (const id of ['leftHand', 'rightHand'] as const) profile.limbs[id].Grip = 100;
+  if (name === 'extreme') {
+    for (const key of BODY_ABILITIES) profile.body[key] = 100;
+    for (const id of LIMBS) for (const key of LIMB_ABILITIES) if (key !== 'Grip' || isHand(id)) profile.limbs[id][key] = 100;
+  }
   return profile;
 }

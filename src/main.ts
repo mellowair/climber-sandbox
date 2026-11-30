@@ -1,6 +1,7 @@
 import './styles.css';
 import { FixedClock } from './clock.ts';
 import { ClimbSound } from './climb-sound.ts';
+import { TRAINING_LABS, trainingLab } from './training-lab.ts';
 import { DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
 import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
 import { WALL_DISTANCE_LIMITS, WALL_VIEW_LIMITS } from './wall-projection.ts';
@@ -39,18 +40,24 @@ const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自
 
 const query = new URLSearchParams(location.search);
 const lab = query.get('lab');
-const labRoute = lab === 'contacts' ? CONTACT_LAB : lab === 'fit' ? BODY_FIT_LAB : dynamicLab(lab);
+const labRoute = lab === 'contacts' ? CONTACT_LAB : lab === 'fit' ? BODY_FIT_LAB : trainingLab(lab) ?? dynamicLab(lab);
 const sim = new Simulation(labRoute ?? GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
 const sound = new ClimbSound();
 const mute = get<HTMLButtonElement>('sound-toggle');
+const volume = get<HTMLInputElement>('master-volume');
+sound.setVolume(volume.valueAsNumber / 100);
+volume.addEventListener('input', () => sound.setVolume(volume.valueAsNumber / 100));
 mute.addEventListener('click', () => {
   sound.muted = !sound.muted;
   mute.setAttribute('aria-pressed', String(sound.muted));
+  mute.textContent = sound.muted ? '取消静音' : '静音';
   if (!sound.muted) sound.enable();
 });
+window.addEventListener('pointerdown', () => sound.enable(), { once: true, passive: true });
+window.addEventListener('keydown', () => sound.enable(), { once: true });
 sim.events.subscribe((event) => {
   sound.play(event);
   renderer.feedback(event, window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -83,7 +90,7 @@ const begin = get<HTMLButtonElement>('begin');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
 const refreshPoseDebug = mountPoseDebug(sim);
-const refreshAssistDebug = mountAssistDebug(sim, input);
+const refreshAssistDebug = mountAssistDebug(sim, input, () => renderer.transparentParts, () => sound.latest);
 const refreshSupportDebug = mountSupportDebug(sim);
 const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
@@ -91,18 +98,26 @@ const labSelect = get<HTMLSelectElement>('motion-lab');
 for (const candidate of DYNAMIC_LABS) labSelect.add(new Option(dynamicLab(candidate)!.label.replace('动态测试 · ', ''), candidate));
 labSelect.add(new Option('并点与换点', 'contacts'));
 labSelect.add(new Option('体型与岩点适配', 'fit'));
+for (const [id, label] of Object.entries(TRAINING_LABS)) labSelect.add(new Option(label, id));
 labSelect.value = labRoute && lab ? lab : '';
-labSelect.addEventListener('change', () => {
+const trainingSelect = get<HTMLSelectElement>('route-training');
+trainingSelect.add(new Option('切换测试线路', '', false, false));
+trainingSelect.add(new Option('折角测试线', 'main'));
+for (const [id, label] of Object.entries(TRAINING_LABS)) trainingSelect.add(new Option(label, id));
+trainingSelect.value = lab && Object.hasOwn(TRAINING_LABS, lab) ? lab : '';
+function changeLab(next: string, developer: boolean): void {
   const url = new URL(location.href);
-  if (labSelect.value) url.searchParams.set('lab', labSelect.value);
+  if (next && next !== 'main') url.searchParams.set('lab', next);
   else url.searchParams.delete('lab');
-  url.searchParams.set('dev', '1');
+  if (developer) url.searchParams.set('dev', '1');
   location.assign(url.href);
-});
+}
+labSelect.addEventListener('change', () => changeLab(labSelect.value, true));
+trainingSelect.addEventListener('change', () => { if (trainingSelect.value) changeLab(trainingSelect.value, false); });
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
-const overlays = { bones, assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
@@ -544,6 +559,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   overview.disabled = overviewMode;
   game.dataset.session = String(overviewMode || ended);
   overviewSheet.hidden = !(overviewMode || ended);
+  trainingSelect.hidden = !overviewMode;
   text(sessionTitle, sim.session.expired ? '比赛测试已结束' : ended ? sim.completed ? '已完攀' : '本次攀爬失败' : '线路预览');
   text(sessionSummary, sim.session.expired ? '可在开发者面板重置会话。' : ended ? sim.session.mode === 'CompetitionMode'
     ? '地面休息中。再次尝试会继承体力和累积疲劳。' : '可以重新挑战。' : wallSummary);

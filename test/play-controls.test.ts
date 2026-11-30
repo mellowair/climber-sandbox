@@ -56,8 +56,10 @@ function directTo(sim: Simulation, controls: PlayControls, limb: Limb, target: C
   assert.fail('did not approach the intended hold');
 }
 
-test('tapping selects persistently without changing anchors, and joystick alone moves and confirms on neutral', () => {
+test('tapping selects persistently and steady joystick motion confirms before neutral', () => {
   const { sim, controls } = boot();
+  let confirmations = 0;
+  sim.events.subscribe((event) => { if ((event.type === 'step' || event.type === 'regrip') && event.holdId === 'T01') confirmations++; });
   const old = sim.anchors();
   assert.ok(controls.begin('leftFoot', 2, 0));
   controls.finish(2, true, 80, v(1));
@@ -67,11 +69,14 @@ test('tapping selects persistently without changing anchors, and joystick alone 
   const selected = sample(sim, 'leftFoot', 'T01');
   directTo(sim, controls, 'leftFoot', selected);
   assert.equal(sim.moveMode, 'DirectMove');
-  assert.equal(sim.limbs.leftFoot.contact, null);
+  assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'T01');
+  assert.equal(sim.lastContactTrigger, '稳定自动接触');
+  assert.equal(confirmations, 1);
   assert.equal(sim.contactAssist?.candidate?.hold.id, 'T01');
   simulate(sim, controls, 13);
   assert.equal(controls.selected, 'leftFoot');
   assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'T01');
+  assert.equal(confirmations, 1);
   assert.deepEqual(sim.anchors().leftHand, old.leftHand);
   assert.ok((sim.contactAssist?.applied ?? 0) <= (sim.contactAssist?.radius ?? 0));
   assert.ok(sim.checkCurrentPose().feasible);
@@ -176,7 +181,7 @@ test('assist ranges shrink with load and speed and remaining stability excludes 
   assert.ok(fatigued.radius < one.radius);
   const slow = snapRadii(1, 60, 0, 'DirectMove');
   const fast = snapRadii(1, 60, 1.35, 'DirectMove');
-  assert.ok(fast.radius < slow.radius && slow.bestRadius === SNAP.baseRadius * SNAP.bestRatio);
+  assert.ok(fast.radius < slow.radius && slow.bestRadius === SNAP.stabilityRadii[2] * SNAP.bestHigh);
   assert.ok(snapRadii(1, 60, 0, 'ChargedStaticMove').radius < slow.radius);
   assert.ok(snapRadii(Infinity, NaN, -1, 'DirectMove').radius > 0);
 });
@@ -185,7 +190,7 @@ test('regional snap does not jump from the edge to best and the best radius resp
   const { sim } = boot();
   const volume = sim.holdVolumes.find(({ id }) => id === 'T01')!;
   const center = sample(sim, 'leftFoot', 'T01');
-  const origin = add(center.point, v(.087));
+  const origin = add(center.point, v(.104));
   const request = { mode: 'DirectMove' as const, limb: 'leftFoot' as const, origin, direction: v(-1), speed: 0,
     control: 60, stability: 1, volumes: [volume], manual: null, accepts: () => true };
   const edge = snapContact(request);

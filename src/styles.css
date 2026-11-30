@@ -93,6 +93,9 @@ output { color: var(--warm); font: 700 12px var(--mono); white-space: nowrap; }
 #sim-time { color: var(--warm); min-width: 5ch; text-align: right; font-variant-numeric: tabular-nums; }
 .hud-buttons { display: flex; gap: 4px; }
 .hud-buttons button { min-height: 30px; padding: 3px 7px; font-size: 11px; }
+.master-volume { display: flex; align-items: center; gap: 4px; font-size: 10px; white-space: nowrap; }
+.master-volume input[type='range'] { width: clamp(34px, 6vw, 77px); accent-color: #dfb975; }
+@media (max-width: 600px) { .master-volume span { display: none; } }
 
 .arena { min-height: 0; display: grid; grid-template-columns: clamp(111px, 15.1%, 194px) minmax(0, 1fr) clamp(166px, 22.4%, 286px); gap: 8px; }
 .pane { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -246,6 +249,7 @@ input[type='range'] { width: 100%; min-height: 24px; margin: 0; accent-color: va
 }
 .overview-sheet strong { font-size: clamp(15px, 2.1vw, 25px); }
 .overview-sheet span { font-size: 11px; color: var(--muted); }
+.overview-sheet select { width: 100%; min-width: 0; }
 .overview-sheet button { min-height: 42px; margin-top: 5px; }
 .rotate-prompt {
   position: fixed;
