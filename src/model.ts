@@ -1,6 +1,7 @@
 import type { Vec2, Vec3 } from './math.ts';
 import type { FollowSettings } from './camera.ts';
 import type { WallView } from './wall-projection.ts';
+import type { LimbEnergy } from './energy.ts';
 
 export const LIMBS = ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const;
 export type Limb = typeof LIMBS[number];
@@ -102,11 +103,10 @@ export type LimbState = {
   point: Vec3;
   contact: Contact | null;
   resting: boolean;
-  stamina: number;
   strain: number;
   slipTime: number;
   impulse: number;
-};
+} & LimbEnergy;
 export type WorldTarget = { holdId: string; point: Vec3 };
 export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean; mode?: 'ChargedStaticMove' | 'DynamicMove'; target?: WorldTarget };
 export type WallSegment = {

@@ -29,6 +29,8 @@ import { GYM_ROUTE } from './test-wall.ts';
 import { dynamicLab, DYNAMIC_LABS } from './dynamic-lab.ts';
 import { BODY_FIT_LAB, CONTACT_LAB } from './contact-lab.ts';
 import { BODY_PRESETS, bodyPreset, createBody } from './body-profile.ts';
+import { fatigueLevel } from './energy.ts';
+import type { ChallengeMode } from './energy.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
@@ -63,7 +65,7 @@ const dialog = get<HTMLDialogElement>('debug-dialog');
 let overviewMode = true;
 let portraitBlocked = false;
 let hasStarted = false;
-const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused;
+const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused && !sim.session.expired;
 const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons, power }, {
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
@@ -213,11 +215,12 @@ function setOverview(show: boolean): void {
   suspendTiming();
 }
 begin.addEventListener('click', () => {
-  if (sim.phase === 'Ground') {
-    if (!sim.reset()) return;
+  if (sim.phase === 'Ground' || sim.completed) {
+    if (!sim.resetAttempt()) return;
     renderer.resetTracking();
     input.reset();
   }
+  if (!sim.beginAttempt()) return;
   hasStarted = true;
   sim.paused = false;
   sound.enable();
@@ -225,8 +228,7 @@ begin.addEventListener('click', () => {
   stick.focus({ preventScroll: true });
 });
 overview.addEventListener('click', () => { dialog.close(); setOverview(true); });
-function retry(): void {
-  sim.reset();
+function resetView(): void {
   input.reset();
   sim.paused = false;
   hasStarted = false;
@@ -234,8 +236,16 @@ function retry(): void {
   dialog.close();
   setOverview(true);
 }
+function retry(): void { if (sim.resetAttempt()) resetView(); }
 reset.addEventListener('click', retry);
 playRetry.addEventListener('click', retry);
+const sessionMode = get<HTMLSelectElement>('session-mode');
+const rest = get<HTMLButtonElement>('session-rest');
+sessionMode.addEventListener('change', () => {
+  if (sim.resetSession(sessionMode.value as ChallengeMode)) resetView();
+});
+get('session-reset').addEventListener('click', () => { if (sim.resetSession()) resetView(); });
+rest.addEventListener('click', retry);
 function openDebug(): void {
   if (!devMode || portraitBlocked || dialog.open) return;
   debugLimb.value = input.selected;
@@ -378,7 +388,7 @@ get('camera-defaults').addEventListener('click', () => {
   previewDirty = true;
 });
 text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。直接移动使用摇杆，长按四肢后松开执行静态蓄力。爆发键切换手部动态模式。改动墙段角度从起步重置本次测试。`);
-text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。体力槽上限 ${ENERGY.max}，自动扣减和恢复将在第四阶段 B 接入。`);
+text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。墙上体力随综合负荷更新，地面休息以真实时间计算。`);
 
 const bodyAbilities = Object.fromEntries(BODY_ABILITIES.map((key) => [key,
   field(get('ability-fields'), key, abilityLabels[key], sim.profile.body[key], 0, 100, 1)])) as Record<BodyAbility, HTMLInputElement>;
@@ -402,6 +412,20 @@ function choosePreset(name: keyof typeof ABILITY_PRESETS) {
   for (const id of LIMBS) for (const key of limbFields[id].keys) limbFields[id].inputs[key].value = String(values.limbs[id][key]);
 }
 preset.addEventListener('change', () => choosePreset(preset.value as keyof typeof ABILITY_PRESETS));
+get('apply-energy-preset').addEventListener('click', () => {
+  const name = get<HTMLSelectElement>('energy-preset').value;
+  const next = structuredClone(sim.profile);
+  for (const id of LIMBS) {
+    const fatigued = id === 'rightHand' && name === 'right' || isHand(id) && name === 'hands';
+    sim.setLimbEnergy(id, fatigued ? 20 : ENERGY.max, fatigued ? 27 : 0);
+    next.limbs[id].Endurance = name === 'endurance' ? 100 : ENERGY.abilityNeutral;
+    next.limbs[id].Recovery = name === 'recovery' ? 100 : ENERGY.abilityNeutral;
+    limbFields[id].inputs.Endurance.value = String(next.limbs[id].Endurance);
+    limbFields[id].inputs.Recovery.value = String(next.limbs[id].Recovery);
+  }
+  sim.setAbilityProfile(next);
+  previewDirty = true;
+});
 const bodies = Object.fromEntries(bodyKeys.map((key) => {
   const [name, min, max, step] = bodyLabels[key];
   return [key, field(get('body-fields'), key, name, sim.body[key], min, max, step)];
@@ -459,18 +483,17 @@ const refreshHoldOccupancy = mountHoldEditor(sim, () => {
 });
 
 const cards = limbMap((id) => {
-  const hud = document.createElement('div');
-  hud.className = 'hud-limb';
-  hud.dataset.limb = id;
-  hud.innerHTML = `<div><span>${LIMB_LABELS[id]}</span><strong data-contact>—</strong></div><div class="meter" aria-hidden="true"><i></i></div>`;
-  get('limb-metrics').append(hud);
+  const button = limbButtons.find((element) => element.dataset.limb === id)!;
+  const bar = document.createElement('i');
+  bar.className = 'limb-stamina';
+  bar.setAttribute('aria-hidden', 'true');
+  button.append(bar);
   const card = document.createElement('article');
   card.className = 'limb-stat';
   card.dataset.limb = id;
   card.innerHTML = `<header><strong><i class="limb-dot"></i>${LIMB_LABELS[id]}</strong><span data-phase></span></header>`;
   get('limb-details').append(card);
-  return { hud, card, phase: card.querySelector<HTMLElement>('[data-phase]')!, contact: hud.querySelector<HTMLElement>('[data-contact]')!,
-    meter: hud.querySelector<HTMLElement>('.meter i')! };
+  return { button, bar, card, phase: card.querySelector<HTMLElement>('[data-phase]')! };
 });
 
 function updateCharge(now: number): void {
@@ -507,7 +530,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   const debugState = sim.limbs[debugLimb.value as Limb];
   const changing = sim.phase !== 'Climbing' || sim.actionBusy || !!sim.staticLimb;
   const ready = gameplayAllowed() && sim.canOperate;
-  const ended = sim.phase === 'Ground' && !overviewMode;
+  const ended = (sim.phase === 'Ground' || sim.completed || sim.session.expired) && !overviewMode;
   for (const button of limbButtons) button.disabled = !ready;
   power.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
@@ -521,9 +544,12 @@ function updateInterface(aim: Preview | null, fps: number): void {
   overview.disabled = overviewMode;
   game.dataset.session = String(overviewMode || ended);
   overviewSheet.hidden = !(overviewMode || ended);
-  text(sessionTitle, ended ? '本次攀爬失败' : '线路预览');
-  text(sessionSummary, ended ? '已落地。可以回到起始姿态。' : wallSummary);
+  text(sessionTitle, sim.session.expired ? '比赛测试已结束' : ended ? sim.completed ? '已完攀' : '本次攀爬失败' : '线路预览');
+  text(sessionSummary, sim.session.expired ? '可在开发者面板重置会话。' : ended ? sim.session.mode === 'CompetitionMode'
+    ? '地面休息中。再次尝试会继承体力和累积疲劳。' : '可以重新挑战。' : wallSummary);
   text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
+  begin.disabled = sim.session.expired;
+  rest.disabled = !sim.session.attempts || sim.session.resting || sim.session.expired;
   release.disabled = changing || !debugState.contact;
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
@@ -565,11 +591,13 @@ function updateInterface(aim: Preview | null, fps: number): void {
     const state = sim.limbs[id];
     const panel = cards[id];
     panel.card.dataset.focus = String(id === selection);
-    panel.hud.dataset.focus = String(id === selection);
     text(panel.phase, state.contact ? state.contact.hold.id + (state.phase === 'Adjusting' ? ' · 微调' : '') : meterHeading[state.phase]);
-    text(panel.contact, state.contact?.hold.id ?? '—');
-    panel.hud.title = `${LIMB_LABELS[id]}体力 ${Math.round(state.stamina)} / ${ENERGY.max}`;
-    panel.meter.style.transform = `scaleX(${state.stamina / ENERGY.max})`;
+    const label = `${LIMB_LABELS[id]} · 体力 ${Math.round(state.stamina)} / ${Math.round(state.maxStamina)}`;
+    panel.button.title = label;
+    panel.button.setAttribute('aria-label', label);
+    panel.button.dataset.fatigue = fatigueLevel(state.stamina);
+    panel.bar.style.setProperty('--stamina', pct(state.stamina / ENERGY.max));
+    panel.bar.style.setProperty('--recoverable', pct(state.maxStamina / ENERGY.max));
   }
   if (dialog.open) {
     text(debugNote, sim.notice.text);
@@ -582,6 +610,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
 
 let preview: Preview | null = null;
 let last: number | undefined;
+let lastCompetitionTime = performance.now();
 let fps = 0;
 let uiTime = 0;
 let previewTime = 0;
@@ -595,7 +624,14 @@ function suspendTiming(): void {
   updateCharge(performance.now());
   updateInterface(preview, fps);
 }
-document.addEventListener('visibilitychange', suspendTiming);
+function updateCompetitionTime(now: number): void {
+  if (now <= lastCompetitionTime) return;
+  const expired = sim.session.expired;
+  sim.advanceCompetitionTime((now - lastCompetitionTime) / 1000);
+  lastCompetitionTime = now;
+  if (!expired && sim.session.expired) input.clearGestures();
+}
+document.addEventListener('visibilitychange', () => { updateCompetitionTime(performance.now()); suspendTiming(); });
 new ResizeObserver(() => renderer.resize()).observe(canvas);
 window.addEventListener('resize', () => input.clearGestures());
 wireLandscape(game, get('rotate-prompt'), get<HTMLButtonElement>('try-landscape'), get('rotate-help'), (blocked) => {
@@ -605,6 +641,7 @@ wireLandscape(game, get('rotate-prompt'), get<HTMLButtonElement>('try-landscape'
 });
 
 function frame(now: number): void {
+  updateCompetitionTime(now);
   const elapsed = (now - (last ?? now)) / 1000;
   last = now;
   if (document.hidden) { requestAnimationFrame(frame); return; }

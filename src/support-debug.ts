@@ -2,6 +2,7 @@ import { limbMap, LIMBS, isHand } from './model.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { Simulation } from './simulation.ts';
 import type { Vec3 } from './math.ts';
+import { ENERGY } from './config.ts';
 
 const num = (value: number) => value.toFixed(2);
 const percent = (value: number) => Math.round(value * 100) + '%';
@@ -12,8 +13,10 @@ export function mountSupportDebug(sim: Simulation) {
   const grid = document.querySelector('#support-metrics')!;
   const table = document.querySelector('#support-rows')!;
   const fatigue = document.querySelector('#fatigue-fields')!;
+  const energyTable = document.querySelector('#energy-rows')!;
   const fields = ['支撑状态', '失稳原因', '最近负荷脱离', '世界重力 XYZ · U', '重心 XYZ · m', '力残差 XYZ · U',
-    '力矩残差 XYZ · U·m', '归一化力 / 力矩', '核心需求 / 能力 · U', '核心负荷率', '支撑力大小之和 · U'];
+    '力矩残差 XYZ · U·m', '归一化力 / 力矩', '核心需求 / 能力 · U', '核心负荷率', '支撑力大小之和 · U',
+    '全身失稳', '尝试次数', '比赛剩余时间', '地面累计休息', '最近动作消耗'];
   const outputs = fields.map((field) => {
     const row = document.createElement('div');
     const caption = document.createElement('span');
@@ -33,32 +36,59 @@ export function mountSupportDebug(sim: Simulation) {
     const cells = Array.from({ length: 12 }, () => document.createElement('td'));
     row.append(name, ...cells);
     table.append(row);
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.name = 'fatigue-' + id;
-    input.min = '0';
-    input.max = '1';
-    input.step = '.01';
-    input.value = '1';
-    input.addEventListener('input', () => { if (input.validity.valid) sim.setFatigue(id, input.valueAsNumber); });
-    label.append(LIMB_LABELS[id] + ' · 疲劳能力系数', input);
-    fatigue.append(label);
-    return { cells, input };
+    const energyRow = document.createElement('tr');
+    energyRow.dataset.energyLimb = id;
+    const heading = name.cloneNode(true);
+    const energyCells = Array.from({ length: 4 }, () => document.createElement('td'));
+    energyRow.append(heading, ...energyCells);
+    energyTable.append(energyRow);
+    const inputs = [
+      ['stamina', '当前体力', ENERGY.max], ['accumulatedFatigue', '累积疲劳', ENERGY.fatigueLimit],
+      ['Endurance', '耐力', 100], ['Recovery', '恢复', 100],
+    ].map(([field, label, max]) => {
+      const holder = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.name = field + '-' + id;
+      input.min = '0';
+      input.max = String(max);
+      input.step = 'any';
+      input.addEventListener('input', () => {
+        const value = input.valueAsNumber;
+        if (!input.validity.valid || !Number.isFinite(value)) return;
+        const state = sim.limbs[id];
+        if (field === 'stamina' || field === 'accumulatedFatigue') {
+          sim.setLimbEnergy(id, field === 'stamina' ? value : state.stamina, field === 'accumulatedFatigue' ? value : state.accumulatedFatigue);
+        } else {
+          const profile = structuredClone(sim.profile);
+          profile.limbs[id][field as 'Endurance' | 'Recovery'] = value;
+          sim.setAbilityProfile(profile);
+        }
+      });
+      holder.append(LIMB_LABELS[id] + ' · ' + label, input);
+      fatigue.append(holder);
+      return input;
+    });
+    return { cells, energyCells, inputs };
   });
 
   return () => {
     if (!grid.closest('details')?.open || !sim.support) return;
     const load = sim.support;
     const released = sim.lastSupportRelease;
+    const session = sim.session;
+    const last = sim.actionEnergy.last;
     const summary = [sim.supportState, sim.supportReason || '—', released ? LIMB_LABELS[released.limb] + ' · ' + released.reason : '—',
       vector(load.gravity), vector(sim.rig.centerOfMass), vector(load.residualForce), vector(load.residualMoment),
       percent(load.normalizedForce) + ' / ' + percent(load.normalizedMoment), num(load.core.demand) + ' / ' + num(load.core.capacity),
-      percent(load.core.ratio), num(load.externalMagnitude)];
+      percent(load.core.ratio), num(load.externalMagnitude), num(sim.unstable) + ' / 100', String(session.attempts),
+      session.mode === 'CompetitionMode' ? Math.ceil(session.remaining) + ' s' : '自由练习',
+      num(session.groundRestSeconds) + ' s', last ? last.kind + ' · ' + LIMBS.map((id) => LIMB_LABELS[id] + ' ' + num(last.paid[id])).join(' / ') : '—'];
     outputs.forEach((node, i) => set(node, summary[i]));
     for (const id of LIMBS) {
       const limb = load.limbs[id];
-      const contact = sim.limbs[id].contact;
+      const energy = sim.limbs[id];
+      const contact = energy.contact;
       const cone = limb.cone;
       const cell = [contact?.hold.id ?? sim.limbs[id].phase, vector(limb.force), [limb.demand, limb.muscle].map(num).join(' / '),
         num(limb.baseStrength) + ' / ' + (isHand(id) ? num(limb.baseGrip) : '—'),
@@ -71,8 +101,14 @@ export function mountSupportDebug(sim: Simulation) {
         vector(limb.actualDirection) + ' ｜ ' + vector(limb.preferredDirection),
         cone ? cone.rays.map(vector).join(' ｜ ') || '无合法方向' : '—'];
       rows[id].cells.forEach((node, i) => set(node, cell[i]));
-      const input = rows[id].input;
-      if (input !== document.activeElement && input.valueAsNumber !== sim.fatigue[id]) input.value = String(sim.fatigue[id]);
+      const values = [[energy.stamina, energy.maxStamina].map(num).join(' / '), num(energy.staminaChangeRate),
+        percent(energy.fatigueMultiplier), num(energy.instability)];
+      rows[id].energyCells.forEach((node, i) => set(node, values[i]));
+      const abilities = sim.profile.limbs[id];
+      const edits = [energy.stamina, energy.accumulatedFatigue, abilities.Endurance, abilities.Recovery];
+      rows[id].inputs.forEach((input, i) => {
+        if (input !== document.activeElement) input.value = String(Number(edits[i].toFixed(2)));
+      });
     }
   };
 }

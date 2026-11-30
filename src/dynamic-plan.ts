@@ -16,6 +16,7 @@ import { tracePanels } from './wall-segments.ts';
 export type DynamicPlan = {
   limb: Limb; origin: Vec3; goal: Vec3; direction: Vec3; launch: Vec3; charge: number; force: number;
   duration: number; target: Contact | null; lift: Vec3; obstacle?: PathObstacle; conflict?: ContactConflict;
+  launchAvailability: number;
 };
 
 export function dynamicPoint(plan: DynamicPlan, progress: number): Vec3 {
@@ -55,10 +56,13 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const leverage = feet.reduce((best, { contact }) => Math.max(best, dot(unit(sub(sim.pose.pelvis, contact.point)), direction)), 0);
   const kSupport = clamp(.20 + footQuality * .31 + handQuality * .11, .18, 1);
   const kDirection = .62 + .38 * clamp01(feet.length ? leverage : handQuality * .23);
-  const speed = sim.numericSupport
+  const support = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, limb, direction, sim.fatigue) : null;
+  const potential = support
     ? C.launchSpeed * Math.sqrt(abilityScale(sim.profile.limbs[limb].Power)) * charge
-      * supportDrive(currentSupports(sim.limbs), sim.profile, limb, direction) * kDirection
+      * support.leverage * kDirection
     : supports.length ? C.launchSpeed * (.58 + sim.abilities.Power * .007) * charge * kSupport * kDirection : 0;
+  const fatigue = support?.fatigue ?? 1;
+  const speed = potential * fatigue;
   const drive = unit(add(direction, scale(normal, C.outwardSpeed * (.32 + charge * .68))));
   let launch = scale(drive, speed);
   const duration = mix(C.minDuration, C.maxDuration, charge);
@@ -98,7 +102,7 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   }
 
   const goal = chosen?.point ?? expected;
-  if (chosen) launch = scale(drive, Math.min(speed, 1.8 + distance(origin, goal) * 2.75));
+  if (chosen) launch = scale(drive, Math.min(potential, 1.8 + distance(origin, goal) * 2.75) * fatigue);
   const arrival = chosen ? sim.panelAt(chosen.point, chosen.hold.wallRegion)?.normal : undefined;
   const averageNormal = unit(add(normal, arrival ?? normal), normal);
   const allowance = Math.min(C.maxArc, .10 + charge * (.36 + speed * .025));
@@ -106,7 +110,8 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const side = panel?.right ?? v(1);
   const travelTime = chosen ? Math.min(duration, .31 + distance(origin, goal) * .14) : duration;
   const plan: DynamicPlan = { limb, origin, goal, direction, launch, charge, force, duration: travelTime / sim.actionSpeed,
-    target: chosen, lift: scale(averageNormal, lip), conflict: chosen ? undefined : conflict };
+    target: chosen, lift: scale(averageNormal, lip),
+    launchAvailability: support ? support.leverage * support.fatigue : 1, conflict: chosen ? undefined : conflict };
   const variants = [v(), plan.lift, scale(averageNormal, allowance), add(scale(averageNormal, allowance * .75), scale(side, allowance * .58)),
     add(scale(averageNormal, allowance * .75), scale(side, -allowance * .58))];
   let best = plan;

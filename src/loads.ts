@@ -193,7 +193,9 @@ export function evaluateLoads(pose: Pose, skeleton: Skeleton, gravity: Vec3, bod
     const jointFactor = mix(1, LOAD.jointEndFactor, Math.max(clamp01((chain.reach - 0.95) / 0.05), clamp01((chain.flex - rad(126)) / rad(40))));
     const actionMuscle = (state.phase === 'Adjusting' ? LOAD.adjustingMuscle : state.phase === 'Moving' ? LOAD.motionMuscle : 0) * coordination;
     const muscle = anchor ? lock + stretch + highFoot + tension * 0.25 + actionMuscle : freeMuscle + actionMuscle;
-    if (!anchor) return { force, demand: 0, capacity: 0, ratio: 0, muscle, positionQuality: 0, directionQuality: 0, fatigueFactor, jointFactor,
+    if (!anchor) return { force, demand: 0, capacity: 0,
+      ratio: safeLoadRatio(muscle, (hand ? LOAD.handAbility : LOAD.footAbility) * jointFactor * fatigueFactor),
+      muscle, positionQuality: 0, directionQuality: 0, fatigueFactor, jointFactor,
       holdQuality: 0, preferredDirection: null, actualDirection: null, angleErrorDeg: null };
     const { contact } = anchor;
     const dq = directionQuality(contact, force);

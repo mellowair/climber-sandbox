@@ -1,4 +1,4 @@
-import { LOAD, MOVE } from './config.ts';
+import { LOAD, MOVE, STABILITY } from './config.ts';
 import { safeLoadRatio, solveWrench } from './loads.ts';
 import type { LimbLoad, LoadSnapshot, Support, Wrench } from './loads.ts';
 import { add, angleBetween, clamp, clamp01, cross, deg, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
@@ -12,8 +12,8 @@ import { ABILITY_CURVE, abilityScale } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
 
 export const SUPPORT = {
-  hardLimit: 1.52, hardForce: .56, hardMoment: .48, vectors: { residualForce: .20, residualMoment: .29 }, iterations: 74, capacityPenalty: .16,
-  stableRatio: 1.06, overloadGrace: .78, residualGrace: .76, hardGrace: .22, motionGrace: .24,
+  hardLimit: STABILITY.hardLimit, vectors: { residualForce: .20, residualMoment: .29 }, iterations: 74, capacityPenalty: .16,
+  stableRatio: 1.06,
   coreLever: .34, coreClearance: .12, coreFree: .27, balanceAcceleration: .56,
   launchContact: { acting: .44, leverage: .42, lateral: .52 }, impactOverload: 1.18, impactReject: 1.93,
   impactGripAllowance: 4.2, impactMuscleAllowance: 3.9, catchResidual: .91,
@@ -38,7 +38,7 @@ export function currentSupports(limbs: LimbMap<LimbState>): Support[] {
 
 type Frame = {
   rig: Skeleton; body: Body; profile: AbilityProfile; contacts: readonly Support[]; fatigue: LimbMap<number>;
-  previous?: Wrench['warm']; acceleration?: Vec3;
+  previous?: Wrench['warm']; acceleration?: Vec3; angularAcceleration?: number;
   impact?: { force: Vec3; limb: Limb };
 };
 
@@ -50,10 +50,12 @@ export function postureEffort(rig: Skeleton, id: Limb, attached: boolean, coordi
   const jointFactor = 1 - Math.max(extension * .10, folded * .17);
   const high = clamp01((chain.end.y - (hand ? chain.root.y + .27 : rig.pelvis.y - .20)) / .48);
   const crossed = clamp01(Math.abs(chain.end.x - chain.root.x) / chain.maxReach);
+  const horizontal = Math.min(1, Math.hypot(chain.end.x - chain.root.x, chain.end.z - chain.root.z) / chain.maxReach);
+  const againstGravity = clamp01((chain.end.y - chain.root.y) / chain.maxReach);
   const lock = hand ? clamp01((chain.flex - rad(22)) / rad(100)) : folded * .75;
   const motionCost = mix(1.18, .82, coordination / 100);
   const posture = attached ? 18 * lock + 8 * extension + (hand ? 0 : 16 * high)
-    : 20 * chain.reach ** 2 + 12 * high + 8 * crossed;
+    : 26 * horizontal + 28 * againstGravity + 15 * crossed + 9 * extension * Math.max(horizontal, againstGravity);
   const muscle = posture * motionCost * weightKg / LOAD.baseWeight;
   return { muscle, jointFactor };
 }
@@ -100,7 +102,8 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     limit: ({ limb }, ray) => SUPPORT.hardLimit * abilityLimit(limb, ray, !!frame.impact),
     penalty: ({ limb }, ray) => SUPPORT.capacityPenalty / (.27 + abilityLimit(limb, ray, !!frame.impact) / 100) ** 2,
     iterations: SUPPORT.iterations, normalization: frame.impact ? Math.max(length(applied), -gravity.y) : -gravity.y,
-    moment: frame.impact ? scale(cross(sub(rig.limbs[frame.impact.limb].end, rig.centerOfMass), frame.impact.force), -.35) : undefined,
+    moment: frame.impact ? scale(cross(sub(rig.limbs[frame.impact.limb].end, rig.centerOfMass), frame.impact.force), -.35)
+      : v(0, 0, -(frame.angularAcceleration ?? 0) * (-gravity.y / 9.81) * radius ** 2 * .21),
   });
   const limbs = limbMap((id): SupportLimb => {
     const b = bases[id];
@@ -132,21 +135,20 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
   return { ...wrench, gravity, limbs, core, stability, externalMagnitude, tension: demand };
 }
 
-export function assessSupport(load: SupportSnapshot, contacts: readonly Support[], angularBalance: number) {
+export function assessSupport(load: SupportSnapshot, contacts: readonly Support[]) {
   const ratio = Math.max(load.core.ratio, ...contacts.map(({ limb }) => load.limbs[limb].ratio));
   const unstable = load.normalizedForce > SUPPORT.vectors.residualForce || load.normalizedMoment > SUPPORT.vectors.residualMoment;
-  const hard = ratio > SUPPORT.hardLimit || load.normalizedForce > SUPPORT.hardForce || load.normalizedMoment > SUPPORT.hardMoment;
   const state: SupportState = !contacts.length ? 'Detached' : unstable ? 'Unstable' : ratio > SUPPORT.stableRatio ? 'Overloaded' : 'Stable';
   const reason = state === 'Unstable' ? (load.normalizedForce / SUPPORT.vectors.residualForce > load.normalizedMoment / SUPPORT.vectors.residualMoment
     ? '支撑方向或承载不足' : '当前支撑无法抵消力矩') : state === 'Overloaded' ? (load.core.ratio === ratio ? '核心超载' : '肢体超载')
     : state === 'Detached' ? '无有效接触' : '';
-  const grace = (hard ? SUPPORT.hardGrace : unstable ? SUPPORT.residualGrace : SUPPORT.overloadGrace) * mix(.8, 1.3, angularBalance / 100);
-  return { state, reason, grace };
+  return { state, reason };
 }
 
-export function supportDrive(contacts: readonly Support[], profile: AbilityProfile, acting: Limb, direction: Vec3) {
+export function supportDrive(contacts: readonly Support[], profile: AbilityProfile, acting: Limb, direction: Vec3, fatigue: LimbMap<number>) {
   const ext = SUPPORT.launchContact;
-  let available = 0;
+  const shares = limbMap(() => 0);
+  let raw = 0, available = 0;
   for (const { limb, contact, strength } of contacts) {
     const { rays } = supportCone(limb, contact);
     const alignment = Math.max(0, ...rays.map((ray) => dot(ray, direction)));
@@ -155,7 +157,12 @@ export function supportDrive(contacts: readonly Support[], profile: AbilityProfi
     // The operating limb can preload its original contact before release.
     const factor = limb === acting ? ext.acting * (.75 + .25 * alignment) : ext.lateral + ext.leverage * alignment;
     const power = limb === acting ? 1 : Math.sqrt(abilityScale(profile.limbs[limb].Power));
-    available += power * strength * clamp01(quality) * factor;
+    const contribution = power * strength * clamp01(quality) * factor;
+    raw += contribution;
+    shares[limb] = contribution * fatigue[limb];
+    available += shares[limb];
   }
-  return clamp01(available);
+  const actingShare = raw * .30;
+  shares[acting] += actingShare * fatigue[acting];
+  return { leverage: clamp01(raw), fatigue: raw > 0 ? (available + actingShare * fatigue[acting]) / (raw + actingShare) : 0, shares };
 }

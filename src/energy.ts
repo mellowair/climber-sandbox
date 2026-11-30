@@ -1,29 +1,146 @@
 import { ENERGY } from './config.ts';
-import { clamp, mix } from './math.ts';
-import type { Abilities, Limb, LimbState } from './model.ts';
-import { isHand } from './model.ts';
-import type { LimbLoad } from './loads.ts';
+import { clamp, clamp01, mix } from './math.ts';
+import { isHand, limbMap, LIMBS } from './model.ts';
+import type { Limb, LimbMap } from './model.ts';
+
+export type LimbEnergy = {
+  stamina: number; maxStamina: number; accumulatedFatigue: number; fatigueMultiplier: number;
+  loadRatio: number; staminaChangeRate: number; instability: number;
+};
+export type ChallengeMode = 'PracticeMode' | 'CompetitionMode';
+export const fatigueLevel = (stamina: number) => stamina < 10 ? 'critical' : stamina < 30 ? 'low' : stamina < 60 ? 'medium' : 'normal';
+
+export const initialEnergy = (): LimbEnergy => ({
+  stamina: ENERGY.max, maxStamina: ENERGY.max, accumulatedFatigue: 0, fatigueMultiplier: 1,
+  loadRatio: 0, staminaChangeRate: 0, instability: 0,
+});
 
 export function loadRate(limb: Limb, ratio: number): number {
   const key = isHand(limb) ? 'hand' : 'foot';
   const rates = ENERGY.rates;
-  if (ratio <= rates[0].ratio) return rates[0][key];
-  for (let i = 1; i < rates.length; i++) {
-    if (ratio > rates[i].ratio) continue;
-    return mix(rates[i - 1][key], rates[i][key], (ratio - rates[i - 1].ratio) / (rates[i].ratio - rates[i - 1].ratio));
+  const safe = Number.isFinite(ratio) ? Math.max(0, ratio) : 0;
+  const i = rates.findIndex((row) => safe <= row.ratio);
+  if (i === 0) return rates[0][key];
+  const upper = rates[i < 0 ? rates.length - 1 : i];
+  const lower = rates[i < 0 ? rates.length - 2 : i - 1];
+  return Math.max(-ENERGY.exhaustion[key], mix(lower[key], upper[key], (safe - lower.ratio) / (upper.ratio - lower.ratio)));
+}
+
+export function staminaRate(limb: Limb, ratio: number, endurance: number, recovery: number): number {
+  const rate = loadRate(limb, ratio);
+  return rate * (rate < 0 ? 1.4 - clamp(endurance, 0, 100) / 150 : recoveryFactor(recovery));
+}
+
+export const recoveryFactor = (value: number): number => .4 + clamp(value, 0, 100) / 100;
+
+export function fatigueMultiplier(stamina: number): number {
+  const points = ENERGY.ability;
+  const i = points.findIndex((item) => stamina <= item.stamina);
+  if (i === 0) return points[0].factor;
+  if (i < 0) return points[points.length - 1].factor;
+  const [low, high] = [points[i - 1], points[i]];
+  return mix(low.factor, high.factor, (stamina - low.stamina) / (high.stamina - low.stamina));
+}
+
+export function staminaForMultiplier(factor: number): number {
+  const points = ENERGY.ability;
+  const i = points.findIndex((item) => factor <= item.factor);
+  if (i === 0) return 0;
+  if (i < 0) return ENERGY.max;
+  const [low, high] = [points[i - 1], points[i]];
+  return mix(low.stamina, high.stamina, (factor - low.factor) / (high.factor - low.factor));
+}
+
+export function configureEnergy(state: LimbEnergy, stamina: number, fatigue: number): void {
+  if (!Number.isFinite(stamina) || !Number.isFinite(fatigue)) return;
+  state.accumulatedFatigue = clamp(fatigue, 0, ENERGY.fatigueLimit);
+  state.maxStamina = ENERGY.max - state.accumulatedFatigue;
+  state.stamina = clamp(stamina, 0, state.maxStamina);
+  state.fatigueMultiplier = fatigueMultiplier(state.stamina);
+}
+
+// Fatigue accrues from paid effort only. A new ceiling can truncate remaining stamina for free.
+export function spend(state: LimbEnergy, amount: number): void {
+  if (!Number.isFinite(amount)) return;
+  const paid = clamp(amount, 0, state.stamina);
+  configureEnergy(state, state.stamina - (amount < 0 ? amount : paid),
+    state.accumulatedFatigue + paid * ENERGY.fatigueConversion);
+}
+
+export class ChallengeSession {
+  mode: ChallengeMode = 'PracticeMode';
+  attempts = 0;
+  remaining = ENERGY.competitionSeconds;
+  groundRestSeconds = 0;
+  resting = false;
+  get expired() { return this.mode === 'CompetitionMode' && this.remaining <= 0; }
+  reset(mode = this.mode) {
+    this.mode = mode;
+    this.attempts = 0;
+    this.remaining = ENERGY.competitionSeconds;
+    this.groundRestSeconds = 0;
+    this.resting = false;
   }
-  return rates[rates.length - 1][key];
+  begin(): boolean {
+    if (this.expired) return false;
+    this.attempts++;
+    this.resting = false;
+    return true;
+  }
+  end(): void { if (this.attempts) this.resting = true; }
+  advance(seconds: number, limbs: LimbMap<LimbEnergy>, recovery: LimbMap<number>): void {
+    if (!Number.isFinite(seconds) || seconds <= 0 || !this.attempts) return;
+    const dt = this.mode === 'CompetitionMode' ? Math.min(seconds, this.remaining) : seconds;
+    if (this.mode === 'CompetitionMode') this.remaining -= dt;
+    if (!this.resting || dt <= 0) return;
+    this.groundRestSeconds += dt;
+    for (const id of LIMBS) {
+      const state = limbs[id];
+      const rate = ENERGY.groundRecovery[isHand(id) ? 'hand' : 'foot'] * recoveryFactor(recovery[id]);
+      const before = state.stamina;
+      configureEnergy(state, before + rate * dt, state.accumulatedFatigue - ENERGY.groundFatigueRecovery * dt);
+      state.staminaChangeRate = (state.stamina - before) / dt;
+    }
+  }
 }
 
-export function staminaRate(limb: Limb, state: LimbState, load: LimbLoad, a: Abilities): number {
-  const rate = loadRate(limb, load.ratio);
-  const endurance = 1 + (ENERGY.abilityNeutral - a.Endurance) * ENERGY.enduranceSlope / 100;
-  const recovery = 1 + (a.Recovery - ENERGY.abilityNeutral) * ENERGY.recoverySlope / 100;
-  const resting = state.resting && load.ratio < ENERGY.restLoadLimit;
-  const recoveryOrDrain = rate > 0 ? rate * recovery * (resting ? ENERGY.restBoost : 1) : rate * endurance;
-  return recoveryOrDrain - load.muscle * ENERGY.muscleDrain * endurance;
+export type ActionEnergyCost = 'adjust' | 'direct' | 'match' | 'swap' | 'static' | 'wideFoot' | 'dynamic' | 'catch';
+type ActionCharge = { kind: ActionEnergyCost; points: number; shares: LimbMap<number> };
+
+export class ActionEnergy {
+  private pending: ActionCharge[] = [];
+  last: (ActionCharge & { paid: LimbMap<number> }) | null = null;
+
+  add(kind: ActionEnergyCost, points: number, shares: Partial<LimbMap<number>>): void {
+    const weights = limbMap((id) => Math.max(0, shares[id] ?? 0));
+    const total = LIMBS.reduce((sum, id) => sum + weights[id], 0);
+    if (!Number.isFinite(points) || points <= 0 || !Number.isFinite(total) || total <= 0) return;
+    this.pending.push({ kind, points, shares: limbMap((id) => weights[id] / total) });
+  }
+  limb(kind: ActionEnergyCost, id: Limb, points: number): void { this.add(kind, points, { [id]: 1 }); }
+  flush(limbs: LimbMap<LimbEnergy>): boolean {
+    if (!this.pending.length) return false;
+    for (const action of this.pending) {
+      const paid = limbMap((id) => {
+        const amount = Math.min(limbs[id].stamina, action.points * action.shares[id]);
+        if (amount > 0) spend(limbs[id], amount);
+        return amount;
+      });
+      this.last = { ...action, paid };
+    }
+    this.pending.length = 0;
+    return true;
+  }
+  reset(): void { this.pending.length = 0; this.last = null; }
 }
 
-export function spend(state: LimbState, amount: number): void {
-  state.stamina = clamp(state.stamina - amount, 0, ENERGY.max);
+export function staticCost(limb: Limb, distance: number, charge?: number, adjusting = false) {
+  const c = ENERGY.action;
+  const scale = clamp01(distance / c.directDistance);
+  if (distance < c.motionThreshold) return null;
+  if (adjusting) return { kind: 'adjust' as const, points: c.adjust * clamp01(distance / c.adjustDistance) };
+  if (charge === undefined) return { kind: 'direct' as const, points: mix(c.direct[0], c.direct[1], scale) };
+  const wide = !isHand(limb) && distance >= c.wideFootDistance;
+  const [min, max] = wide ? c.wideFoot : c.static;
+  return { kind: wide ? 'wideFoot' as const : 'static' as const, points: mix(min, max, .68 * clamp01(charge) + .32 * scale) };
 }

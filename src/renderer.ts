@@ -113,7 +113,7 @@ export class Renderer {
   private depth: ClimbDepth;
   private actor: ActorComposite;
   private visualMotion = new LimbVisualMotion();
-  private parts?: { rig: Skeleton; debug: boolean; contacts: string; items: ActorPart[] };
+  private parts?: { rig: Skeleton; debug: boolean; contacts: string; alerts: string; items: ActorPart[] };
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[], panels: readonly SegmentFrame[], skin: Skin = {}) {
     this.canvas = canvas;
@@ -771,6 +771,8 @@ export class Renderer {
     const pelvis = this.project(rig.pelvis);
     const head = this.project(rig.head);
     const attire: Record<string, [number, string]> = {};
+    const loadAlerts = LIMBS.map((id) => sim.limbs[id].instability >= 44 ? 2 : sim.limbs[id].instability >= 12 || sim.limbs[id].loadRatio > 1.12 ? 1 : 0);
+    const alerts = loadAlerts.join('');
     for (const id of LIMBS) {
       const hand = isHand(id);
       attire[`${id}Upper`] = hand ? [9, '#b46849'] : [12, '#40595e'];
@@ -780,7 +782,7 @@ export class Renderer {
     }
     const order = [...LIMBS.map((id) => `${id}Upper`), ...LIMBS.map((id) => `${id}Lower`), 'torso', 'pelvis', 'head', ...LIMBS.map((id) => `${id}End`)];
     const contacts = LIMBS.map((id) => sim.limbs[id].contact?.style ?? '').join('/');
-    if (this.parts?.rig !== rig || this.parts.debug !== bones || this.parts.contacts !== contacts) {
+    if (this.parts?.rig !== rig || this.parts.debug !== bones || this.parts.contacts !== contacts || this.parts.alerts !== alerts) {
       const items = order.map((id, layer) => {
         const { start, end } = rig.bones[id];
         const tip = this.projectDepth(end);
@@ -790,7 +792,7 @@ export class Renderer {
         const limb = LIMBS.find((limb) => id.startsWith(limb));
         return { id, limb, start: id === 'head' ? tip : this.projectDepth(start), end: tip, padding, layer: this.skin[id]?.layer ?? layer };
       }).sort((a,b) => a.layer - b.layer);
-      this.parts = { rig, debug: bones, contacts, items };
+      this.parts = { rig, debug: bones, contacts, alerts, items };
     }
     ctx.save();
     this.clipWall(ctx);
@@ -811,7 +813,13 @@ export class Renderer {
     this.actor.draw(ctx, this.parts.items, (ctx, id) => {
       const bone = rig.bones[id];
       const sprite = this.skin[id];
-      if (sprite) { this.drawSprite(ctx, bone, sprite); return; }
+      const limb = id.endsWith('End') ? id.slice(0, -3) as Limb : undefined;
+      const strain = limb ? loadAlerts[LIMBS.indexOf(limb)] : 0;
+      const markLoad = () => {
+        const { x, y } = this.project(bone.start);
+        if (strain) pixelRect(ctx, x - 2, y - 1, 4, 3, strain === 2 ? '#e8706e' : '#efba71');
+      };
+      if (sprite) { this.drawSprite(ctx, bone, sprite); markLoad(); return; }
       if (id === 'torso') {
         const width = body.shoulderWidthCm / DEFAULT_BODY.shoulderWidthCm;
         line(ctx, pelvis, chest, 31 * width, OUTLINE);
@@ -846,8 +854,7 @@ export class Renderer {
         const b = this.project(bone.end);
         line(ctx, a, b, width, OUTLINE);
         line(ctx, a, b, width - 3, color);
-        if (id.endsWith('End')) {
-          const limb = id.slice(0, -3) as Limb;
+        if (limb) {
           const style = sim.limbs[limb].contact?.style;
           if (style) {
             const hand = isHand(limb);
@@ -855,6 +862,7 @@ export class Renderer {
             const n = unit(v(b.x - a.x, b.y - a.y));
             line(ctx, { x: b.x - n.x * 3, y: b.y - n.y * 3 }, b, style === 'toe' || style === 'crimp' || style === 'pocket' ? 2 : 3, highlight);
           }
+          markLoad();
         }
       }
     }, now, moving);

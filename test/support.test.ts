@@ -19,7 +19,7 @@ const gym = new Simulation(GYM_ROUTE);
 const standard = abilityProfile();
 const anchor = (limb: Limb, contact: Contact): Support => ({ limb, contact, strength: 1 });
 const contacts = () => LIMBS.map((id) => anchor(id, gym.limbs[id].contact!));
-const state = (load: ReturnType<typeof evaluateSupport>, holds: Support[]) => assessSupport(load, holds, 60).state;
+const state = (load: ReturnType<typeof evaluateSupport>, holds: Support[]) => assessSupport(load, holds).state;
 const fit = (holds: Support[], profile = standard, center = gym.rig.centerOfMass, weightKg = 70, capacity: LimbMap<number> = fatigue) =>
   evaluateSupport({ rig: { ...gym.rig, centerOfMass: center }, body: { ...gym.body, weightKg }, contacts: holds, profile, fatigue: capacity });
 const ticks = (sim: Simulation, count: number) => { for (let i = 0; i < count; i++) sim.stepPose(); };

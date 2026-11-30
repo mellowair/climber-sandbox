@@ -1,9 +1,11 @@
 import type { Vec3 } from './math.ts';
 import type { Limb } from './model.ts';
+import type { ContactFailure } from './stability.ts';
 
 export type ClimbEvent = {
   type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'fall' | 'finish' | 'land'
-    | 'ContactGood' | 'ContactPerfect' | 'HandMatch' | 'FootMatch' | 'HandSwap' | 'FootSwap';
+    | 'ContactGood' | 'ContactPerfect' | 'HandMatch' | 'FootMatch' | 'HandSwap' | 'FootSwap'
+    | 'FatigueLevel' | 'LimbOverload';
   point: Vec3;
   limb?: Limb;
   holdId?: string;
@@ -11,6 +13,7 @@ export type ClimbEvent = {
   quality?: number;
   otherLimb?: Limb;
   cause?: 'constraint' | 'load' | 'impact' | 'push';
+  reason?: ContactFailure;
 };
 
 export class ClimbEvents {

@@ -4,17 +4,18 @@ import { DYNAMIC as C, IMPACT_TOLERANCE } from './dynamic-config.ts';
 import { dynamicPoint, planDynamic } from './dynamic-plan.ts';
 import type { DynamicPlan } from './dynamic-plan.ts';
 import { barrier, stepDynamicPose } from './dynamic-pose.ts';
-import { add, angleBetween, clamp, clamp01, distance, dot, length, rad, scale, sub, unit, v } from './math.ts';
+import { add, angleBetween, clamp, clamp01, distance, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Contact, Limb, PlayerIntent, Pose } from './model.ts';
 import { routePad } from './route-geometry.ts';
 import type { Skeleton } from './rig.ts';
 import type { Simulation } from './simulation.ts';
-import { LOAD } from './config.ts';
-import { SUPPORT } from './support-loads.ts';
+import { ENERGY, LOAD } from './config.ts';
+import { currentSupports, supportDrive, SUPPORT } from './support-loads.ts';
 import type { SupportSnapshot } from './support-loads.ts';
 import { contactConflictText } from './contact-management.ts';
+import type { ContactFailure } from './stability.ts';
 
 export type BodyMotionState = 'Supported' | 'DynamicExecuting' | 'Airborne' | 'Swinging' | 'Unstable' | 'Falling' | 'Landed' | 'Failed';
 type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; blockedBy?: string };
@@ -108,14 +109,14 @@ export class DynamicMove {
 
   private contacts() { return LIMBS.filter((id) => this.sim.limbs[id].contact); }
 
-  private release(id: Limb, cause: 'constraint' | 'load' | 'impact' | 'push'): void {
+  private release(id: Limb, cause: 'constraint' | 'load' | 'impact' | 'push', reason?: ContactFailure): void {
     const contact = this.sim.limbs[id].contact;
     if (!contact) return;
     this.slipping.delete(id);
     this.hooks.detach(id);
     this.limbVelocity[id] = add(this.velocity, scale(sub(this.sim.rig.limbs[id].end, this.sim.pose.pelvis), .19));
     this.sim.events.emit({ type: cause === 'push' ? 'push' : isHand(id) ? 'hand-slip' : 'foot-slip',
-      point: contact.point, limb: id, holdId: contact.hold.id, cause });
+      point: contact.point, limb: id, holdId: contact.hold.id, cause, reason });
     if (cause === 'impact') this.sim.lastReach = 'miss';
   }
 
@@ -124,8 +125,8 @@ export class DynamicMove {
     this.instability[id] = 0;
   }
 
-  releaseFromLoad(id: Limb): void {
-    this.release(id, 'load');
+  releaseFromLoad(id: Limb, reason: ContactFailure): void {
+    this.release(id, 'load', reason);
     this.updateState(0);
   }
 
@@ -149,7 +150,14 @@ export class DynamicMove {
     const sim = this.sim;
     const { plan } = action;
     const hadSupport = this.contacts().length > 0;
-    const takeoff = hadSupport ? plan.launch : v();
+    const drive = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, plan.limb, plan.direction, sim.fatigue) : null;
+    const remaining = drive ? clamp01(drive.leverage * drive.fatigue / Math.max(1e-8, plan.launchAvailability)) : 1;
+    const takeoff = hadSupport ? scale(plan.launch, remaining) : v();
+    if (drive && length(takeoff) > ENERGY.action.motionThreshold) {
+      const [min, max] = ENERGY.action.dynamic;
+      const output = .45 * plan.charge + .55 * clamp01(length(takeoff) / ENERGY.action.launchReference);
+      sim.actionEnergy.add('dynamic', mix(min, max, output), drive.shares);
+    }
     this.velocity = limitSpeed(add(this.velocity, takeoff), C.maxSpeed);
     this.angularVelocity += -takeoff.x * .31;
     const start = sim.limbs[plan.limb].contact;
@@ -356,6 +364,11 @@ export class DynamicMove {
     this.metrics!.impactSpeed = Math.max(0, -dot(moving, normal));
     this.metrics!.contactVelocity = moving;
     this.metrics!.landingVelocity = this.velocity;
+    if (sim.numericSupport) {
+      const [min, max] = ENERGY.action.catch;
+      const offered = LIMBS.reduce((sum, id) => sum + this.impactShares[id], 0);
+      if (offered > 0) sim.actionEnergy.add('catch', mix(min, max, clamp01(offered / ENERGY.action.impactReference)), this.impactShares);
+    }
     const impact = { type: 'impact' as const, point: contact.point, limb, holdId: contact.hold.id, intensity: demand };
     if (quality <= (sim.numericSupport ? 0 : .10) || reject || (exit && overloaded) || !sim.commitContact(fit, demand)) {
       sim.events.emit(impact);

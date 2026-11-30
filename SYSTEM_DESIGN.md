@@ -1,4 +1,4 @@
-# 攀岩核心系统设计 V0.3.3
+# 攀岩核心系统设计 V0.4.0
 
 ## 数据流
 
@@ -43,6 +43,8 @@ flowchart LR
 | `simulation.ts` | 静态目标跟随、落点接触、动态轨迹、接触与姿态生命周期、调试控制 |
 | `pose-debug.ts`、`pose-side.ts` | 观测实际误差、部件与接触数据和侧视图 |
 | `clock.ts`、`input.ts`、`play-controls.ts` | 固定计算步、指针捕获、选肢、蓄力识别、输入缓冲和回中保护 |
+| `energy.ts` | 逐肢体体力、动作费用队列、累积疲劳、地面恢复与测试会话 |
+| `stability.ts` | 局部失稳滞回、全身残差积分、接触失效原因及剩余支撑选择 |
 | `contact-assist.ts`、`assist-debug.ts` | 剩余支撑评分、两级吸附选点和开发者读数 |
 | `camera.ts`、`landscape.ts`、`renderer.ts` | 世界至像素投影、全墙预览和平滑跟随、横屏提示、贴图锚点 |
 | `climb-visibility.ts`、`actor-composite.ts` | 共享切面的点选和深度缓冲、人物逐部件淡化及 Canvas 合成 |
@@ -92,10 +94,10 @@ flowchart LR
 
 ## 第四阶段 A 受力链路
 
-- `support-profile.ts` 保存全身与分肢体的能力、成长曲线和预设。运行中可通过 `Simulation.setAbilityProfile` 更新，柔韧改变先校验当前姿态。重试会保留角色配置，并将疲劳系数复位到 1。
+- `support-profile.ts` 保存全身与分肢体的能力、成长曲线和预设。运行中可通过 `Simulation.setAbilityProfile` 更新，柔韧改变先校验当前姿态。重试保留角色配置，自由练习重试将疲劳系数复位到 1。
 - `support-cone.ts` 根据实际接触面、墙段、岩点配置和手脚使用方式生成世界力锥。岩点可在 `Hold.support.hand/foot` 中填写 `mode`、`normal`、`directions`、`friction` 和 `spread`。向量使用岩点局部系，与旋转和墙段一起变换。脚勾名称预留，当前使用压缩方向限制。
 - `support-loads.ts` 将几何与重心传给 `loads.ts` 的约束求解器。每次固定步先推进动作和几何，再求持续承载。每条肢体分别输出外力、姿态肌肉负荷、能力、负荷率和方向质量。抓点使用单次附加制动需求，冲击结果与持续支撑分开。
-- 几何动作和支撑数值分别维护状态。`Simulation.supportState` 为 `Stable`、`Overloaded`、`Unstable`、`Detached`。持续失稳时根据残余力和力矩推动受约束的身体运动，达到容错时释放一个支点并重算。失去全部支撑后调度既有腾空和掉落运动。静态摇杆仍采用原先的世界末端轨迹。操作肢体力量不足时保留最后姿态，允许退回耗力较低的位置。
+- 几何动作和支撑数值分别维护状态。`Simulation.supportState` 为 `Stable`、`Overloaded`、`Unstable`、`Detached`。第四阶段 B 通过独立失稳量决定接触脱离，并沿残余力和力矩推动受约束的身体运动。失去全部支撑后调度既有腾空和掉落，仍可合法补抓。
 - 正式多段墙默认启用该模型。旧单墙兼容回归可独立运行，综合墙的纯几何回归用 `numericSupport: false`。
 
 ## 同点接触与反馈
@@ -113,7 +115,15 @@ flowchart LR
 - `Hold.fitGeometry` 提供米制的开口、边缘、捏宽及踩踏尺寸。单个 `ContactPatch.fit` 可覆盖岩点默认值。Sloper 曲率为无量纲代理。Toe、SideEdge 与 Sole 共用配置接口，夹持和逐指受力可扩展。
 - `Simulation.occupiedContacts` 读取固定位置、占用轴、朝向、深度和 K_fit。`SupportSnapshot.limbs[id].fitFactor` 单独输出几何适配。`inspectContactSpace` 仅用于面板，根据当前姿态按网格估算剩余范围与并点可行性。正式输入沿用摇杆和 Power，接触反馈条件沿用 K_position。
 
-## 调试与第四阶段 B 数据接口
+## 第四阶段 B 生命周期
+
+- 角色参数保存在 `Simulation.body` 与 `profile`，包括逐肢体耐力和恢复。每条 `LimbState` 提供当前和可恢复体力、累积疲劳、能力系数、持续变化率、负荷率及局部失稳。`Simulation.session` 管理模式、尝试次数、比赛剩余时间和地面休息。当实践或比赛重试时，`resetAttempt` 重建姿态、清空失稳与惯性。比赛模式继承短期体力与累积疲劳。模式切换和 `resetSession` 从一次全新的测试会话开始。
+- 固定步先处理已确认输入、姿态、运动及接触，再按当前能力求解持续力与肌肉负荷。动作队列单次出账，随后更新持续体力、上限和失稳。发生脱离时只再求解余下支点，使用既有摆荡和掉落入口。取下一步能力时使用上一步结算后的实际体力。
+- 直接移动汇总实际位移，摇杆回中结算一次。静态蓄力在移动完成或中断时结算。并点与换点费用跟随提交事务，失败没有接触事务费用。动态动作在起跳时按参与者分摊，在接触时另按制动力分摊冲击成本。
+- `Simulation.time` 是墙上固定模拟时间，输入蓄力沿用真实输入时间。比赛计时与地面休息使用单独的真实时间。切后台、暂停或开调试面板，固定步与输入没有追赶补算。已开始的比赛仍按真实时间流逝。
+- 体力条并入四肢按钮，灰段表示被疲劳占用的上限。肢体末端的局部颜色标记显示超载或失稳。视觉反馈使用同一骨骼投影和遮挡，无几何偏移。事件 `FatigueLevel` 与 `LimbOverload` 可供后续音效直接消费。
+
+## 调试与数值接口
 
 - 使用 `Simulation.posture` 的 `PostureMetrics`。它包含 `center`、`centerVelocity`、`pelvis`、`chest`、`head`、`lean`、`pitch`、`depths`、`wall` 和 `gravity`。位置以米为单位，速度为 m/s，姿态角以弧度为单位，`wall.angleDeg` 以度为单位。
 - `limbs` 提供肩髋、肘膝、腕踝和末端，逐段实测长度、单位段方向、伸展率、关节角、当前绑定状态与自由肢体质心。肢体方向是几何量。
@@ -121,7 +131,6 @@ flowchart LR
 - `checkCurrentPose()` 校验已接受姿态。`poseReport` 提供最近尝试的失败原因、候选数量、耗时和位移。`debugReach(limb, point, 'free' | 'grip')` 区分主动配重输入和目标抓空。`shiftBody(delta, leanDelta, pitchDelta)` 用于独立身体微调。
 - `Simulation.actionTelemetry` 提供力度、蓄力、重心位移、肢体/骨盆/重心速度、接触前端点速度和法向接触速度。 `Simulation.dynamic` 提供身体状态、各肢体速度与失稳值、瞬时冲击负荷、有效质量、动能、冲击承载和各支点分担及未分担冲击。
 
-- `Simulation.support` 提供 `SupportSnapshot`，包含世界重力、四肢力向量、抓握和肌肉需求与能力、核心需求、力和力矩残差。`supportReason` 和 `lastSupportRelease` 记录失稳与数值脱离。`setFatigue` 预留疲劳写入，`profile.limbs` 保留分肢体耐力与恢复。
-- 开发者面板按固定步刷新实际值，并提供 0–1 疲劳能力系数覆盖。普通界面继续使用现有操作和体力占位。
+- `Simulation.support` 提供 `SupportSnapshot`，包含世界重力、力矩残差和核心需求。`supportReason`、`lastSupportRelease` 和掉落事件可定位数值失效。`setLimbEnergy` 修改体力及累积疲劳，`actionEnergy.last` 提供最新一笔动作的四肢实付成本。开发者面板同时显示受力、短期体力、局部失稳及尝试数据。
 
 接入新线路时向 `Simulation` 提供新的 `RouteData`，岩点 `wallRegion` 可用于多墙区扩展。贴图用按骨骼名称索引的 `Skin` 注册，保存 `image`、`pivot`、`offset`、`angleOffset` 和 `layer`。世界坐标和贴图像素规格保持独立。

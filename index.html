@@ -10,7 +10,6 @@
   <main class="shell" id="game" data-overview="true" data-dev="false">
     <header class="hud">
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
-      <div id="limb-metrics" class="limb-metrics" role="group" aria-label="四肢体力"></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
         <div class="hud-buttons"><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button></div>
@@ -27,7 +26,7 @@
           <div><span>姿态</span><strong id="preview-status">预览</strong></div>
         </div>
         <div id="stick" class="stick" aria-label="360 度方向摇杆，可使用键盘方向键" role="application" tabindex="0"><span></span></div>
-        <div class="aim-help">按住肢体，推动摇杆</div>
+        <div class="aim-help">点选肢体后推摇杆</div>
       </section>
 
       <section class="stage" aria-label="游戏岩墙">
@@ -45,7 +44,7 @@
 
       <section class="action-zone pane" aria-labelledby="controls-title">
         <div class="zone-heading"><h2 id="controls-title">肢体</h2><output id="charge-readout" aria-label="蓄力进度">—</output></div>
-        <div class="limb-choice" role="group" aria-label="按住肢体后，推动摇杆实时移动">
+        <div class="limb-choice" role="group" aria-label="肢体选择与体力">
           <button class="limb-button" type="button" data-limb="leftHand" disabled><span>左手 <kbd>1</kbd></span></button>
           <button class="limb-button" type="button" data-limb="rightHand" disabled><span>右手 <kbd>2</kbd></span></button>
           <button class="limb-button" type="button" data-limb="leftFoot" disabled><span>左脚 <kbd>3</kbd></span></button>
@@ -115,7 +114,7 @@
         <p class="keyboard developer-camera" id="action-reference"></p>
       </details>
       <details class="profile">
-        <summary>受力、承载与掉落</summary>
+        <summary>受力、体力疲劳与掉落</summary>
         <div class="physics-metrics" id="support-metrics"></div>
         <div class="force-scroll" tabindex="0" aria-label="四肢受力明细，可横向滚动"><table>
           <thead><tr><th>肢体</th><th>状态 / 岩点</th><th>受力 XYZ · U</th><th>外部 / 肌肉 · U</th><th>基础力量 / 指力 · U</th>
@@ -123,6 +122,17 @@
             <th>模式与摩擦</th><th>表面 / 支撑法向</th><th>实际 / 最佳方向</th><th>允许支撑方向</th></tr></thead>
           <tbody id="support-rows"></tbody>
         </table></div>
+        <div class="form-actions"><label>测试模式 <select id="session-mode">
+          <option value="PracticeMode">自由练习</option><option value="CompetitionMode">五分钟比赛测试</option></select></label>
+          <button id="session-rest" type="button">结束本次尝试并休息</button>
+          <button id="session-reset" type="button">重置测试会话</button></div>
+        <div class="form-actions"><label>体力预设 <select id="energy-preset">
+          <option value="full">满体力</option><option value="right">右手疲劳</option><option value="hands">双手疲劳</option>
+          <option value="endurance">高耐力</option><option value="recovery">高恢复</option></select></label>
+          <button id="apply-energy-preset" type="button">应用体力预设</button></div>
+        <div class="force-scroll" tabindex="0" aria-label="四肢体力与疲劳，可横向滚动"><table><thead>
+          <tr><th>肢体</th><th>体力 / 上限</th><th>每秒变化</th><th>能力系数</th><th>局部失稳</th></tr>
+          </thead><tbody id="energy-rows"></tbody></table></div>
         <div id="fatigue-fields" class="fields"></div>
         <p class="keyboard developer-camera" id="load-reference"></p>
       </details>

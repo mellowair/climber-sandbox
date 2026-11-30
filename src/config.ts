@@ -85,7 +85,27 @@ export const ENERGY = {
     { ratio: 0.80, hand: -3, foot: -2.0 }, { ratio: 1, hand: -6, foot: -4 },
     { ratio: 1.2, hand: -10, foot: -7 },
   ],
-  muscleDrain: 0.068, restLoadLimit: 0.22, restBoost: 1.25, abilityNeutral: 60, enduranceSlope: 0.75, recoverySlope: 0.77,
+  abilityNeutral: 60,
+  fatigueLimit: 45, fatigueConversion: .20, groundFatigueRecovery: .04,
+  groundRecovery: { hand: 2.5, foot: 3.5 },
+  competitionSeconds: 300,
+  exhaustion: { hand: 26, foot: 20 },
+  ability: [
+    { stamina: 0, factor: .20 }, { stamina: 10, factor: .40 }, { stamina: 25, factor: .65 },
+    { stamina: 50, factor: .85 }, { stamina: 75, factor: .95 }, { stamina: 100, factor: 1 },
+  ],
+  action: {
+    adjust: .2, adjustDistance: .075, direct: [.2, .8], directDistance: .30,
+    match: [.2, .8], swap: [.5, 1.5], static: [1, 5], wideFoot: [1, 4], wideFootDistance: .32,
+    dynamic: [3, 12], launchReference: 4, catch: [1, 8], impactReference: 700, motionThreshold: .003,
+  },
+};
+
+export const STABILITY = {
+  max: 100, loadThreshold: 1, recoveryThreshold: .9, localIncrease: 100, localRecovery: 30, hardLimit: 1.8,
+  approximate: .05, unstable: .15, forceBaseline: .06, torqueBaseline: .14,
+  response: 12, bodyIncrease: 240, bodyRecovery: 65, dynamicWeight: .20,
+  directionTolerance: 1e-5,
 };
 
 export const DEFAULT_VIEW = { pelvis: v(0, 1.03, 0.275), lean: 0, pitch: 0 };

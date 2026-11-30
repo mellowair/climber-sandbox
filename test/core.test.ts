@@ -259,7 +259,7 @@ test('stage D: low-load rest recovers while a hard free-leg extension uses energ
   assert.ok(flag.execute(aimAt(flag, 'leftFoot', v(.74,.1))), flag.notice.text);
   advance(flag, .6);
   assert.equal(flag.limbs.leftFoot.phase, 'Free');
-  assert.ok(staminaRate('leftFoot', flag.limbs.leftFoot, flag.loads.limbs.leftFoot, flag.abilities) < 0);
+  assert.ok(staminaRate('leftFoot', flag.loads.limbs.leftFoot.ratio, flag.abilities.Endurance, flag.abilities.Recovery) < 0);
 });
 
 test('stage D: an adjustment preserves the hold, spends stamina and transiently lowers support', () => {
@@ -1087,13 +1087,14 @@ for (const numericSupport of [false, true]) test(numericSupport
   assert.equal(events.filter((type) => type === 'finish').length, 1);
   if (numericSupport) {
     assert.equal(sim.supportState, 'Stable');
-    assert.ok(events.includes('foot-slip'));
+    assert.ok(LIMBS.some((id) => sim.limbs[id].accumulatedFatigue > 0));
   }
   assert.equal(events.filter((type) => type === 'grip' || type === 'step').length, route.length);
   assert.ok(distance(sim.limbs.leftHand.contact!.point, sim.limbs.rightHand.contact!.point) > .12);
   assert.ok(sim.rig.centerOfMass.y > before + 1.7);
   assert.ok(camera.center.y > framing + 1);
-  assert.deepEqual(LIMBS.map((id) => sim.limbs[id].stamina), [100,100,100,100]);
+  if (numericSupport) assert.ok(LIMBS.some((id) => sim.limbs[id].stamina < 100));
+  else assert.deepEqual(LIMBS.map((id) => sim.limbs[id].stamina), [100,100,100,100]);
 });
 
 test('no joystick input keeps contact; small input adjusts, reverses, and can be repeated', () => {
