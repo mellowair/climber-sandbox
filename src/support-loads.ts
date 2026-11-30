@@ -1,0 +1,150 @@
+import { LOAD, MOVE } from './config.ts';
+import { safeLoadRatio, solveWrench } from './loads.ts';
+import type { LimbLoad, LoadSnapshot, Support, Wrench } from './loads.ts';
+import { add, angleBetween, clamp, clamp01, cross, deg, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
+import type { Vec3 } from './math.ts';
+import { isHand, limbMap, LIMBS } from './model.ts';
+import type { Body, Limb, LimbMap, LimbState } from './model.ts';
+import type { Skeleton } from './rig.ts';
+import { forceQuality, HOLD_SUPPORT, supportCone } from './support-cone.ts';
+import type { SupportCone } from './support-cone.ts';
+import { ABILITY_CURVE, abilityScale } from './support-profile.ts';
+import type { AbilityProfile } from './support-profile.ts';
+
+export const SUPPORT = {
+  hardLimit: 1.52, hardForce: .56, hardMoment: .48, vectors: { residualForce: .20, residualMoment: .29 }, iterations: 74, capacityPenalty: .16,
+  stableRatio: 1.06, overloadGrace: .78, residualGrace: .76, hardGrace: .22, motionGrace: .24,
+  coreLever: .34, coreClearance: .12, coreFree: .27, balanceAcceleration: .56,
+  launchContact: { acting: .44, leverage: .42, lateral: .52 }, impactOverload: 1.18, impactReject: 1.93,
+  impactGripAllowance: 4.2, impactMuscleAllowance: 3.9, catchResidual: .91,
+};
+
+export type SupportState = 'Stable' | 'Overloaded' | 'Unstable' | 'Detached';
+export type SupportLimb = LimbLoad & {
+  gripCapacity: number; muscleCapacity: number; gripRatio: number; muscleRatio: number; hardCapacity: number;
+  baseStrength: number; baseGrip: number; cone: SupportCone | null;
+};
+export type SupportSnapshot = LoadSnapshot & {
+  limbs: LimbMap<SupportLimb>; core: { demand: number; capacity: number; ratio: number };
+};
+export function worldGravity(weight: number): Vec3 { return v(0, -LOAD.baseGravity * weight / LOAD.baseWeight); }
+
+export function currentSupports(limbs: LimbMap<LimbState>): Support[] {
+  return LIMBS.flatMap((id) => {
+    const { contact, phase } = limbs[id];
+    return contact ? [{ limb: id, contact, strength: phase === 'Adjusting' ? MOVE.adjustmentSupport : 1 }] : [];
+  });
+}
+
+type Frame = {
+  rig: Skeleton; body: Body; profile: AbilityProfile; contacts: readonly Support[]; fatigue: LimbMap<number>;
+  previous?: Wrench['warm']; acceleration?: Vec3;
+  impact?: { force: Vec3; limb: Limb };
+};
+
+export function evaluateSupport(frame: Frame): SupportSnapshot {
+  const { rig, body, profile, contacts } = frame;
+  const gravity = worldGravity(body.weightKg);
+  const radius = body.heightCm / 100 * LOAD.referenceLengthScale;
+  const bases = limbMap((id) => {
+    const properties = profile.limbs[id];
+    const hand = isHand(id);
+    const anchor = contacts.find(({ limb }) => limb === id);
+    const contact = anchor?.contact;
+    const cone = contact ? supportCone(id, contact) : null;
+    const hold = contact?.hold;
+    const defaults = hold && HOLD_SUPPORT[hold.type];
+    const holdQuality = hold ? (hand ? hold.grip ?? defaults!.grip : hold.step ?? defaults!.foot) : 0;
+    const fatigueFactor = clamp01(frame.fatigue[id]);
+    const baseStrength = abilityScale(properties.Strength) * (hand ? ABILITY_CURVE.handStrength : ABILITY_CURVE.legStrength);
+    const baseGrip = hand ? abilityScale(properties.Grip ?? ABILITY_CURVE.neutral) * ABILITY_CURVE.handGrip : baseStrength;
+    const chain = rig.limbs[id];
+    const extension = clamp01((chain.reach - .89) / .11);
+    const folded = clamp01((chain.flex - rad(106)) / rad(57));
+    const jointFactor = 1 - Math.max(extension * .10, folded * .17);
+    const high = clamp01((chain.end.y - (hand ? chain.root.y + .27 : rig.pelvis.y - .20)) / .48);
+    const crossed = clamp01(Math.abs(chain.end.x - chain.root.x) / chain.maxReach);
+    const lock = hand ? clamp01((chain.flex - rad(22)) / rad(100)) : folded * .75;
+    const motionCost = mix(1.18, .82, profile.body.Coordination / 100);
+    const posture = contact ? 18 * lock + 8 * extension + (hand ? 0 : 16 * high)
+      : 20 * chain.reach ** 2 + 12 * high + 8 * crossed;
+    const muscle = posture * motionCost * body.weightKg / LOAD.baseWeight;
+    const quality = contact?.quality ?? 0;
+    const muscleCapacity = baseStrength * jointFactor * fatigueFactor;
+    const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * (anchor?.strength ?? 1);
+    const impactBase = hold?.impactTolerance ?? hold?.extensions.impactTolerance ?? defaults?.impact ?? 1;
+    const impactTolerance = typeof impactBase === 'number' && Number.isFinite(impactBase) ? clamp(impactBase, .1, 3) : 1;
+    return { cone, contact, baseStrength, baseGrip, jointFactor, holdQuality, fatigueFactor, muscle, muscleCapacity, gripUnscaled, impactTolerance };
+  });
+  const abilityLimit = (id: Limb, ray: Vec3, impact = false) => {
+    const b = bases[id];
+    const grip = b.gripUnscaled * forceQuality(b.contact!, ray) * (impact ? SUPPORT.impactGripAllowance * b.impactTolerance : 1);
+    const muscle = Math.max(0, b.muscleCapacity * (impact ? SUPPORT.impactMuscleAllowance : 1) - b.muscle);
+    return Math.min(grip, muscle);
+  };
+  const applied = frame.impact ? add(gravity, scale(frame.impact.force, -1))
+    : sub(gravity, scale(frame.acceleration ?? v(), -gravity.y / 9.81));
+  const wrench = solveWrench(applied, rig.centerOfMass, contacts, radius, frame.previous, {
+    rays: ({ limb }) => bases[limb].cone!.rays,
+    limit: ({ limb }, ray) => SUPPORT.hardLimit * abilityLimit(limb, ray, !!frame.impact),
+    penalty: ({ limb }, ray) => SUPPORT.capacityPenalty / (.27 + abilityLimit(limb, ray, !!frame.impact) / 100) ** 2,
+    iterations: SUPPORT.iterations, normalization: frame.impact ? Math.max(length(applied), -gravity.y) : -gravity.y,
+    moment: frame.impact ? scale(cross(sub(rig.limbs[frame.impact.limb].end, rig.centerOfMass), frame.impact.force), -.35) : undefined,
+  });
+  const limbs = limbMap((id): SupportLimb => {
+    const b = bases[id];
+    const force = wrench.forces[id];
+    const demand = length(force);
+    const directionQuality = b.contact ? forceQuality(b.contact, force) : 0;
+    const gripCapacity = b.gripUnscaled * directionQuality * (frame.impact ? SUPPORT.impactGripAllowance * b.impactTolerance : 1);
+    const muscleCapacity = b.muscleCapacity * (frame.impact ? SUPPORT.impactMuscleAllowance : 1);
+    const gripRatio = safeLoadRatio(demand, gripCapacity);
+    const muscleRatio = safeLoadRatio(demand + b.muscle, muscleCapacity);
+    const preferredDirection = b.cone?.preferred ?? null;
+    const actualDirection = demand > 1e-7 ? unit(force) : null;
+    return { ...b, force, demand, directionQuality, gripCapacity, muscleCapacity, gripRatio, muscleRatio,
+      capacity: Math.min(gripCapacity, muscleCapacity),
+      hardCapacity: Math.min(gripCapacity, Math.max(0, muscleCapacity - b.muscle)) * SUPPORT.hardLimit,
+      ratio: Math.max(gripRatio, muscleRatio), positionQuality: b.contact?.quality ?? 0, preferredDirection, actualDirection,
+      angleErrorDeg: preferredDirection && actualDirection ? deg(angleBetween(preferredDirection, actualDirection)) : null };
+  });
+  const externalMagnitude = LIMBS.reduce((sum, id) => sum + limbs[id].demand, 0);
+  const leverage = contacts.reduce((sum, { limb, contact }) => sum + length(cross(sub(contact.point, rig.pelvis), wrench.forces[limb])), 0) / radius;
+  const clearance = contacts.reduce((sum, { limb, contact }) => sum + Math.abs(dot(sub(rig.centerOfMass, contact.point), limbs[limb].cone!.wall))
+    * limbs[limb].demand, 0) / radius;
+  const free = LIMBS.reduce((sum, id) => sum + (bases[id].contact ? 0 : bases[id].muscle), 0);
+  const demand = leverage * SUPPORT.coreLever + clearance * SUPPORT.coreClearance + free * SUPPORT.coreFree;
+  const capacity = ABILITY_CURVE.core * abilityScale(profile.body.Core);
+  const core = { demand, capacity, ratio: safeLoadRatio(demand, capacity) };
+  const stability = contacts.length ? clamp01(1 - wrench.normalizedForce - wrench.normalizedMoment
+    - Math.max(0, core.ratio - 1, ...contacts.map(({ limb }) => limbs[limb].ratio - 1))) : 0;
+  return { ...wrench, gravity, limbs, core, stability, externalMagnitude, tension: demand };
+}
+
+export function assessSupport(load: SupportSnapshot, contacts: readonly Support[], angularBalance: number) {
+  const ratio = Math.max(load.core.ratio, ...contacts.map(({ limb }) => load.limbs[limb].ratio));
+  const unstable = load.normalizedForce > SUPPORT.vectors.residualForce || load.normalizedMoment > SUPPORT.vectors.residualMoment;
+  const hard = ratio > SUPPORT.hardLimit || load.normalizedForce > SUPPORT.hardForce || load.normalizedMoment > SUPPORT.hardMoment;
+  const state: SupportState = !contacts.length ? 'Detached' : unstable ? 'Unstable' : ratio > SUPPORT.stableRatio ? 'Overloaded' : 'Stable';
+  const reason = state === 'Unstable' ? (load.normalizedForce / SUPPORT.vectors.residualForce > load.normalizedMoment / SUPPORT.vectors.residualMoment
+    ? '支撑方向或承载不足' : '当前支撑无法抵消力矩') : state === 'Overloaded' ? (load.core.ratio === ratio ? '核心超载' : '肢体超载')
+    : state === 'Detached' ? '无有效接触' : '';
+  const grace = (hard ? SUPPORT.hardGrace : unstable ? SUPPORT.residualGrace : SUPPORT.overloadGrace) * mix(.8, 1.3, angularBalance / 100);
+  return { state, reason, grace };
+}
+
+export function supportDrive(contacts: readonly Support[], profile: AbilityProfile, acting: Limb, direction: Vec3) {
+  const ext = SUPPORT.launchContact;
+  let available = 0;
+  for (const { limb, contact, strength } of contacts) {
+    const { rays } = supportCone(limb, contact);
+    const alignment = Math.max(0, ...rays.map((ray) => dot(ray, direction)));
+    const quality = contact.quality * (isHand(limb) ? contact.hold.grip : contact.hold.step);
+    if (!rays.length) continue;
+    // The operating limb can preload its original contact before release.
+    const factor = limb === acting ? ext.acting * (.75 + .25 * alignment) : ext.lateral + ext.leverage * alignment;
+    const power = limb === acting ? 1 : Math.sqrt(abilityScale(profile.limbs[limb].Power));
+    available += power * strength * clamp01(quality) * factor;
+  }
+  return clamp01(available);
+}

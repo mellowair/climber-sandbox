@@ -393,3 +393,7 @@ th { color: #d3d8b5; background: #2a4237; }
 @media (orientation: portrait) and (any-pointer: coarse) and (hover: none) {
   .shell { display: none; }
 }
+
+#limb-ability-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; }
+#support-rows td:last-child { min-width: 230px; white-space: normal; }
+#fatigue-fields { padding: 0 9px 8px; }

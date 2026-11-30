@@ -27,6 +27,10 @@ import { ClimbEvents } from './climb-events.ts';
 import { DynamicMove } from './dynamic-move.ts';
 import type { BodyMotionState } from './dynamic-move.ts';
 import { planDynamic, previewDynamic } from './dynamic-plan.ts';
+import { assessSupport, currentSupports, evaluateSupport, SUPPORT } from './support-loads.ts';
+import type { SupportSnapshot, SupportState } from './support-loads.ts';
+import { abilityProfile, validAbilityProfile } from './support-profile.ts';
+import type { AbilityProfile } from './support-profile.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
@@ -65,6 +69,17 @@ export class Simulation {
   get holdVolumes(): readonly HoldVolume[] { return this.volumes; }
   body: Body = { ...DEFAULT_BODY };
   abilities: Abilities = { ...DEFAULT_ABILITIES };
+  profile = abilityProfile();
+  fatigue = limbMap(() => 1);
+  readonly numericSupport: boolean;
+  support: SupportSnapshot | null = null;
+  supportState: SupportState = 'Stable';
+  supportReason = '';
+  lastSupportRelease: { limb: Limb; reason: string } | null = null;
+  private supportTime = 0;
+  private activityTime = 0;
+  private supportPins = '';
+  private previousBodyVelocity = v();
   mass: MassProfile = { ...MASS };
   limbs = limbMap<LimbState>(() => ({ phase: 'Free', point: v(), contact: null, resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
   pose: Pose;
@@ -98,7 +113,7 @@ export class Simulation {
     force: number; charge: number; startCenter: Vec3; limbVelocity: Vec3; contactVelocity: Vec3; impactSpeed: number;
     trace: { center: Vec3; endpoint: Vec3 }[] } | null = null;
 
-  constructor(wall: RouteData, options: { geometryOnly?: boolean; dynamicMovement?: boolean } = {}) {
+  constructor(wall: RouteData, options: { geometryOnly?: boolean; dynamicMovement?: boolean; numericSupport?: boolean } = {}) {
     this.geometryOnly = Boolean(wall.segments?.length) || !!options.dynamicMovement || (options.geometryOnly ?? false);
     this.wall = structuredClone(wall);
     this.wall.wallAngle = wallAngle(wall.wallAngle);
@@ -113,6 +128,7 @@ export class Simulation {
       detach: (id) => this.detach(id),
       grip: (id, contact) => this.contactFeedback(id, contact, false),
     }) : null;
+    this.numericSupport = !!this.dynamic && (options.numericSupport ?? true);
     this.loads = this.computeLoads();
     if (!this.reset()) throw new Error('Starting wall data and default rig are incompatible');
   }
@@ -133,9 +149,11 @@ export class Simulation {
 
   private contactOn(volume: HoldVolume, point: Vec3, id: Limb) { return panelContact(volume, volume.panel?.local(point) ?? point, id); }
 
-  reset(body = this.body, abilities = this.abilities): boolean {
+  reset(body = this.body, attributes: Abilities | AbilityProfile = this.profile): boolean {
+    const profile = 'limbs' in attributes ? attributes : abilityProfile(attributes);
+    const abilities = 'limbs' in attributes ? { ...DEFAULT_ABILITIES, ...profile.body } : attributes;
     if (!Object.values(body).every((value) => value > 0 && value <= Number.MAX_SAFE_INTEGER)
-      || !Object.values(abilities).every((value) => value >= 0 && value <= 100)) {
+      || !validAbilityProfile(profile)) {
       this.say('角色参数无效，保留当前姿态。', 'warn');
       return false;
     }
@@ -176,6 +194,12 @@ export class Simulation {
     }
     this.body = { ...body };
     this.abilities = { ...abilities };
+    this.profile = structuredClone(profile);
+    this.fatigue = limbMap(() => 1);
+    this.lastSupportRelease = null;
+    this.supportTime = this.activityTime = 0;
+    this.supportPins = '';
+    this.previousBodyVelocity = v();
     this.pose = pose;
     this.limbs = limbMap((id) => ({ phase: 'Attached', point: contacts[id].point, contact: contacts[id], resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
     this.manualDepth = null;
@@ -204,6 +228,30 @@ export class Simulation {
     this.loads = this.computeLoads({});
     this.say('四点起始姿态已就绪。');
     return true;
+  }
+
+  setAbilityProfile(profile: AbilityProfile): boolean {
+    if (!validAbilityProfile(profile)) return false;
+    if (profile.body.Flexibility !== this.profile.body.Flexibility) {
+      const next = { ...this.abilities, Flexibility: profile.body.Flexibility };
+      if (!checkPose({ ...this.poseContext(), abilities: next }, this.pose).feasible) return false;
+      this.rig = solveSkeleton(this.body, next, this.pose, limbMap((id) => this.limbs[id].point), this.rig, this.mass, this.panels);
+    }
+    this.profile = structuredClone(profile);
+    Object.assign(this.abilities, this.profile.body);
+    this.loads = this.computeLoads({});
+    return true;
+  }
+
+  setFatigue(id: Limb, value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.fatigue[id] = clamp01(value);
+    this.loads = this.computeLoads({});
+  }
+
+  estimateImpact(limb: Limb, contact: Contact, rig: Skeleton, force: Vec3): SupportSnapshot {
+    const contacts = [...this.supports().filter((item) => item.limb !== limb), { limb, contact, strength: 1 }];
+    return evaluateSupport({ rig, body: this.body, profile: this.profile, fatigue: this.fatigue, contacts, impact: { limb, force } });
   }
 
   setWallAngle(degrees: number): void {
@@ -272,9 +320,12 @@ export class Simulation {
     if (this.panels.length && !this.panels.some((panel) => panel.segment.id === next.wallRegion)) return false;
     const base = next.baseDepth ?? 0;
     if (![...Object.values(next.position), next.size.x, next.size.y, base, next.rotationDeg,
-      next.effective.x, next.effective.y, length(next.preferredDirection)].every(Number.isFinite)
+      next.effective.x, next.effective.y, length(next.preferredDirection), next.grip, next.step, next.friction,
+      next.toleranceDeg, next.positionFalloff, next.directionFalloff, next.edgeQuality].every(Number.isFinite)
       || next.size.x <= 0 || next.size.y <= 0 || next.effective.x <= 0 || next.effective.y <= 0
-      || base < 0 || next.position.z < base || length(next.preferredDirection) < 1e-5) {
+      || base < 0 || next.position.z < base || length(next.preferredDirection) < 1e-5
+      || next.grip < 0 || next.step < 0 || next.friction < 0 || next.toleranceDeg <= 0
+      || next.positionFalloff <= 0 || next.directionFalloff <= 0 || next.edgeQuality < 0 || next.edgeQuality > 1) {
       this.say('有效范围、离墙深度或受力方向无效。', 'warn');
       return false;
     }
@@ -286,6 +337,15 @@ export class Simulation {
           radius: { x: radius.x * x * next.effective.x / hold.effective.x, y: radius.y * y * next.effective.y / hold.effective.y } };
       });
       next.contactPatches = { hand: update(hold.contactPatches.hand), foot: update(hold.contactPatches.foot) };
+    }
+    const forceOptions = [next.support?.hand, next.support?.foot];
+    if ((next.impactTolerance !== undefined && (!Number.isFinite(next.impactTolerance) || next.impactTolerance <= 0))
+      || forceOptions.some((part) => part && (
+        (part.friction !== undefined && (!Number.isFinite(part.friction) || part.friction < 0))
+        || (part.spread !== undefined && (!Number.isFinite(part.spread) || part.spread < 0))
+        || [part.normal, ...(part.directions ?? [])].some((value) => value && (!finitePoint(value) || length(value) < 1e-7))))) {
+      this.say('岩点支撑方向或冲击容忍度无效。', 'warn');
+      return false;
     }
     if (next.contactPatches && [...next.contactPatches.hand, ...next.contactPatches.foot].some(({ center, radius, best }) =>
       radius.x <= 0 || radius.y <= 0 || ![center, radius, ...(best ?? [])].every((point) => Number.isFinite(point.x) && Number.isFinite(point.y)))) {
@@ -804,6 +864,8 @@ export class Simulation {
     if (dynamic) { this.airTime = dynamic.airTime; this.momentum = scale(this.velocity, this.body.weightKg); }
     this.centerVelocity = scale(sub(this.rig.centerOfMass, this.sampledCenter), 1 / dt);
     this.sampledCenter = this.rig.centerOfMass;
+    this.stepSupport(dt);
+    if (this.numericSupport) this.checkFinish();
     if (motion && limb && beforeEnd && this.lastAction) {
       const endpoint = this.rig.limbs[limb].end;
       this.lastAction.limbVelocity = scale(sub(endpoint, beforeEnd), 1 / dt);
@@ -998,7 +1060,12 @@ export class Simulation {
 
   private contactFeedback(limb: Limb, contact: Contact, adjustment: boolean): void {
     this.events.emit({ type: adjustment ? 'regrip' : isHand(limb) ? 'grip' : 'step', point: contact.point, limb, holdId: contact.hold.id });
-    if (this.completed || !this.wall.segments?.length) return;
+    if (!this.numericSupport) this.checkFinish();
+  }
+
+  private checkFinish(): void {
+    if (this.completed || !this.wall.segments?.length || (this.numericSupport
+      && (this.supportState !== 'Stable' || this.bodyState === 'Unstable'))) return;
     const one = this.limbs.leftHand.contact, two = this.limbs.rightHand.contact;
     if (one && two && one.hold.id === two.hold.id && this.wall.finishHoldIds.includes(one.hold.id)) {
       this.completedTime = this.time;
@@ -1126,15 +1193,61 @@ export class Simulation {
   }
 
   private supports(): Support[] {
-    return LIMBS.flatMap((id) => {
-      const state = this.limbs[id];
-      if (!state.contact) return [];
-      const strength = state.phase === 'Adjusting' ? MOVE.adjustmentSupport : 1;
-      return [{ limb: id, contact: state.contact, strength }];
-    });
+    return currentSupports(this.limbs);
   }
 
-  private computeLoads(previous = this.loads?.warm ?? {}): LoadSnapshot {
+  private stepSupport(dt: number): void {
+    const dynamic = this.dynamic;
+    if (!this.numericSupport || !dynamic) return;
+    const accelerating = dynamic.stage === 'Moving' || this.bodyState === 'Swinging' || this.bodyState === 'Airborne' || this.bodyState === 'Falling';
+    const change = scale(sub(dynamic.velocity, this.previousBodyVelocity), 1 / dt);
+    const airborne = !this.supports().length && accelerating;
+    // Use measured acceleration for attached motion, and gravity as the free-flight acceleration.
+    // The impact solve receives its own impulse before landing, outside this continuous channel.
+    const acceleration = airborne ? v(0, -9.81) : accelerating ? scale(unit(change, v()), Math.min(length(change), 13) * .5) : undefined;
+    this.previousBodyVelocity = dynamic.velocity;
+    this.loads = this.computeLoads(undefined, acceleration);
+    const load = this.support!;
+    const contacts = this.supports();
+    const pins = contacts.map(({ limb, contact }) => limb + ':' + contact.hold.id).join('|');
+    if (pins !== this.supportPins) { this.supportTime = 0; this.supportPins = pins; }
+    if (dynamic.busy || this.motion) this.activityTime = SUPPORT.motionGrace;
+    else this.activityTime = Math.max(0, this.activityTime - dt);
+    if (this.supportState === 'Unstable' && contacts.length && !dynamic.busy) {
+      dynamic.reactToSupport(load, dt, this.profile.body.Balance, this.profile.body.Core);
+    }
+    const drives = dynamic.stage === 'Moving' && contacts.some(({ limb }) => load.limbs[limb].ratio >= SUPPORT.hardLimit - .03);
+    if ((!drives && this.activityTime > 0) || this.supportState === 'Stable' || this.supportState === 'Detached') {
+      this.supportTime = Math.max(0, this.supportTime - dt * 2);
+      return;
+    }
+    const assessment = assessSupport(load, contacts, this.profile.body.Balance);
+    this.supportTime += dt;
+    if (this.supportTime < (drives ? SUPPORT.hardGrace : assessment.grace)) return;
+    const score = ({ limb, contact }: Support) => {
+      const item = load.limbs[limb];
+      const lever = unit(sub(contact.point, this.rig.centerOfMass), v());
+      const directionDeficit = Math.max(0, ...item.cone!.rays.map((ray) => dot(ray, unit(scale(load.residualForce, -1), v()))));
+      return item.ratio + .24 * Math.abs(lever.x) + (1 - directionDeficit) * load.normalizedForce + .23 * (1 - item.positionQuality);
+    };
+    const victim = contacts.reduce((a, b) => score(a) >= score(b) ? a : b);
+    this.lastSupportRelease = { limb: victim.limb, reason: assessment.reason };
+    dynamic.releaseFromLoad(victim.limb);
+    this.say(`${LIMB_LABELS[victim.limb]} · ${assessment.reason}，接触已解除。`, 'warn');
+    this.supportTime = 0;
+    this.loads = this.computeLoads({});
+  }
+
+  private computeLoads(previous = this.loads?.warm ?? {}, acceleration?: Vec3): LoadSnapshot {
+    if (this.numericSupport) {
+      const contacts = this.supports();
+      const load = evaluateSupport({ rig: this.rig, body: this.body, profile: this.profile, fatigue: this.fatigue, contacts, previous, acceleration });
+      this.support = load;
+      const result = assessSupport(load, contacts, this.profile.body.Balance);
+      this.supportState = result.state;
+      this.supportReason = result.reason;
+      return load;
+    }
     if (this.geometryOnly) return this.loads ?? inactiveLoads();
     return evaluateLoads(this.pose, this.rig, wallGravity(this.body.weightKg, this.wallAngle), this.body, this.abilities, this.limbs, this.supports(), previous);
   }

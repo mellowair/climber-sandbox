@@ -7,6 +7,8 @@ import type { Contact, Limb, PlayerIntent } from './model.ts';
 import { traceHoldPath } from './route-geometry.ts';
 import type { PathObstacle } from './route-geometry.ts';
 import type { Preview, Simulation } from './simulation.ts';
+import { currentSupports, supportDrive } from './support-loads.ts';
+import { abilityScale } from './support-profile.ts';
 import { tracePanels } from './wall-segments.ts';
 
 export type DynamicPlan = {
@@ -51,7 +53,10 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const leverage = feet.reduce((best, { contact }) => Math.max(best, dot(unit(sub(sim.pose.pelvis, contact.point)), direction)), 0);
   const kSupport = clamp(.20 + footQuality * .31 + handQuality * .11, .18, 1);
   const kDirection = .62 + .38 * clamp01(feet.length ? leverage : handQuality * .23);
-  const speed = supports.length ? C.launchSpeed * (.58 + sim.abilities.Power * .007) * charge * kSupport * kDirection : 0;
+  const speed = sim.numericSupport
+    ? C.launchSpeed * Math.sqrt(abilityScale(sim.profile.limbs[limb].Power)) * charge
+      * supportDrive(currentSupports(sim.limbs), sim.profile, limb, direction) * kDirection
+    : supports.length ? C.launchSpeed * (.58 + sim.abilities.Power * .007) * charge * kSupport * kDirection : 0;
   const drive = unit(add(direction, scale(normal, C.outwardSpeed * (.32 + charge * .68))));
   let launch = scale(drive, speed);
   const duration = mix(C.minDuration, C.maxDuration, charge);

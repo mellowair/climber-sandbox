@@ -1,5 +1,5 @@
 import { CONTACT_ABILITY, ENERGY, LOAD } from './config.ts';
-import { add, angleBetween, clamp01, cross, deg, length, mix, rad, scale, sub, unit, v } from './math.ts';
+import { add, angleBetween, clamp01, cross, deg, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS, side } from './model.ts';
 import type { Abilities, Body, Contact, Limb, LimbMap, LimbState, Pose } from './model.ts';
@@ -40,13 +40,23 @@ export function supportRays(support: Support): Vec3[] {
   return rays.map((ray) => unit(ray));
 }
 
-type Column = { slot: number; ray: Vec3; wrench: readonly number[]; weight: number; normSq: number };
+export type WrenchOptions = {
+  rays: (support: Support) => readonly Vec3[];
+  limit: (support: Support, ray: Vec3) => number;
+  penalty: (support: Support, ray: Vec3) => number;
+  iterations: number;
+  moment?: Vec3;
+  normalization?: number;
+};
+type Column = { slot: number; limit: number; budget: number; penalty: number; ray: Vec3; wrench: readonly number[]; weight: number; normSq: number };
 const components = (vector: Vec3) => [vector.x, vector.y, vector.z];
 
-export function solveWrench(gravity: Vec3, center: Vec3, support: readonly Support[], referenceLength: number, previous: Warm = {}): Wrench {
+export function solveWrench(gravity: Vec3, center: Vec3, support: readonly Support[], referenceLength: number, previous: Warm = {}, options?: WrenchOptions): Wrench {
   const radius = Math.max(LOAD.referenceLengthMin, referenceLength);
   const regularization = LOAD.forcePenalty + LOAD.continuity;
-  const residual = [...components(scale(gravity, -1)), 0, 0, 0];
+  const appliedMoment = options?.moment ?? v();
+  const residual = [...components(scale(gravity, -1)), ...components(scale(appliedMoment, -LOAD.torqueWeight / radius))];
+  const used: number[] = [];
   const previousForces: Vec3[] = [];
   const forcesBySlot: Vec3[] = [];
   const columns: Column[] = [];
@@ -56,12 +66,17 @@ export function solveWrench(gravity: Vec3, center: Vec3, support: readonly Suppo
     const warm = prior?.holdId === item.contact.hold.id ? prior : undefined;
     previousForces.push(warm?.force ?? v());
     forcesBySlot.push(v());
-    supportRays(item).forEach((ray, index) => {
+    used.push(0);
+    (options?.rays(item) ?? supportRays(item)).forEach((ray, index) => {
       const moment = scale(cross(torques[slot], ray), LOAD.torqueWeight / radius);
       const wrench = [...components(ray), ...components(moment)];
-      const weight = warm?.weights[index] ?? 0;
-      const normSq = wrench.reduce((sum, x) => sum + x * x, 0) + regularization + LOAD.coefficientPenalty;
-      columns.push({ slot, ray, wrench, weight, normSq });
+      const limit = options?.limit(item, ray) ?? Infinity;
+      const penalty = (options?.penalty(item, ray) ?? 0) + LOAD.coefficientPenalty;
+      const budget = options ? 1 / Math.max(limit, LOAD.zeroCapacity) : 0;
+      const weight = Math.min(warm?.weights[index] ?? 0, options ? Math.max(0, 1 - used[slot]) / budget : Infinity);
+      used[slot] += weight * budget;
+      const normSq = wrench.reduce((sum, x) => sum + x * x, 0) + regularization + penalty;
+      columns.push({ slot, ray, wrench, weight, normSq, limit, budget, penalty });
       if (weight !== 0) {
         forcesBySlot[slot] = add(forcesBySlot[slot], scale(ray, weight));
         for (let row = 0; row < 6; row++) residual[row] -= wrench[row] * weight;
@@ -69,24 +84,52 @@ export function solveWrench(gravity: Vec3, center: Vec3, support: readonly Suppo
     });
   });
 
-  for (let i = 0; i < LOAD.iterations; i++) {
+  const gradient = (column: Column): number => {
+    const { ray, wrench, slot } = column;
+    return LOAD.continuity * dot(ray, previousForces[slot]) - regularization * dot(ray, forcesBySlot[slot])
+      - column.penalty * column.weight + residual.reduce((sum, value, i) => sum + value * wrench[i], 0);
+  };
+  const update = (column: Column, step: number) => {
+    column.weight += step;
+    used[column.slot] += step * column.budget;
+    const actual = forcesBySlot[column.slot];
+    actual.x += column.ray.x * step;
+    actual.y += column.ray.y * step;
+    actual.z += column.ray.z * step;
+    for (let row = 0; row < 6; row++) residual[row] -= column.wrench[row] * step;
+  };
+  const blocks = options ? support.map((_, slot) => columns.filter((column) => column.slot === slot && column.limit > 0)) : [];
+  for (let i = 0; i < (options?.iterations ?? LOAD.iterations); i++) {
     let maxChange = 0;
     for (const column of columns) {
-      const { ray, wrench, slot } = column;
-      const actual = forcesBySlot[slot];
-      const prior = previousForces[slot];
-      let gradient = LOAD.continuity * (ray.x * prior.x + ray.y * prior.y + ray.z * prior.z)
-        - regularization * (ray.x * actual.x + ray.y * actual.y + ray.z * actual.z) - LOAD.coefficientPenalty * column.weight;
-      for (let row = 0; row < 6; row++) gradient += residual[row] * wrench[row];
-      const next = Math.max(0, column.weight + gradient / column.normSq);
+      const available = options ? column.weight + Math.max(0, 1 - used[column.slot]) / column.budget : Infinity;
+      const next = Math.min(available, column.limit, Math.max(0, column.weight + gradient(column) / column.normSq));
       const step = next - column.weight;
       if (step === 0) continue;
-      column.weight = next;
+      update(column, step);
       maxChange = Math.max(maxChange, Math.abs(step));
-      actual.x += ray.x * step;
-      actual.y += ray.y * step;
-      actual.z += ray.z * step;
-      for (let row = 0; row < 6; row++) residual[row] -= wrench[row] * step;
+    }
+    // A saturated budget needs a feasible exchange between two rays. Single-column
+    // steps alone cannot improve the direction if every individual step is blocked.
+    for (const block of blocks) {
+      if (!block.length || used[block[0].slot] < .9999) continue;
+      let donor: Column | undefined;
+      let receiver: Column | undefined;
+      let low = Infinity, high = -Infinity;
+      for (const column of block) {
+        const gain = gradient(column) / column.budget;
+        if (column.weight > LOAD.convergence && gain < low) { low = gain; donor = column; }
+        if (gain > high) { high = gain; receiver = column; }
+      }
+      if (!donor || !receiver || donor === receiver || !(high > low)) continue;
+      const a = 1 / donor.budget, b = 1 / receiver.budget;
+      const curve = donor.wrench.reduce((sum, value, index) => sum + (b * receiver!.wrench[index] - a * value) ** 2, 0)
+        + regularization * length(sub(scale(receiver.ray, b), scale(donor.ray, a))) ** 2
+        + donor.penalty * a ** 2 + receiver.penalty * b ** 2;
+      const fraction = Math.min(donor.weight * donor.budget, (high - low) / curve);
+      update(donor, -a * fraction);
+      update(receiver, b * fraction);
+      maxChange = Math.max(maxChange, Math.max(a, b) * fraction);
     }
     if (maxChange < LOAD.convergence) break;
   }
@@ -94,7 +137,7 @@ export function solveWrench(gravity: Vec3, center: Vec3, support: readonly Suppo
   const forces = limbMap(() => v());
   const warm: Warm = {};
   let residualForce = gravity;
-  let residualMoment = v();
+  let residualMoment = appliedMoment;
   support.forEach(({ limb, contact }, slot) => {
     const force = forcesBySlot[slot];
     forces[limb] = force;
@@ -104,7 +147,7 @@ export function solveWrench(gravity: Vec3, center: Vec3, support: readonly Suppo
   });
   const forceError = length(residualForce);
   const momentError = length(residualMoment);
-  const normalization = Math.max(length(gravity), 1);
+  const normalization = Math.max(options?.normalization ?? length(gravity), 1);
   return { forces, residualForce, residualMoment, forceError, momentError, normalizedForce: forceError / normalization, normalizedMoment: momentError / radius / normalization, warm };
 }
 

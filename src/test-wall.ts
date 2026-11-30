@@ -1,5 +1,6 @@
 import { DEFAULT_VIEW, WORLD } from './config.ts';
 import { v } from './math.ts';
+import { HOLD_SUPPORT } from './support-cone.ts';
 import type { ContactPatch, ContactStyle, Hold, HoldType, RouteData } from './model.ts';
 
 function hold(id: string, type: HoldType, x: number, y: number, z: number, options: Partial<Hold> = {}): Hold {
@@ -53,7 +54,8 @@ const holdShapes: Record<HoldType, Hold['shape']> = {
 };
 
 function bossHold(region: Region, id: string, type: HoldType, x: number, y: number, z: number, options: Partial<Hold> = {}): Hold {
-  const result = hold(id, type, x, y, z, { wallRegion: region, shape: holdShapes[type], sculpted: true, onRoute: true, ...options });
+  const result = hold(id, type, x, y, z, { wallRegion: region, shape: holdShapes[type], sculpted: true, onRoute: true,
+    grip: HOLD_SUPPORT[type].grip, step: HOLD_SUPPORT[type].foot, friction: HOLD_SUPPORT[type].friction, ...options });
   const patch = (style: ContactStyle, x: number, y: number, rx: number, ry: number): ContactPatch => ({
     style, center: { x: x * result.size.x, y: y * result.size.y }, radius: { x: rx * result.size.x, y: ry * result.size.y },
   });
@@ -96,16 +98,18 @@ export const GYM_ROUTE: RouteData = {
     bossHold('vertical','J01','Jug',-.46,.635,.165,{rotationDeg:12,grip:1.03,feet:true}),
     bossHold('vertical','J02','Jug',.48,.605,.155,{rotationDeg:-13,grip:.97,feet:true}),
     bossHold('vertical','V01','Volume',.02,.27,.155,{hands:false,feet:true,match:true,rotationDeg:9,
-      size:{x:.27,y:.18},preferredDirection:v(.06,1,.44)}),
+      size:{x:.27,y:.18},preferredDirection:v(.06,1,.44),
+      support:{foot:{mode:'pressure',normal:v(.04,.96,.28)}}}),
     bossHold('vertical','C02','Crimp',.61,1.015,.084,{size:{x:.14,y:.052},effective:{x:.11,y:.038},grip:.77,rotationDeg:-16,feet:true}),
     bossHold('slope','H01','Pocket',-.38,.215,.13,{rotationDeg:-18,grip:.82,feet:true}),
     bossHold('slope','E01','Edge',.43,.34,.115,{rotationDeg:15,grip:.74,feet:true}),
     bossHold('slope','M01','Macro',-.27,.85,.17,{size:{x:.24,y:.145},rotationDeg:-18,match:true,feet:true,grip:.9}),
     bossHold('steep','P02','Pinch',-.38,.26,.115,{size:{x:.089,y:.122},rotationDeg:32,feet:true,
-      preferredDirection:v(.83,.18,.14),extensions:{technique:'Gaston'}}),
+      grip:.80,preferredDirection:v(.83,.18,.14),extensions:{technique:'Gaston'}}),
     bossHold('steep','S02','Sloper',.34,.59,.15,{grip:.62,size:{x:.16,y:.112},rotationDeg:-19,feet:true,
       preferredDirection:v(-.20,1,-.63)}),
     bossHold('roof','R03','Jug',.10,.23,.165,{rotationDeg:7,grip:.94,match:true,size:{x:.18,y:.088},
+      preferredDirection:v(0,.24,-1),
       contactPatches:{hand:[{style:'jug',center:{x:-.09,y:.009},radius:{x:.049,y:.038},best:[{x:-.11,y:0}]},
         {style:'jug',center:{x:.078,y:.006},radius:{x:.052,y:.040},best:[{x:.075,y:0}]}],foot:[]}}),
   ],

@@ -1041,8 +1041,10 @@ function steerStatic(sim: Simulation, limb: Limb, holdId: string, onStep = () =>
   assert.fail(`Static reach stalled at ${holdId} · ${sim.poseReport?.reason} ${sim.poseReport?.obstacleId ?? ''}`);
 }
 
-test('static analogue moves climb continuously from slab to roof without dropping the other anchors', () => {
-  const sim = new Simulation(GYM_ROUTE);
+for (const numericSupport of [false, true]) test(numericSupport
+  ? 'static analogue with live support completes all five wall segments while overloaded contacts can peel'
+  : 'static analogue geometry climbs from slab to roof with all other anchors pinned', () => {
+  const sim = new Simulation(GYM_ROUTE, { numericSupport });
   const route = [
     ['rightHand','C02'],['leftFoot','V01'],['rightFoot','J02'],['rightHand','E01'],['leftHand','H01'],
     ['rightFoot','C02'],['leftHand','M01'],['leftFoot','H01'],['leftHand','P02'],['rightHand','S02'],
@@ -1061,7 +1063,7 @@ test('static analogue moves climb continuously from slab to roof without droppin
   for (const [limb, hold, spot] of route) {
     const anchors = sim.anchors(limb);
     const check = () => {
-      for (const id of LIMBS) if (anchors[id]) nearPoint(sim.rig.limbs[id].end, anchors[id]!);
+      for (const id of LIMBS) if (anchors[id] && (!numericSupport || sim.limbs[id].contact)) nearPoint(sim.rig.limbs[id].end, anchors[id]!);
       const verify = sim.checkCurrentPose();
       assert.ok(verify.feasible, verify.reason ?? undefined);
       assert.ok(verify.boneError < POSE_STAGE.boneTolerance);
@@ -1083,6 +1085,10 @@ test('static analogue moves climb continuously from slab to roof without droppin
   assert.ok(sim.pose.pitch > pitch + .5);
   assert.ok(sim.completed && sim.completedTime === sim.time);
   assert.equal(events.filter((type) => type === 'finish').length, 1);
+  if (numericSupport) {
+    assert.equal(sim.supportState, 'Stable');
+    assert.ok(events.includes('foot-slip'));
+  }
   assert.equal(events.filter((type) => type === 'grip' || type === 'step').length, route.length);
   assert.ok(distance(sim.limbs.leftHand.contact!.point, sim.limbs.rightHand.contact!.point) > .12);
   assert.ok(sim.rig.centerOfMass.y > before + 1.7);
@@ -1355,7 +1361,7 @@ test('maximum Power reaches a target excluded by fixed supports, then swings on 
   assert.equal(sim.limbs.rightHand.contact?.hold.id,'D01');
   assert.deepEqual(sim.actionTelemetry.supporting,['rightHand']);
   assert.ok(events.some(({ type }) => type === 'push'));
-  assert.ok(events.some(({ type, cause }) => type === 'foot-slip' && cause === 'load'));
+  assert.ok(events.some(({ type, cause }) => type === 'foot-slip' && cause === 'constraint'));
   assert.ok(events.some(({ type, limb }) => type === 'hand-slip' && limb === 'leftHand'));
   assert.ok(sim.actionTelemetry.launchVelocity.y > 1 && sim.dynamic!.energy > 0);
   assert.ok(sim.dynamic!.effectiveMass < sim.body.weightKg);
@@ -1379,7 +1385,7 @@ test('geometry releases both trailing feet and keeps the other hand pinned', () 
   assert.deepEqual(sim.actionTelemetry.supporting,['leftHand','rightHand']);
   const dynamic = sim.dynamic!;
   assert.ok(dynamic.impactShares.leftHand > 0 && dynamic.impactShares.rightHand < dynamic.impactForce);
-  near(Object.values(dynamic.impactShares).reduce((sum, force) => sum + force,0), dynamic.impactForce);
+  near(Object.values(dynamic.impactShares).reduce((sum, force) => sum + force,0) + dynamic.impactResidual, dynamic.impactForce);
 });
 
 test('a legal outbound arc clears a Volume and a deeper one blocks the same target', () => {

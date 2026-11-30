@@ -1,4 +1,5 @@
 import { v } from './math.ts';
+import { HOLD_SUPPORT } from './support-cone.ts';
 import type { Hold, HoldType } from './model.ts';
 import type { Simulation } from './simulation.ts';
 
@@ -10,7 +11,7 @@ const numeric = {
   grip: ['抓握质量', 0, 1.5, .01], foot: ['踩踏质量', 0, 1.5, .01], edge: ['边缘质量下限', .01, 1, .01],
   positionFalloff: ['位置衰减指数', .1, 8, .1], directionFalloff: ['方向衰减指数', .1, 8, .1],
   dirX: ['最佳方向 X', -1, 1, .01], dirY: ['最佳方向 Y', -1, 1, .01], dirZ: ['最佳方向 Z', -1, 1, .01],
-  tolerance: ['方向容错 °', 1, 180, 1], friction: ['摩擦系数', .05, 1.5, .01],
+  tolerance: ['方向容错 °', 1, 180, 1], friction: ['摩擦系数', 0, 3, .01], impact: ['动态冲击容忍度', .10, 3, .01],
 } as const;
 const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Macro', 'Volume'];
 const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge', 'facet', 'rail', 'asymmetric'];
@@ -78,6 +79,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
       extentX: effective.x, extentY: effective.y, grip: hold.grip, foot: hold.step, edge: hold.edgeQuality, positionFalloff: hold.positionFalloff,
       directionFalloff: hold.directionFalloff, dirX: preferredDirection.x, dirY: preferredDirection.y, dirZ: preferredDirection.z,
       tolerance: hold.toleranceDeg, friction: hold.friction,
+      impact: Math.round(Number(hold.impactTolerance ?? hold.extensions.impactTolerance ?? HOLD_SUPPORT[hold.type].impact) * 100) / 100,
     };
     for (const key of Object.keys(values) as (keyof typeof numeric)[]) entry[key].value = String(values[key]);
     for (const key of flagsList) checks[key].checked = key === 'onRoute' ? hold.onRoute !== false : hold[key];
@@ -97,13 +99,13 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
       size: { x: n('sizeX'), y: n('sizeY') }, effective: { x: n('extentX'), y: n('extentY') }, rotationDeg: n('rotation'),
       grip: n('grip'), step: n('foot'), edgeQuality: n('edge'), positionFalloff: n('positionFalloff'), directionFalloff: n('directionFalloff'),
       preferredDirection: v(n('dirX'), n('dirY'), n('dirZ')), toleranceDeg: n('tolerance'), friction: n('friction'),
-      hands: checks.hands.checked, feet: checks.feet.checked, match: checks.match.checked, palmPush: checks.palmPush.checked,
+      impactTolerance: n('impact'), hands: checks.hands.checked, feet: checks.feet.checked, match: checks.match.checked, palmPush: checks.palmPush.checked,
       wallRegion: panelSelect?.value ?? current().wallRegion, onRoute: checks.onRoute.checked,
     });
   });
   document.querySelector<HTMLButtonElement>('#default-hold')!.addEventListener('click', () => {
     const original = originals.find((hold) => hold.id === current().id)!;
-    apply({ ...original, baseDepth: original.baseDepth ?? 0 });
+    apply({ ...original, baseDepth: original.baseDepth ?? 0, impactTolerance: original.impactTolerance });
   });
   fill();
 }

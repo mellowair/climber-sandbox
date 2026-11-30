@@ -1,14 +1,14 @@
 {
   "name": "bouldering-lab",
   "private": true,
-  "version": "0.2.7",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "start": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --test test/core.test.ts"
+    "test": "node --test test/core.test.ts test/support.test.ts"
   },
   "devDependencies": {
     "@types/three": "0.187.0",

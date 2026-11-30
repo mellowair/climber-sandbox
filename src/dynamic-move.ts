@@ -11,6 +11,9 @@ import type { Contact, Limb, PlayerIntent, Pose } from './model.ts';
 import { routePad } from './route-geometry.ts';
 import type { Skeleton } from './rig.ts';
 import type { Simulation } from './simulation.ts';
+import { LOAD } from './config.ts';
+import { SUPPORT } from './support-loads.ts';
+import type { SupportSnapshot } from './support-loads.ts';
 
 export type BodyMotionState = 'Supported' | 'DynamicExecuting' | 'Airborne' | 'Swinging' | 'Unstable' | 'Falling' | 'Landed' | 'Failed';
 type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; blockedBy?: string };
@@ -36,10 +39,12 @@ export class DynamicMove {
   impactShares = limbMap(() => 0);
   gripCapacity = limbMap(() => 0);
   instability = limbMap(() => 0);
+  impactResidual = 0;
   effectiveMass = 0;
   energy = 0;
   impactForce = 0;
   airTime = 0;
+  private supportAcceleration: Vec3 | null = null;
   private slipping = new Map<Limb, number>();
   private active: Active | null = null;
   private landed = 0;
@@ -64,12 +69,14 @@ export class DynamicMove {
     this.metrics = null;
     this.velocity = v();
     this.angularVelocity = this.airTime = this.energy = this.effectiveMass = this.impactForce = this.landed = 0;
+    this.impactResidual = 0;
     this.limbVelocity = limbMap(() => v());
     this.loads = limbMap(() => 0);
     this.impactShares = limbMap(() => 0);
     this.gripCapacity = limbMap(() => 0);
     this.instability = limbMap(() => 0);
     this.slipping.clear();
+    this.supportAcceleration = null;
     this.fallReported = false;
   }
 
@@ -108,6 +115,27 @@ export class DynamicMove {
     this.sim.events.emit({ type: cause === 'push' ? 'push' : isHand(id) ? 'hand-slip' : 'foot-slip',
       point: contact.point, limb: id, holdId: contact.hold.id, cause });
     if (cause === 'impact') this.sim.lastReach = 'miss';
+  }
+
+  releaseFromLoad(id: Limb): void {
+    this.release(id, 'load');
+    this.updateState(0);
+  }
+
+  reactToSupport(load: SupportSnapshot, dt: number, balance: number, core: number): void {
+    const physical = C.gravity / Math.max(1, -load.gravity.y);
+    const contacts = this.contacts();
+    const resultants = contacts.map((id) => ({ point: this.sim.limbs[id].point, force: Math.max(0, load.forces[id].y) }));
+    const total = resultants.reduce((sum, item) => sum + item.force, 0);
+    const center = this.sim.rig.centerOfMass;
+    const pin = total > 1 ? scale(resultants.reduce((sum, item) => add(sum, scale(item.point, item.force)), v()), 1 / total) : center;
+    const horizontalLever = sub(pin, center);
+    const centering = scale(v(horizontalLever.x, 0, horizontalLever.z), 7 * clamp01(load.normalizedMoment / .4));
+    this.supportAcceleration = limitSpeed(add(scale(load.residualForce, physical * SUPPORT.balanceAcceleration), centering), C.gravity);
+    const inertia = this.sim.body.weightKg * LOAD.baseGravity / LOAD.baseWeight * .24;
+    this.angularVelocity += clamp(load.residualMoment.z / inertia, -4, 4) * dt * (1.4 - core * .007);
+    this.supportAcceleration = scale(this.supportAcceleration, .72 + balance * .004);
+    this.state = 'Unstable';
   }
 
   private launch(action: Active): void {
@@ -161,6 +189,7 @@ export class DynamicMove {
       this.integrate(dt / C.substeps, controlled);
       if ((this.state as BodyMotionState) === 'Landed') break;
     }
+    this.supportAcceleration = null;
     if (this.metrics && action?.launched && this.metrics.trace.length < 120) {
       this.metrics.trace.push({ center: this.sim.rig.centerOfMass, endpoint: this.sim.rig.limbs[action.plan.limb].end });
     }
@@ -177,7 +206,8 @@ export class DynamicMove {
     const swing = !action && supports.length > 0;
     const hands = supports.filter(isHand);
     let acceleration = supports.length ? scale(gravity, action ? C.driveGravity : C.preloadGravity) : gravity;
-    if (swing && hands.length) {
+    if (swing && this.supportAcceleration) acceleration = this.supportAcceleration;
+    else if (swing && hands.length) {
       const pin = scale(hands.reduce((sum, id) => add(sum, sim.limbs[id].point), v()), 1 / hands.length);
       const tether = unit(sub(sim.rig.centerOfMass, pin), v(0,-1));
       const taut = Math.max(...hands.map((id) => sim.rig.limbs[id].reach));
@@ -224,7 +254,7 @@ export class DynamicMove {
     }
     this.decayTransient(dt);
     // Repeatable peel from levers or opposing directional loads. Sustained rest has no slip budget.
-    for (const id of this.contacts()) {
+    for (const id of sim.numericSupport ? [] : this.contacts()) {
       if (id === controlled || this.slipping.has(id)) continue;
       const contact = sim.limbs[id].contact!;
       const away = unit(sub(sim.rig.limbs[id].root, contact.point));
@@ -278,7 +308,7 @@ export class DynamicMove {
     this.effectiveMass = mass;
     this.energy = .5 * mass * speed ** 2;
     this.impactForce = mass * (speed * .53 + relativeSpeed * .55) / (C.brakeTime * (.7 + coordination * .5));
-    const tolerance = Number(contact.hold.extensions.impactTolerance ?? IMPACT_TOLERANCE[contact.hold.type]);
+    const tolerance = Number(contact.hold.impactTolerance ?? contact.hold.extensions.impactTolerance ?? IMPACT_TOLERANCE[contact.hold.type]);
     const forceDirection = unit(sub(contact.point, sim.rig.centerOfMass), v(0,1));
     const alignment = dot(forceDirection, unit(contact.preferredWorldDirection ?? contact.hold.preferredDirection));
     const quality = Math.max(.06, contact.quality) * (isHand(limb) ? contact.hold.grip : contact.hold.step);
@@ -286,21 +316,41 @@ export class DynamicMove {
     const stamina = clamp01(sim.limbs[limb].stamina / 100);
     const toleranceFactor = Number.isFinite(tolerance) ? clamp(tolerance,.1,2.5) : 1;
     const chain = result.rig.limbs[limb];
-    const capacity = 810 * (.43 + ability * .0095) * toleranceFactor * (.30 + .70 * quality)
+    let capacity = 810 * (.43 + ability * .0095) * toleranceFactor * (.30 + .70 * quality)
       * (.70 + .21 * clamp01((alignment + 1) / 2) + .09 * directionFit(contact, forceDirection))
       * (.48 + .52 * stamina) * (.94 - Math.max(0, chain.reach - .86) * .80);
     const share = 1 / (1 + others.length * .25);
-    const demand = this.impactForce * share;
-    const ratio = demand / Math.max(1, capacity);
+    let demand = this.impactForce * share;
+    let ratio = demand / Math.max(1, capacity);
+    let reject = ratio > 2.7;
+    let overloaded = ratio > 1.17;
+    if (sim.numericSupport) {
+      const tether = unit(sub(contact.point, result.rig.centerOfMass), v(0, 1));
+      const rebound = Math.max(0, -dot(this.velocity, tether));
+      const incoming = Math.max(0, -dot(moving, normal));
+      const arrest = unit(add(scale(tether, .45 + rebound), scale(normal, incoming * .15)));
+      const toNewtons = C.gravity * LOAD.baseWeight / LOAD.baseGravity;
+      const load = sim.estimateImpact(limb, contact, result.rig, scale(arrest, this.impactForce / toNewtons));
+      const item = load.limbs[limb];
+      const carry = Math.max(0, 1 - load.normalizedForce);
+      const shareForce = LIMBS.map((id) => Math.max(0, dot(load.forces[id], arrest)));
+      const total = shareForce.reduce((sum, value) => sum + value, 0);
+      this.impactShares = limbMap((id) => total > 1e-8 ? this.impactForce * carry * shareForce[LIMBS.indexOf(id)] / total : 0);
+      this.impactResidual = Math.max(0, this.impactForce - LIMBS.reduce((sum, id) => sum + this.impactShares[id], 0));
+      demand = this.impactShares[limb];
+      capacity = item.capacity * toNewtons;
+      ratio = Math.max(item.ratio, load.normalizedForce / .51, load.normalizedMoment / .55);
+      reject = ratio > SUPPORT.impactReject || load.normalizedForce > SUPPORT.catchResidual || !item.cone?.rays.length || item.gripCapacity <= LOAD.zeroCapacity;
+      overloaded = ratio > SUPPORT.impactOverload;
+    } else this.impactShares = limbMap((id) => id === limb ? demand : others.includes(id) ? (this.impactForce - demand) / others.length : 0);
     this.gripCapacity[limb] = capacity;
-    this.impactShares = limbMap((id) => id === limb ? demand : others.includes(id) ? (this.impactForce - demand) / others.length : 0);
     this.loads[limb] = demand;
     for (const id of others) this.loads[id] += this.impactShares[id];
     this.metrics!.impactSpeed = Math.max(0, -dot(moving, normal));
     this.metrics!.contactVelocity = moving;
     this.metrics!.landingVelocity = this.velocity;
     sim.events.emit({ type: 'impact', point: contact.point, limb, holdId: contact.hold.id, intensity: demand });
-    if (quality < .10 || ratio > 2.7) {
+    if (quality <= (sim.numericSupport ? 0 : .10) || reject) {
       this.active = null;
       sim.limbs[limb].phase = 'Free';
       sim.lastReach = 'miss';
@@ -318,7 +368,7 @@ export class DynamicMove {
     this.fallReported = false;
     this.airTime = 0;
     this.velocity = scale(this.velocity, clamp(.44 + core * .22 - Math.max(0, ratio - 1) * .07, .26, .72));
-    if (ratio > 1.17) {
+    if (overloaded) {
       this.instability[limb] = ratio;
       this.slipping.set(limb, C.overloadTime);
       sim.say('短暂接触，岩点承受不了冲击。', 'warn');

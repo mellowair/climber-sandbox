@@ -1,7 +1,7 @@
 import './styles.css';
 import { FixedClock } from './clock.ts';
 import { ClimbSound } from './climb-sound.ts';
-import { DEFAULT_ABILITIES, DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
+import { DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
 import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
 import { WALL_DISTANCE_LIMITS, WALL_VIEW_LIMITS } from './wall-projection.ts';
 import type { ProjectionMode } from './wall-projection.ts';
@@ -13,8 +13,11 @@ import type { PowerScheme } from './input.ts';
 import { wireLandscape } from './landscape.ts';
 import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
-import { ABILITIES, LIMBS, limbMap } from './model.ts';
-import type { Abilities, Ability, Body, Limb, LimbPhase } from './model.ts';
+import { isHand, LIMBS, limbMap } from './model.ts';
+import type { Ability, Body, Limb, LimbPhase } from './model.ts';
+import { abilityPreset, ABILITY_PRESETS, BODY_ABILITIES, LIMB_ABILITIES } from './support-profile.ts';
+import type { BodyAbility, LimbAbilities, LimbAbility } from './support-profile.ts';
+import { mountSupportDebug } from './support-debug.ts';
 import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
 import type { RoutePreview3D, RouteView } from './route-preview.ts';
@@ -74,6 +77,7 @@ const begin = get<HTMLButtonElement>('begin');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
 const refreshPoseDebug = mountPoseDebug(sim);
+const refreshSupportDebug = mountSupportDebug(sim);
 const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
 const labSelect = get<HTMLSelectElement>('motion-lab');
@@ -366,9 +370,30 @@ get('camera-defaults').addEventListener('click', () => {
   previewDirty = true;
 });
 text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。静态移动使用摇杆幅度。改动墙段角度从起步重置本次测试。`);
-text(get('load-reference'), `体力槽上限 ${ENERGY.max} · 参考体重 ${LOAD.baseWeight} kg · 参考重力 ${LOAD.baseGravity} U。当前阶段保留接口，未启用体力扣减或脚点脱落判定。`);
+text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。体力槽上限 ${ENERGY.max}，自动扣减和恢复将在第四阶段 B 接入。`);
 
-const abilities = Object.fromEntries(ABILITIES.map((key) => [key, field(get('ability-fields'), key, abilityLabels[key], sim.abilities[key], 0, 100, 1)])) as Record<Ability, HTMLInputElement>;
+const bodyAbilities = Object.fromEntries(BODY_ABILITIES.map((key) => [key,
+  field(get('ability-fields'), key, abilityLabels[key], sim.profile.body[key], 0, 100, 1)])) as Record<BodyAbility, HTMLInputElement>;
+const limbFields = limbMap((id) => {
+  const group = document.createElement('div');
+  const title = document.createElement('h3');
+  title.textContent = LIMB_LABELS[id];
+  const fields = document.createElement('div');
+  fields.className = 'fields';
+  group.append(title, fields);
+  get('limb-ability-fields').append(group);
+  const keys = LIMB_ABILITIES.filter((key) => key !== 'Grip' || isHand(id));
+  return { keys, inputs: Object.fromEntries(keys.map((key) => [key,
+    field(fields, id + '-' + key, abilityLabels[key], sim.profile.limbs[id][key]!, 0, 100, 1)])) as Record<LimbAbility, HTMLInputElement> };
+});
+const preset = get<HTMLSelectElement>('ability-preset');
+for (const [id, label] of Object.entries(ABILITY_PRESETS)) preset.add(new Option(label, id));
+function choosePreset(name: keyof typeof ABILITY_PRESETS) {
+  const values = abilityPreset(name);
+  for (const key of BODY_ABILITIES) bodyAbilities[key].value = String(values.body[key]);
+  for (const id of LIMBS) for (const key of limbFields[id].keys) limbFields[id].inputs[key].value = String(values.limbs[id][key]);
+}
+preset.addEventListener('change', () => choosePreset(preset.value as keyof typeof ABILITY_PRESETS));
 const bodies = Object.fromEntries(bodyKeys.map((key) => {
   const [name, min, max, step] = bodyLabels[key];
   return [key, field(get('body-fields'), key, name, sim.body[key], min, max, step)];
@@ -376,7 +401,10 @@ const bodies = Object.fromEntries(bodyKeys.map((key) => {
 
 get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const nextAbilities = Object.fromEntries(ABILITIES.map((key) => [key, abilities[key].valueAsNumber])) as Abilities;
+  const nextAbilities = {
+    body: Object.fromEntries(BODY_ABILITIES.map((key) => [key, bodyAbilities[key].valueAsNumber])) as Record<BodyAbility, number>,
+    limbs: limbMap((id) => Object.fromEntries(limbFields[id].keys.map((key) => [key, limbFields[id].inputs[key].valueAsNumber])) as LimbAbilities),
+  };
   const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
   if (sim.reset(nextBody, nextAbilities)) {
     input.clearTarget();
@@ -388,9 +416,10 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   previewDirty = true;
 });
 get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
-  for (const key of ABILITIES) abilities[key].value = String(DEFAULT_ABILITIES[key]);
+  preset.value = 'normal';
+  choosePreset('normal');
   for (const key of bodyKeys) bodies[key].value = String(DEFAULT_BODY[key]);
-  sim.reset(DEFAULT_BODY, DEFAULT_ABILITIES);
+  sim.reset(DEFAULT_BODY, abilityPreset('normal'));
   input.clearTarget();
   hasStarted = false;
   setOverview(true);
@@ -514,7 +543,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   }
   if (dialog.open) {
     text(debugNote, sim.notice.text);
-    refreshPoseDebug(fps);
+    refreshPoseDebug(fps); refreshSupportDebug();
   }
 }
 

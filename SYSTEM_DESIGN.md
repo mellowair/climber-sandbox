@@ -1,4 +1,4 @@
-# 攀岩核心系统设计 V0.2.7
+# 攀岩核心系统设计 V0.3.0
 
 ## 数据流
 
@@ -77,18 +77,29 @@ Power A 松开爆发键时执行。方案 B 点按爆发键后由肢体键蓄力
 
 `DynamicMove` 在准备和蹬伸后写入初始线速度及角速度。每 1/120 秒用原 IK 校验支点，超限关节、超长肢体或无法绕开的支点路径可独立解除。没接触的肢体从当前末端继承运动并受相同骨骼和碰撞约束。候选目标保持原岩点 ID，通过实际末端与岩面附近的三维触区建立接触。
 
-`Supported` 进入 `DynamicExecuting` 后可保留部分支点或进入 `Airborne`、`Falling`。只要没落地，Power 可重试。合法触点按暂用冲击能力进入 `Swinging` 或 `Unstable`，后者可能再次脱手。保护垫、地面或场地边界结算 `Landed` 和 `Failed`。摆荡时可开始静态换点或下一次爆发。重试清空速度、冲击和缓冲，并恢复初始四点和镜头。
+`Supported` 进入 `DynamicExecuting` 后可保留部分支点或进入 `Airborne`、`Falling`。只要没落地，Power 可重试。合法触点按支撑力锥和冲击能力进入 `Swinging` 或 `Unstable`，后者可能再次脱手。保护垫、地面或场地边界结算 `Landed` 和 `Failed`。摆荡时可开始静态换点或下一次爆发。重试清空速度、冲击和缓冲，并恢复初始四点和镜头。
 
-`Simulation.events.subscribe(listener)` 支持抓点、踩点、重抓、蹬离、爆发、冲击、脚滑、脱手、下坠、落地和完攀。事件带实际世界位置、可选肢体与岩点 ID，脱离原因区分几何约束、暂用负荷、冲击及主动蹬离。
+`Simulation.events.subscribe(listener)` 支持抓点、踩点、重抓、蹬离、爆发、冲击、脚滑、脱手、下坠、落地和完攀。事件带实际世界位置、可选肢体与岩点 ID，脱离原因区分几何约束、受力超限、冲击及主动蹬离。
 
 暂停和调试窗口冻结自动步进。`Simulation.stepPose()` 单步推进 1/30 秒并恢复之前的暂停标记。页面切到后台或转屏时清空计时与指针缓冲。视口变化只改变投影，原有摄像机 `inspect` 和 `zoomAt` 接口可供后续地图使用。
 
-## 第三阶段数据接口
+## 第四阶段 A 受力链路
+
+- `support-profile.ts` 保存全身与分肢体的能力、成长曲线和预设。运行中可通过 `Simulation.setAbilityProfile` 更新，柔韧改变先校验当前姿态。重试会保留角色配置，并将疲劳系数复位到 1。
+- `support-cone.ts` 根据实际接触面、墙段、岩点配置和手脚使用方式生成世界力锥。岩点可在 `Hold.support.hand/foot` 中填写 `mode`、`normal`、`directions`、`friction` 和 `spread`。向量使用岩点局部系，与旋转和墙段一起变换。脚勾名称预留，当前使用压缩方向限制。
+- `support-loads.ts` 将几何与重心传给 `loads.ts` 的约束求解器。每次固定步先推进动作和几何，再求持续承载。每条肢体分别输出外力、姿态肌肉负荷、能力、负荷率和方向质量。抓点使用单次附加制动需求，冲击结果与持续支撑分开。
+- 几何动作和支撑数值分别维护状态。`Simulation.supportState` 为 `Stable`、`Overloaded`、`Unstable`、`Detached`。持续失稳时根据残余力和力矩推动受约束的身体运动，达到容错时释放一个支点并重算。失去全部支撑后调度既有腾空和掉落运动。静态摇杆仍采用原先的世界末端轨迹。
+- 正式多段墙默认启用该模型。旧单墙兼容回归可独立运行，综合墙的纯几何回归用 `numericSupport: false`。
+
+## 调试与第四阶段 B 数据接口
 
 - 使用 `Simulation.posture` 的 `PostureMetrics`。它包含 `center`、`centerVelocity`、`pelvis`、`chest`、`head`、`lean`、`pitch`、`depths`、`wall` 和 `gravity`。位置以米为单位，速度为 m/s，姿态角以弧度为单位，`wall.angleDeg` 以度为单位。
 - `limbs` 提供肩髋、肘膝、腕踝和末端，逐段实测长度、单位段方向、伸展率、关节角、当前绑定状态与自由肢体质心。肢体方向是几何量。
 - `contacts` 提供肢体、岩点 ID、墙区、世界接触点、重心到接触点的向量和末端误差。`axes` 给出每对接触点的轴向、长度和正交重心力臂，可供后续静力系统选用。
 - `checkCurrentPose()` 校验已接受姿态。`poseReport` 提供最近尝试的失败原因、候选数量、耗时和位移。`debugReach(limb, point, 'free' | 'grip')` 区分主动配重输入和目标抓空。`shiftBody(delta, leanDelta, pitchDelta)` 用于独立身体微调。
-- `Simulation.actionTelemetry` 提供力度、蓄力、重心位移、肢体/骨盆/重心速度、接触前端点速度和法向接触速度。 `Simulation.dynamic` 提供身体状态、各肢体速度与失稳值、临时负荷、有效质量、动能、抓握能力和分担到每个支点的冲击。持续负荷、耐力和恢复可后续替换当前测试参数。
+- `Simulation.actionTelemetry` 提供力度、蓄力、重心位移、肢体/骨盆/重心速度、接触前端点速度和法向接触速度。 `Simulation.dynamic` 提供身体状态、各肢体速度与失稳值、瞬时冲击负荷、有效质量、动能、冲击承载和各支点分担及未分担冲击。
+
+- `Simulation.support` 提供 `SupportSnapshot`，包含世界重力、四肢力向量、抓握和肌肉需求与能力、核心需求、力和力矩残差。`supportReason` 和 `lastSupportRelease` 记录失稳与数值脱离。`setFatigue` 预留疲劳写入，`profile.limbs` 保留分肢体耐力与恢复。
+- 开发者面板按固定步刷新实际值，并提供 0–1 疲劳能力系数覆盖。普通界面继续使用现有操作和体力占位。
 
 接入新线路时向 `Simulation` 提供新的 `RouteData`，岩点 `wallRegion` 可用于多墙区扩展。贴图用按骨骼名称索引的 `Skin` 注册，保存 `image`、`pivot`、`offset`、`angleOffset` 和 `layer`。世界坐标和贴图像素规格保持独立。

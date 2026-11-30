@@ -31,6 +31,7 @@ export function dynamicLab(name: string | null): RouteData | undefined {
     size: id === 'rescue' ? { x: .14, y: .095 } : { x: .16, y: .10 }, feet: false,
     grip: crimp ? .72 : jug.grip, extensions: crimp ? { impactTolerance: .23 } : {},
     contactPatches: { hand: [{ style: crimp ? 'crimp' : 'jug', center: v(),
+      best: id === 'rescue' ? [v(), v(0, .060)] : undefined,
       radius: id === 'rescue' ? { x: .112, y: .072 } : { x: .105, y: .075 } }], foot: [] } };
   holds.push(target);
   if (id === 'volume' || id === 'blocked') {

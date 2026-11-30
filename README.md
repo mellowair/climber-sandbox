@@ -1,4 +1,4 @@
-# 攀岩实验场 V0.2.7
+# 攀岩实验场 V0.3.0
 
 在 12 点测试线「折角」出手、换脚和伸腿配重。3D 可看五段墙面的连接，进入 2D 后镜头跟随人物。两种视图共用三维墙体和岩点切面。
 
@@ -28,10 +28,12 @@ npm.cmd run dev
 
 先试[远距离抓握](https://mellowair.github.io/climber-sandbox/?lab=reach&dev=1)，点按上方岩点，默认右手蓄满 Power 后释放。也可测试[跨墙面](https://mellowair.github.io/climber-sandbox/?lab=cross&dev=1)、[扣点滑脱](https://mellowair.github.io/climber-sandbox/?lab=crimp&dev=1)、[越过 Volume](https://mellowair.github.io/climber-sandbox/?lab=volume&dev=1)和[大体积阻挡](https://mellowair.github.io/climber-sandbox/?lab=blocked&dev=1)。开发者面板可切换全部七个场景。
 
-动态冲击、滑脱和掉落使用独立临时模型。体力消耗、耐力和恢复留给后续数值阶段。
+### 第四阶段 A 受力验证
+
+打开开发者面板中的「受力、承载与掉落」，可看四肢实际支撑力、抓握和肌肉负荷率、核心负荷和力矩误差。「角色属性与身体参数」可独立设置每个肢体，也可选择五种预设。尝试在「扣点滑脱」用普通人物和极限右手执行相同爆发，两者的承载结果不同。调整脚点、重心和抓握位置也会改变支撑力。自动体力扣减与恢复留给第四阶段 B。
 
 ## 项目文档
 
 - [PROJECT_STATUS.md](PROJECT_STATUS.md) 记录完成情况、验证场景和已知限制。
-- [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) 记录模块、固定步长和第三阶段调用接口。
+- [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) 记录模块、固定步长和第四阶段数据接口。
 - [NUMERICAL_MODEL.md](NUMERICAL_MODEL.md) 记录求解公式和默认参数。

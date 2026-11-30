@@ -27,9 +27,16 @@ export function panelContact(volume: HoldVolume, point: Vec2, limb?: Limb): Cont
   const sample = contactQuality(hold, point, limb);
   const top = sample && holdSurfaceAt(volume, point);
   if (!sample || !top) return null;
+  const support = limb && (isHand(limb) ? hold.support?.hand : hold.support?.foot);
+  const worldVector = (value: Vec3) => {
+    const rotated = rotateZ(value, rad(hold.rotationDeg));
+    return panel?.vector(rotated) ?? rotated;
+  };
   return { hold, ...sample, point: panel?.at(top.point) ?? top.point, normal: top.normal,
-    preferredWorldDirection: panel?.vector(hold.sculpted ? rotateZ(hold.preferredDirection, rad(hold.rotationDeg)) : hold.preferredDirection)
-      ?? hold.preferredDirection };
+    wallNormal: panel?.normal, wallUp: panel?.up,
+    supportNormal: support && support.normal ? worldVector(support.normal) : undefined,
+    allowedWorldDirections: support ? support.directions?.map(worldVector) : undefined,
+    preferredWorldDirection: hold.sculpted ? worldVector(hold.preferredDirection) : panel?.vector(hold.preferredDirection) ?? hold.preferredDirection };
 }
 
 export function contactsAtWorld(volumes: readonly HoldVolume[], limb: Limb, point: Vec3, gap: number): Contact[] {
