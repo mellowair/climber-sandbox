@@ -3,6 +3,8 @@ import { ActorComposite } from './actor-composite.ts';
 import type { ActorPart } from './actor-composite.ts';
 import { ClimbDepth, LimbVisualMotion, pickVisibleHold, visibleFaces } from './climb-visibility.ts';
 import type { ClimbEvent } from './climb-events.ts';
+import { CONTACT_FEEDBACK, contactFeedbackLabel } from './contact-feedback.ts';
+import type { ContactFeedbackMode } from './contact-feedback.ts';
 import { DEFAULT_WALL_VIEW, WallProjection } from './wall-projection.ts';
 import type { WallView } from './wall-projection.ts';
 import { contactOutlines, panelContact } from './holds.ts';
@@ -103,7 +105,8 @@ export class Renderer {
   private canvas: HTMLCanvasElement;
   private skin: Skin;
   private readonly route: RouteData;
-  private impulses: { event: ClimbEvent; start: number }[] = [];
+  private impulses: { event: ClimbEvent; start: number; reduced: boolean }[] = [];
+  private contactFeedbackMode: ContactFeedbackMode = 'both';
   private faces: ReturnType<typeof visibleFaces> = [];
   private depth: ClimbDepth;
   private actor: ActorComposite;
@@ -164,8 +167,20 @@ export class Renderer {
     this.lastFrame = undefined;
   }
 
-  feedback(event: ClimbEvent): void {
-    this.impulses.push({ event, start: performance.now() });
+  setContactFeedback(mode: ContactFeedbackMode): void {
+    this.contactFeedbackMode = mode;
+    this.lastFrame = undefined;
+  }
+
+  feedback(event: ClimbEvent, reduced = false): void {
+    const quality = event.type === 'ContactGood' || event.type === 'ContactPerfect';
+    if (event.type === 'HandMatch' || event.type === 'FootMatch' || event.type === 'HandSwap' || event.type === 'FootSwap'
+      || (reduced && !quality)) return;
+    const now = performance.now();
+    if (quality) this.impulses = this.impulses.filter(({ event: old, start }) =>
+      !(old.limb === event.limb && old.holdId === event.holdId && now - start < 20
+        && (old.type === 'step' || old.type === 'grip' || old.type === 'regrip')));
+    this.impulses.push({ event, start: now, reduced });
     if (this.impulses.length > 12) this.impulses.shift();
   }
 
@@ -345,7 +360,8 @@ export class Renderer {
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
     const moving = this.visualMotion.update(sim.limbs, sim.rig.limbs, now);
-    this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 630 : 220));
+    this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 630
+      : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
     const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
     if (!this.impulses.length && !this.actor.fade.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
@@ -377,7 +393,7 @@ export class Renderer {
       return;
     }
     this.drawActor(sim, view.bones, !!view.ids, now, moving);
-    this.drawFeedback(now);
+    this.drawFeedback(now, 1 / ratio);
     if (view.motion) {
       const trace = sim.actionTelemetry.trace;
       for (let i = 1; i < trace.length; i++) {
@@ -446,10 +462,15 @@ export class Renderer {
     }
   }
 
-  private drawFeedback(now: number): void {
+  private drawFeedback(now: number, pixel: number): void {
     const ctx = this.ctx;
     ctx.save();
-    for (const { start, event } of this.impulses) {
+    for (const { start, event, reduced } of this.impulses) {
+      if ((event.type === 'ContactGood' || event.type === 'ContactPerfect') && event.limb) {
+        const point = this.project(event.point);
+        this.drawContactQuality(point, event.limb, event.type === 'ContactPerfect', now - start, pixel, reduced);
+        continue;
+      }
       const finish = event.type === 'finish';
       const t = (now - start) / (finish ? 630 : 220);
       const p = this.project(event.point);
@@ -463,6 +484,43 @@ export class Renderer {
         line(ctx, { x: p.x + x * reach, y: p.y + y * reach },
           { x: p.x + x * (reach + (attack ? 4 : 2)), y: p.y + y * (reach + (attack ? 4 : 2)) }, 1, color);
       }
+    }
+    ctx.restore();
+  }
+
+  private drawContactQuality(point: Vec2, limb: Limb, perfect: boolean, age: number, pixel: number, reduced: boolean): void {
+    const ctx = this.ctx;
+    const { ringMs, labelMs } = CONTACT_FEEDBACK;
+    const mode = this.contactFeedbackMode;
+    ctx.save();
+    ctx.translate(point.x, point.y);
+    ctx.scale(pixel, pixel);
+    if (mode !== 'text' && age < ringMs) {
+      const t = age / ringMs;
+      const radius = reduced ? 8 : 4 + 11 * t;
+      ctx.globalAlpha = reduced ? 1 : 1 - t;
+      ctx.strokeStyle = '#ffd675';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, 2 * Math.PI);
+      ctx.stroke();
+      if (perfect && !reduced) for (let i = 0; i < 5; i++) {
+        const angle = (i + .37) * Math.PI * .4;
+        const scatter = radius + 3 + 5 * t;
+        pixelRect(ctx, Math.cos(angle) * scatter, Math.sin(angle) * scatter, 2, 2, '#fff1b8');
+      }
+    }
+    if (mode !== 'ring' && age < labelMs) {
+      ctx.globalAlpha = reduced ? 1 : clamp((labelMs - age) / 200, 0, 1);
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#253532';
+      ctx.fillStyle = perfect ? '#ffe199' : '#f4db9b';
+      const label = contactFeedbackLabel(perfect ? 'Perfect' : 'Good', limb);
+      const y = isHand(limb) ? -16 : 23;
+      ctx.strokeText(label, 0, y);
+      ctx.fillText(label, 0, y);
     }
     ctx.restore();
   }

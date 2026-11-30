@@ -13,7 +13,7 @@ import { tracePanels } from './wall-segments.ts';
 
 export type DynamicPlan = {
   limb: Limb; origin: Vec3; goal: Vec3; direction: Vec3; launch: Vec3; charge: number; force: number;
-  duration: number; target: Contact | null; lift: Vec3; obstacle?: PathObstacle;
+  duration: number; target: Contact | null; lift: Vec3; obstacle?: PathObstacle; occupied?: boolean;
 };
 
 export function dynamicPoint(plan: DynamicPlan, progress: number): Vec3 {
@@ -65,15 +65,21 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const expected = add(origin, scale(direction, reach * .80));
   let chosen: Contact | null = null;
   let bestScore = Infinity;
+  let occupied = false;
   for (const volume of sim.holdVolumes) {
     const { hold } = volume;
     if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet) || intent.target && intent.target.holdId !== hold.id) continue;
     const samples = intent.target ? [volume.panel?.local(intent.target.point) ?? intent.target.point]
-      : [hold.position, ...(hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'].flatMap(({ center, best }) =>
-        [center, ...(best ?? [])].map((point) => wallPoint(hold, point))) ?? hold.sweetSpots.map((p) => wallPoint(hold, p)))];
+      : [hold.position, ...(hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'].map(({ center }) =>
+        wallPoint(hold, center)) ?? [])];
     for (const sample of samples) {
       const contact = panelContact(volume, sample, limb);
       if (!contact) continue;
+      const capacity = sim.contactDecision(limb, contact, true);
+      if (capacity.kind === 'blocked') {
+        if (intent.target && capacity.reason === 'occupied') occupied = true;
+        continue;
+      }
       const delta = sub(contact.point, origin);
       const span = length(delta);
       if (span < .09 || span > reach + .16 || dot(unit(delta), direction) < C.steeringAngle) continue;
@@ -84,7 +90,7 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
         return distance(contact.point, add(root, add(scale(predict, dt), v(0, -.5 * C.gravity * dt ** 2))));
       });
       if (Math.min(...window) > limbReach + .25) continue;
-      const score = distance(contact.point, expected) + (1 - dot(unit(delta), direction)) * .52 - contact.quality * .055;
+      const score = distance(contact.point, expected) + (1 - dot(unit(delta), direction)) * .52;
       if (score < bestScore) { bestScore = score; chosen = contact; }
     }
   }
@@ -98,7 +104,7 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const side = panel?.right ?? v(1);
   const travelTime = chosen ? Math.min(duration, .31 + distance(origin, goal) * .14) : duration;
   const plan: DynamicPlan = { limb, origin, goal, direction, launch, charge, force, duration: travelTime / sim.actionSpeed,
-    target: chosen, lift: scale(averageNormal, lip) };
+    target: chosen, lift: scale(averageNormal, lip), occupied };
   const variants = [v(), plan.lift, scale(averageNormal, allowance), add(scale(averageNormal, allowance * .75), scale(side, allowance * .58)),
     add(scale(averageNormal, allowance * .75), scale(side, -allowance * .58))];
   let best = plan;
@@ -115,7 +121,7 @@ export function previewDynamic(sim: Simulation, plan: DynamicPlan): Preview {
   return { origin: plan.origin, target: plan.goal, direction: plan.direction, distance: distance(plan.origin, plan.goal),
     possibleContact: plan.target, pose: sim.pose, fromRoot: sim.rig.limbs[plan.limb].root,
     projectedRange: sim.rig.limbs[plan.limb].maxReach + length(plan.launch) * plan.duration * .6,
-    reason: plan.obstacle ? `预计受 ${plan.obstacle.holdId} 阻挡，仍可尝试。` : (plan.target ? '预计抓点' : '空向爆发'),
+    reason: plan.occupied ? '接触位置已占用。' : plan.obstacle ? `预计受 ${plan.obstacle.holdId} 阻挡，仍可尝试。` : (plan.target ? '预计抓点' : '空向爆发'),
     obstacle: plan.obstacle, region: sim.inputPanel(plan.limb),
     path: Array.from({ length: 17 }, (_, i) => dynamicPoint(plan, i / 16)) };
 }

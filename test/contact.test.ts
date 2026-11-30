@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ContactFeedback, contactQualityGrade, contactFeedbackLabel } from '../src/contact-feedback.ts';
+import { ClimbEvents } from '../src/climb-events.ts';
+import type { ClimbEvent } from '../src/climb-events.ts';
+import { CONTACT_LAB } from '../src/contact-lab.ts';
+import { contactCapacity } from '../src/contact-management.ts';
+import { panelContact, wallPoint } from '../src/holds.ts';
+import { distance, length, scale, unit, v } from '../src/math.ts';
+import type { Vec3 } from '../src/math.ts';
+import type { Contact, Hold, Limb } from '../src/model.ts';
+import { Simulation } from '../src/simulation.ts';
+import { GYM_ROUTE } from '../src/test-wall.ts';
+
+function ticks(sim: Simulation, frames: number) { for (let i = 0; i < frames; i++) sim.stepPose(); }
+function sample(sim: Simulation, id: Limb, hold: string, x = 0, y = 0): Contact {
+  const volume = sim.holdVolumes.find(({ id }) => id === hold)!;
+  const result = panelContact(volume, wallPoint(volume.hold, v(x, y)), id);
+  assert.ok(result, 'fixture point is in an actual contact patch');
+  return result;
+}
+function reach(sim: Simulation, id: Limb, point: Vec3) {
+  assert.ok(sim.debugReach(id, point, 'grip'), sim.notice.text);
+  for (let i = 0; sim.actionBusy && i < 45; i++) sim.stepPose();
+  assert.equal(sim.lastReach, 'attached', sim.notice.text);
+  assert.ok(distance(sim.limbs[id].contact!.point, point) < 1e-6);
+}
+function watch(sim: Simulation) {
+  const events: ClimbEvent[] = [];
+  sim.events.subscribe((event) => events.push(event));
+  return events;
+}
+function approach(sim: Simulation, id: Limb, contact: Contact) {
+  assert.ok(sim.beginStatic(id));
+  const panel = sim.wallPanels.find(({ segment }) => segment.id === contact.hold.wallRegion)!;
+  const target = panel.local(contact.point);
+  for (let i = 0; i < 90; i++) {
+    const currentPanel = sim.inputPanel(id)!;
+    const local = currentPanel.local(sim.rig.limbs[id].end);
+    const movement = v(target.x - local.x, panel.start + target.y - currentPanel.start - local.y);
+    if (sim.staticPreview()?.possibleContact?.hold.id === contact.hold.id && length(movement) < .011) return;
+    sim.aimStatic(scale(unit(movement), Math.max(.20, Math.min(1, length(movement) * 7))));
+    sim.stepPose();
+  }
+  assert.fail('Static reach did not arrive at the intended rock');
+}
+function override(id: string, patch: Partial<Hold>) {
+  return new Simulation({ ...CONTACT_LAB, holds: CONTACT_LAB.holds.map((hold) => hold.id === id ? { ...hold, ...patch } : hold) });
+}
+const handPatch = [{ center: v(), radius: { x: .145, y: .058 }, style: 'jug' as const }];
+const footPatch = [{ center: v(), radius: { x: .145, y: .058 }, style: 'toe' as const }];
+
+test('a one-foot rock swaps only on release and hands never leave their original pins', () => {
+  const sim = new Simulation(CONTACT_LAB);
+  const events = watch(sim);
+  const left = sample(sim, 'leftFoot', 'T01');
+  reach(sim, 'leftFoot', left.point);
+  const anchors = sim.anchors();
+  let exchange: { center: Vec3; end: Vec3 } | undefined;
+  sim.events.subscribe(({ type, limb, otherLimb, point }) => {
+    if (type !== 'FootSwap') return;
+    assert.equal(limb, 'rightFoot');
+    assert.equal(otherLimb, 'leftFoot');
+    assert.deepEqual(sim.occupiedContacts('T01').map((record) => record.limb), ['rightFoot']);
+    assert.equal(sim.limbs.leftFoot.phase, 'Free');
+    assert.equal(length(sim.support!.forces.leftFoot), 0);
+    assert.ok(distance(sim.rig.limbs.rightFoot.end, point) < 1e-6);
+    exchange = { center: sim.rig.centerOfMass, end: sim.rig.limbs.leftFoot.end };
+  });
+  approach(sim, 'rightFoot', sample(sim, 'rightFoot', 'T01', .006));
+  assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'T01');
+  assert.equal(sim.limbs.rightFoot.contact, null);
+  assert.ok(!events.some(({ type }) => type === 'FootSwap'));
+  sim.endStatic(false);
+  assert.deepEqual(sim.limbs.leftFoot.contact?.point, left.point);
+  assert.ok(!events.some(({ type }) => type === 'FootSwap'));
+  approach(sim, 'rightFoot', sample(sim, 'rightFoot', 'T01', .006));
+  const before = sim.rig.centerOfMass;
+  sim.endStatic();
+  for (let i = 0; i < 16 && !exchange; i++) sim.stepPose();
+  assert.ok(exchange);
+  assert.equal(events.filter(({ type }) => type === 'FootSwap').length, 1);
+  assert.ok(distance(exchange.center, before) > .002);
+  const awarded = events.find(({ type, limb }) => (type === 'ContactPerfect' || type === 'ContactGood') && limb === 'rightFoot');
+  assert.ok(awarded);
+  assert.deepEqual(awarded.point, sim.limbs.rightFoot.contact?.point);
+  assert.ok(distance(awarded.point, left.point) > .002, 'the foot stays at the actual attempted placement');
+  const near = exchange.end;
+  ticks(sim, 5);
+  assert.ok(distance(near, left.point) >= .048);
+  assert.ok(distance(sim.rig.limbs.leftFoot.end, near) > .006);
+  assert.ok(sim.checkCurrentPose().feasible);
+  assert.deepEqual(sim.anchors().leftHand, anchors.leftHand);
+  assert.deepEqual(sim.anchors().rightHand, anchors.rightHand);
+});
+
+test('two feet can match a generous patch while keeping distinct world contacts', () => {
+  const sim = override('T01', {
+    match: true, size: { x: .17, y: .075 }, effective: { x: .17, y: .075 },
+    contactPatches: { hand: [], foot: footPatch }, contactCapacity: { maxFootContacts: 2, maxTotalContacts: 2, allowSwap: false },
+  });
+  const events = watch(sim);
+  const left = sample(sim, 'leftFoot', 'T01', -.066);
+  const right = sample(sim, 'rightFoot', 'T01', .066);
+  reach(sim, 'leftFoot', left.point);
+  reach(sim, 'rightFoot', right.point);
+  assert.deepEqual(sim.occupiedContacts('T01').map(({ limb, mode }) => [limb, mode]), [['leftFoot', 'toe'], ['rightFoot', 'toe']]);
+  assert.deepEqual(sim.limbs.leftFoot.contact?.point, left.point);
+  assert.deepEqual(sim.limbs.rightFoot.contact?.point, right.point);
+  assert.equal(events.filter(({ type }) => type === 'FootMatch').length, 1);
+  assert.equal(sim.contactDecision('rightFoot', sample(sim, 'rightFoot', 'T01', -.066), true).kind, 'blocked');
+});
+
+test('the configured small Jug swaps hands while the two-anchor Jug permits a match', () => {
+  const small = override('T02', { match: false, size: { x: .085, y: .07 }, contactCapacity: { maxHandContacts: 1 } });
+  const handEvents = watch(small);
+  reach(small, 'leftHand', sample(small, 'leftHand', 'T02').point);
+  approach(small, 'rightHand', sample(small, 'rightHand', 'T02'));
+  small.endStatic();
+  ticks(small, 13);
+  assert.equal(small.limbs.rightHand.contact?.hold.id, 'T02');
+  assert.equal(small.limbs.leftHand.contact, null);
+  assert.equal(handEvents.filter(({ type }) => type === 'HandSwap').length, 1);
+  const large = new Simulation(CONTACT_LAB);
+  const matchEvents = watch(large);
+  const left = sample(large, 'leftHand', 'T02', -.065);
+  const right = sample(large, 'rightHand', 'T02', .065);
+  reach(large, 'leftHand', left.point);
+  reach(large, 'rightHand', right.point);
+  assert.equal(matchEvents.filter(({ type }) => type === 'HandMatch').length, 1);
+  assert.deepEqual(large.occupiedContacts('T02').map((entry) => entry.contact.point), [left.point, right.point]);
+  assert.equal(large.contactDecision('leftHand', sample(large, 'leftHand', 'T02', .065)).kind, 'blocked');
+});
+
+test('a large rock with a narrow effective patch prevents overlapping hands and preserves its occupant', () => {
+  const sim = override('T02', {
+    size: { x: .28, y: .096 }, effective: { x: .28, y: .096 },
+    contactPatches: { hand: [{ ...handPatch[0], radius: { x: .025, y: .035 } }], foot: [] },
+    contactCapacity: { maxHandContacts: 2, maxTotalContacts: 2, allowMatch: true, allowSwap: false },
+  });
+  const events = watch(sim);
+  const left = sample(sim, 'leftHand', 'T02', -.014);
+  reach(sim, 'leftHand', left.point);
+  const right = sample(sim, 'rightHand', 'T02', .014);
+  assert.equal(contactCapacity(right.hold).maxHandContacts, 2);
+  assert.equal(sim.debugReach('rightHand', right.point, 'grip'), false);
+  assert.match(sim.notice.text, /占用/);
+  assert.deepEqual(sim.limbs.leftHand.contact?.point, left.point);
+  assert.ok(!events.some(({ type }) => type === 'HandSwap' || type === 'HandMatch'));
+});
+
+test('a hand and foot can share a Volume with separate regions; a mixed conflict will not swap', () => {
+  const hold = { ...CONTACT_LAB.holds.find(({ id }) => id === 'T02')!, id: 'MIX', type: 'Volume' as const, position: v(0, .12, .095),
+    feet: true, contactCapacity: { maxHandContacts: 1, maxFootContacts: 1, maxTotalContacts: 2, allowMatch: true },
+    size: { x: .125, y: .375 }, effective: { x: .125, y: .375 }, support: { foot: { mode: 'pressure' as const } },
+    contactPatches: {
+      hand: [{ ...handPatch[0], center: v(-.049, .30), radius: { x: .06, y: .068 } }],
+      foot: [{ ...footPatch[0], center: v(.040, -.30), radius: { x: .06, y: .068 } }],
+    },
+  };
+  const sim = new Simulation({ ...GYM_ROUTE, holds: [...GYM_ROUTE.holds.slice(0, 4), hold], finishHoldIds: [] });
+  const foot = sample(sim, 'rightFoot', 'MIX', .04, -.30);
+  reach(sim, 'rightFoot', foot.point);
+  const hand = sample(sim, 'rightHand', 'MIX', -.049, .30);
+  assert.equal(sim.contactDecision('rightHand', { ...hand, point: foot.point, surfaceLocal: foot.surfaceLocal }, true).kind, 'blocked');
+  reach(sim, 'rightHand', hand.point);
+  assert.equal(sim.occupiedContacts('MIX').length, 2);
+  assert.equal(sim.support!.limbs.rightHand.cone?.mode, 'grip');
+  assert.equal(sim.support!.limbs.rightFoot.cone?.mode, 'pressure');
+  assert.deepEqual(sim.limbs.rightFoot.contact?.point, foot.point);
+});
+
+test('prevent a swap when the departing limb cannot clear the contact geometry', () => {
+  const sim = override('T02', { match: false, contactCapacity: { maxHandContacts: 1 }, position: v(-.15, .72, .095),
+    contactPatches: { hand: handPatch, foot: [] } });
+  const before = sample(sim, 'leftHand', 'T02');
+  reach(sim, 'leftHand', before.point);
+  const events = watch(sim);
+  const next = sample(sim, 'rightHand', 'T02');
+  assert.equal(sim.contactDecision('rightHand', next, true).kind, 'swap');
+  assert.ok(sim.debugReach('rightHand', next.point, 'grip'));
+  ticks(sim, 30);
+  assert.equal(sim.lastReach, 'limited');
+  assert.deepEqual(sim.limbs.leftHand.contact?.point, before.point);
+  assert.ok(!events.some(({ type }) => type === 'HandSwap' || type === 'ContactPerfect'));
+});
+
+test('a reachable dynamic replacement commits atomically; excess impact retains the old hand', () => {
+  for (const grip of [.94, .12]) {
+    const sim = override('T02', { grip, impactTolerance: grip > .5 ? 1.3 : .12, match: false,
+      contactPatches: { hand: handPatch, foot: [] }, contactCapacity: { maxHandContacts: 1 } });
+    const existing = sample(sim, 'leftHand', 'T02');
+    reach(sim, 'leftHand', existing.point);
+    const events = watch(sim);
+    const target = { holdId: 'T02', point: sample(sim, 'rightHand', 'T02').point };
+    assert.ok(sim.execute({ limb: 'rightHand', direction: v(-1), adjust: false, charge: .28, force: .8, dynamic: true, target }));
+    ticks(sim, 21);
+    assert.ok(events.some(({ type }) => type === 'impact'));
+    if (grip > .5) {
+      assert.ok(events.some(({ type }) => type === 'HandSwap'));
+      assert.equal(sim.limbs.rightHand.contact?.hold.id, 'T02');
+      assert.equal(sim.limbs.leftHand.contact, null);
+    } else {
+      assert.ok(!events.some(({ type }) => type === 'HandSwap' || type === 'ContactPerfect'));
+      assert.deepEqual(sim.limbs.leftHand.contact?.point, existing.point);
+      assert.equal(sim.limbs.rightHand.contact, null);
+    }
+  }
+});
+
+test('contact grades reflect actual position, and real regrip only plays once upon improvement', () => {
+  const sim = new Simulation(CONTACT_LAB);
+  const events = watch(sim);
+  const low = sample(sim, 'leftHand', 'T02', -.124);
+  reach(sim, 'leftHand', low.point);
+  assert.ok(low.quality < .90);
+  assert.ok(!events.some(({ type }) => type === 'ContactPerfect' || type === 'ContactGood'));
+  assert.ok(sim.beginStatic('leftHand'));
+  sim.aimStatic(v(.40));
+  ticks(sim, 8);
+  assert.ok(sim.limbs.leftHand.contact!.quality >= .95);
+  assert.ok(!events.some(({ type }) => type === 'ContactPerfect'));
+  sim.endStatic();
+  const quality = events.find(({ type }) => type === 'ContactPerfect')!;
+  assert.ok(quality && quality.limb === 'leftHand');
+  assert.deepEqual(quality.point, sim.limbs.leftHand.contact?.point);
+  ticks(sim, 48);
+  assert.equal(events.filter(({ type }) => type === 'ContactPerfect').length, 1);
+  const good = new Simulation(CONTACT_LAB);
+  const goodEvents = watch(good);
+  reach(good, 'leftHand', sample(good, 'leftHand', 'T02', -.106).point);
+  assert.ok(goodEvents.some(({ type, quality }) => type === 'ContactGood' && !!quality && quality < .95));
+});
+
+test('feedback thresholds are inclusive, and repeated taps and tiny changes respect cooldown and hysteresis', () => {
+  assert.equal(contactQualityGrade(.899999), null);
+  assert.equal(contactQualityGrade(.90), 'Good');
+  assert.equal(contactQualityGrade(.949999), 'Good');
+  assert.equal(contactQualityGrade(.95), 'Perfect');
+  assert.equal(contactFeedbackLabel('Perfect', 'leftHand'), 'PERFECT GRIP');
+  assert.equal(contactFeedbackLabel('Good', 'rightFoot'), 'GOOD FOOT');
+  const events = new ClimbEvents();
+  let count = 0;
+  events.subscribe(() => count++);
+  const feedback = new ContactFeedback(events);
+  const sim = new Simulation(CONTACT_LAB);
+  const at = sample(sim, 'leftHand', 'T02', -.065);
+  feedback.confirm('leftHand', at, 0);
+  feedback.confirm('leftHand', at, .1);
+  feedback.confirm('leftHand', { ...at, quality: .952 }, 1, { ...at, quality: .936 });
+  feedback.confirm('leftHand', { ...at, quality: .958 }, 2, { ...at, quality: .91 });
+  assert.equal(count, 2);
+  feedback.reset();
+  feedback.confirm('leftHand', at, 0);
+  assert.equal(count, 3);
+});
+
+test('a PERFECT placement can lose support under the independent force model', () => {
+  const sim = override('T02', { grip: .25 });
+  const events = watch(sim);
+  const best = sample(sim, 'leftHand', 'T02', -.065);
+  reach(sim, 'leftHand', best.point);
+  assert.equal(best.quality, 1);
+  sim.release('rightHand');
+  sim.release('leftFoot');
+  sim.release('rightFoot');
+  ticks(sim, 95);
+  assert.equal(sim.bodyState, 'Failed');
+  assert.ok(events.some(({ type, limb }) => type === 'ContactPerfect' && limb === 'leftHand'));
+  assert.ok(events.some(({ type, cause }) => type === 'hand-slip' && cause === 'load'));
+});

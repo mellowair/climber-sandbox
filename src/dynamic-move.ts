@@ -3,7 +3,7 @@ import type { ActionProfile } from './climb-motion.ts';
 import { DYNAMIC as C, IMPACT_TOLERANCE } from './dynamic-config.ts';
 import { dynamicPoint, planDynamic } from './dynamic-plan.ts';
 import type { DynamicPlan } from './dynamic-plan.ts';
-import { barrier, dynamicPose, stepDynamicPose } from './dynamic-pose.ts';
+import { barrier, stepDynamicPose } from './dynamic-pose.ts';
 import { add, angleBetween, clamp, clamp01, distance, dot, length, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
@@ -21,7 +21,6 @@ type Hooks = {
   commit: (pose: Pose, rig: Skeleton) => void;
   brace: (pose: Pose, amount: number) => void;
   detach: (limb: Limb) => void;
-  grip: (limb: Limb, contact: Contact) => void;
 };
 
 const gravity = v(0, -C.gravity);
@@ -94,6 +93,7 @@ export class DynamicMove {
       || ![intent.force, intent.charge ?? intent.force, intent.direction.x, intent.direction.y].every(Number.isFinite)
       || !(intent.target ? Number.isFinite(length(intent.target.point)) : Math.hypot(intent.direction.x, intent.direction.y) > .02)) return false;
     const plan = planDynamic(sim, intent);
+    if (plan.occupied) { sim.say('接触位置已占用。', 'warn'); return false; }
     const profile = actionProfile(plan.limb, plan.direction, plan.charge);
     this.active = { plan, age: 0, prepare: this.contacts().length && plan.charge > .50 ? .067 : 0, base: sim.pose, launched: false };
     this.metrics = { limb: plan.limb, profile, startCenter: sim.rig.centerOfMass, launch: v(), peakSpeed: 0, contactVelocity: v(),
@@ -115,6 +115,11 @@ export class DynamicMove {
     this.sim.events.emit({ type: cause === 'push' ? 'push' : isHand(id) ? 'hand-slip' : 'foot-slip',
       point: contact.point, limb: id, holdId: contact.hold.id, cause });
     if (cause === 'impact') this.sim.lastReach = 'miss';
+  }
+
+  forgetContact(id: Limb): void {
+    this.slipping.delete(id);
+    this.instability[id] = 0;
   }
 
   releaseFromLoad(id: Limb): void {
@@ -291,13 +296,13 @@ export class DynamicMove {
     const { limb, target } = action.plan;
     if (!target) return false;
     const end = sim.rig.limbs[limb].end;
-    const contact = sim.findContact(limb, end, false, undefined, C.captureGap, target.hold.id);
+    const contact = sim.findContact(limb, end, false, undefined, C.captureGap, target.hold.id, true);
     if (!contact || distance(end, contact.point) > C.captureGap || distance(contact.point, target.point) > .14
       || barrier(sim, end, contact.point)) return false;
-    const anchors = { ...sim.anchors(limb), [limb]: contact.point };
-    const result = dynamicPose(sim, sim.pose, anchors, limbMap((id) => sim.rig.limbs[id].end));
-    if (!result) return false;
-    const others = this.contacts();
+    const fit = sim.fitContact(limb, contact);
+    if (!fit) return false;
+    const { result, exit } = fit;
+    const others = this.contacts().filter((id) => id !== exit?.id);
     const normal = contact.normal ?? v(0,0,1);
     const moving = this.limbVelocity[limb];
     const relativeSpeed = length(moving) * .32 + Math.max(0, -dot(moving, normal)) * .45;
@@ -330,7 +335,7 @@ export class DynamicMove {
       const incoming = Math.max(0, -dot(moving, normal));
       const arrest = unit(add(scale(tether, .45 + rebound), scale(normal, incoming * .15)));
       const toNewtons = C.gravity * LOAD.baseWeight / LOAD.baseGravity;
-      const load = sim.estimateImpact(limb, contact, result.rig, scale(arrest, this.impactForce / toNewtons));
+      const load = sim.estimateImpact(limb, contact, result.rig, scale(arrest, this.impactForce / toNewtons), exit?.id);
       const item = load.limbs[limb];
       const carry = Math.max(0, 1 - load.normalizedForce);
       const shareForce = LIMBS.map((id) => Math.max(0, dot(load.forces[id], arrest)));
@@ -349,20 +354,17 @@ export class DynamicMove {
     this.metrics!.impactSpeed = Math.max(0, -dot(moving, normal));
     this.metrics!.contactVelocity = moving;
     this.metrics!.landingVelocity = this.velocity;
-    sim.events.emit({ type: 'impact', point: contact.point, limb, holdId: contact.hold.id, intensity: demand });
-    if (quality <= (sim.numericSupport ? 0 : .10) || reject) {
+    const impact = { type: 'impact' as const, point: contact.point, limb, holdId: contact.hold.id, intensity: demand };
+    if (quality <= (sim.numericSupport ? 0 : .10) || reject || (exit && overloaded) || !sim.commitContact(fit, demand)) {
+      sim.events.emit(impact);
       this.active = null;
       sim.limbs[limb].phase = 'Free';
       sim.lastReach = 'miss';
-      sim.say('触到岩点，但冲击过大，未抓住。', 'warn');
+      sim.say(exit ? '换点冲击过大，未替换原接触。' : '触到岩点，但冲击过大，未抓住。', 'warn');
       this.updateState(0);
       return true;
     }
-    sim.limbs[limb].contact = contact;
-    sim.limbs[limb].phase = 'Attached';
-    sim.limbs[limb].impulse = demand;
-    this.hooks.commit(result.pose, result.rig);
-    this.hooks.grip(limb, contact);
+    sim.events.emit(impact);
     sim.lastReach = 'attached';
     this.active = null;
     this.fallReported = false;
@@ -372,7 +374,7 @@ export class DynamicMove {
       this.instability[limb] = ratio;
       this.slipping.set(limb, C.overloadTime);
       sim.say('短暂接触，岩点承受不了冲击。', 'warn');
-    } else sim.say(speed > .56 ? '抓住岩点，身体仍在摆荡。' : '动态抓握已稳定。', 'ok');
+    } else sim.say(exit ? '已换点，原肢体转为自由。' : speed > .56 ? '抓住岩点，身体仍在摆荡。' : '动态抓握已稳定。', 'ok');
     this.updateState(0);
     return true;
   }

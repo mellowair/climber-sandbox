@@ -27,12 +27,14 @@ export function panelContact(volume: HoldVolume, point: Vec2, limb?: Limb): Cont
   const sample = contactQuality(hold, point, limb);
   const top = sample && holdSurfaceAt(volume, point);
   if (!sample || !top) return null;
+  const local = localPoint(hold, top.point);
   const support = limb && (isHand(limb) ? hold.support?.hand : hold.support?.foot);
   const worldVector = (value: Vec3) => {
     const rotated = rotateZ(value, rad(hold.rotationDeg));
     return panel?.vector(rotated) ?? rotated;
   };
   return { hold, ...sample, point: panel?.at(top.point) ?? top.point, normal: top.normal,
+    surfaceLocal: v(local.x, local.y, top.point.z),
     wallNormal: panel?.normal, wallUp: panel?.up,
     supportNormal: support && support.normal ? worldVector(support.normal) : undefined,
     allowedWorldDirections: support ? support.directions?.map(worldVector) : undefined,
@@ -119,9 +121,11 @@ export function contactOutlines(volume: HoldVolume, limb: Limb): Vec3[][] {
 export function contactsAt(holds: readonly Hold[], limb: Limb, point: Vec2): Contact[] {
   const candidates: Contact[] = [];
   for (const hold of holds) {
-    if (!(isHand(limb) ? hold.hands : hold.feet)) continue;
-    const quality = positionQuality(hold, point);
-    if (quality !== null) candidates.push({ hold, point: v(point.x, point.y, hold.position.z), quality });
+    if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet)) continue;
+    const quality = positionQuality(hold, point, limb);
+    const local = localPoint(hold, point);
+    if (quality !== null) candidates.push({ hold, point: v(point.x, point.y, hold.position.z), quality,
+      surfaceLocal: v(local.x, local.y, hold.position.z) });
   }
   return candidates.sort((a, b) => Math.hypot(a.hold.position.x - point.x, a.hold.position.y - point.y) - Math.hypot(b.hold.position.x - point.x, b.hold.position.y - point.y));
 }

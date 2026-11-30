@@ -129,6 +129,15 @@
         <p class="keyboard developer-camera" id="load-reference"></p>
       </details>
       <details class="profile">
+        <summary>接触反馈</summary>
+        <div class="form-actions">
+          <label for="contact-feedback-mode">最佳位置特效</label>
+          <select id="contact-feedback-mode">
+            <option value="both">光圈与文字</option><option value="ring">仅光圈</option><option value="text">仅文字</option>
+          </select>
+        </div>
+      </details>
+      <details class="profile">
         <summary>指定三维目标</summary>
         <div class="reach-settings fields">
           <label>X · m<input id="reach-x" type="number" step="0.01" value="-0.28"></label><label>Y · m<input id="reach-y" type="number" step="0.01" value="0.60"></label><label>Z · m<input id="reach-z" type="number" step="0.01" min="0" value="0.19"></label>
@@ -150,6 +159,7 @@
         <summary>岩点测试参数</summary>
         <form id="hold-form">
           <div class="hold-picker"><label for="hold-select">编辑岩点</label><select id="hold-select"></select><strong id="hold-kind"></strong></div>
+          <p id="hold-occupancy" class="keyboard"></p>
           <div class="fields" id="hold-fields"></div>
           <div class="form-actions"><button class="primary" type="submit">应用岩点参数</button><button id="default-hold" type="button">恢复该岩点</button></div>
           <div id="hold-edit-note" role="status"></div>

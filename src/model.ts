@@ -37,6 +37,10 @@ export type ContactStyle = 'jug' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'ed
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
 export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[] };
+export type ContactCapacity = {
+  maxHandContacts?: number; maxFootContacts?: number; maxTotalContacts?: number;
+  allowMatch?: boolean; allowSwap?: boolean; footprint?: Partial<Record<'hand' | 'foot', Vec2>>;
+};
 export type Hold = {
   id: string;
   type: HoldType;
@@ -61,6 +65,7 @@ export type Hold = {
   hands: boolean;
   feet: boolean;
   match: boolean;
+  contactCapacity?: ContactCapacity;
   sculpted?: boolean;
   contactPatches?: { hand: readonly ContactPatch[]; foot: readonly ContactPatch[] };
   support?: { hand?: HoldSupport; foot?: HoldSupport & { mode?: Exclude<ForceMode, 'grip' | 'sloper'> } };
@@ -69,7 +74,7 @@ export type Hold = {
 };
 
 export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number;
-  readonly normal?: Vec3; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
+  readonly surfaceLocal?: Vec3; readonly normal?: Vec3; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
   readonly supportNormal?: Vec3; readonly allowedWorldDirections?: readonly Vec3[];
   readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number };

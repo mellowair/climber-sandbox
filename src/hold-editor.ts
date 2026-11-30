@@ -1,6 +1,8 @@
 import { v } from './math.ts';
+import { CONTACT_MANAGEMENT, contactCapacity } from './contact-management.ts';
 import { HOLD_SUPPORT } from './support-cone.ts';
 import type { Hold, HoldType } from './model.ts';
+import { LIMB_LABELS } from './simulation.ts';
 import type { Simulation } from './simulation.ts';
 
 const numeric = {
@@ -12,18 +14,31 @@ const numeric = {
   positionFalloff: ['位置衰减指数', .1, 8, .1], directionFalloff: ['方向衰减指数', .1, 8, .1],
   dirX: ['最佳方向 X', -1, 1, .01], dirY: ['最佳方向 Y', -1, 1, .01], dirZ: ['最佳方向 Z', -1, 1, .01],
   tolerance: ['方向容错 °', 1, 180, 1], friction: ['摩擦系数', 0, 3, .01], impact: ['动态冲击容忍度', .10, 3, .01],
+  maxHandContacts: ['最大手部接触', 0, 2, 1], maxFootContacts: ['最大脚部接触', 0, 2, 1],
+  maxTotalContacts: ['最大总接触', 0, 4, 1],
+  handX: ['手部占用半宽 · m', .005, .25, .001], handY: ['手部占用半高 · m', .005, .25, .001],
+  footX: ['脚部占用半宽 · m', .005, .25, .001], footY: ['脚部占用半高 · m', .005, .25, .001],
 } as const;
 const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Macro', 'Volume'];
 const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge', 'facet', 'rail', 'asymmetric'];
-const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许双手合点', palmPush: '允许掌推', onRoute: '当前线路' } as const;
+const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许并点', palmPush: '允许掌推', onRoute: '当前线路' } as const;
 type Flag = keyof typeof flags;
 
-export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
+export function mountHoldEditor(sim: Simulation, onChange: () => void) {
   const form = document.querySelector<HTMLFormElement>('#hold-form')!;
   const selector = document.querySelector<HTMLSelectElement>('#hold-select')!;
   const fields = document.querySelector<HTMLElement>('#hold-fields')!;
   const kind = document.querySelector<HTMLElement>('#hold-kind')!;
   const note = document.querySelector<HTMLElement>('#hold-edit-note')!;
+  const occupancy = document.querySelector<HTMLElement>('#hold-occupancy')!;
+  const refreshOccupancy = () => {
+    if (!form.closest('details')?.open) return;
+    const format = (n: number) => n.toFixed(3);
+    const content = sim.occupiedContacts(selector.value).map(({ limb, contact, footprint, mode }) =>
+      `${LIMB_LABELS[limb]} · ${mode} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(footprint.x)} × ${format(footprint.y)} m · ${Math.round(contact.quality * 100)}%`).join(' ｜ ');
+    const value = content || '当前无接触';
+    if (occupancy.textContent !== value) occupancy.textContent = value;
+  };
   const originals = structuredClone(sim.wall.holds);
   const makeLabel = (name: string, control: HTMLElement) => {
     const label = document.createElement('label');
@@ -55,6 +70,10 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
     makeLabel(label, node);
     return [id, node];
   })) as Record<Flag, HTMLInputElement>;
+  const allowSwap = document.createElement('input');
+  allowSwap.type = 'checkbox';
+  allowSwap.name = 'allowSwap';
+  makeLabel('允许同类换点', allowSwap);
   const flagsList = Object.keys(flags) as Flag[];
   for (const hold of sim.wall.holds) selector.add(new Option(hold.id, hold.id));
   const current = () => sim.wall.holds.find((hold) => hold.id === selector.value)!;
@@ -73,16 +92,22 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
     shape.value = hold.shape;
     if (panelSelect) { panelSelect.value = hold.wallRegion; limits(); }
     const { position, size, effective, preferredDirection } = hold;
+    const policy = contactCapacity(hold);
+    const { hand = CONTACT_MANAGEMENT.footprint.hand, foot = CONTACT_MANAGEMENT.footprint.foot } = policy.footprint ?? {};
     const values: Record<keyof typeof numeric, number> = {
       x: position.x, y: position.y, z: position.z, baseDepth: hold.baseDepth ?? 0,
       sizeX: size.x, sizeY: size.y, rotation: hold.rotationDeg,
       extentX: effective.x, extentY: effective.y, grip: hold.grip, foot: hold.step, edge: hold.edgeQuality, positionFalloff: hold.positionFalloff,
       directionFalloff: hold.directionFalloff, dirX: preferredDirection.x, dirY: preferredDirection.y, dirZ: preferredDirection.z,
       tolerance: hold.toleranceDeg, friction: hold.friction,
+      maxHandContacts: policy.maxHandContacts, maxFootContacts: policy.maxFootContacts, maxTotalContacts: policy.maxTotalContacts,
+      handX: hand.x, handY: hand.y, footX: foot.x, footY: foot.y,
       impact: Math.round(Number(hold.impactTolerance ?? hold.extensions.impactTolerance ?? HOLD_SUPPORT[hold.type].impact) * 100) / 100,
     };
     for (const key of Object.keys(values) as (keyof typeof numeric)[]) entry[key].value = String(values[key]);
     for (const key of flagsList) checks[key].checked = key === 'onRoute' ? hold.onRoute !== false : hold[key];
+    checks.match.checked = policy.allowMatch;
+    allowSwap.checked = policy.allowSwap;
     const patches = hold.contactPatches;
     kind.textContent = `${hold.type} · ${hold.wallRegion}${patches ? ` · 手区 ${patches.hand.length} / 脚区 ${patches.foot.length}` : ''}`;
   }
@@ -90,8 +115,9 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
   const apply = (patch: Partial<Hold>) => {
     if (sim.editHold(current().id, patch)) { fill(); onChange(); }
     note.textContent = sim.notice.text;
+    refreshOccupancy();
   };
-  selector.addEventListener('change', () => { note.textContent = ''; fill(); });
+  selector.addEventListener('change', () => { note.textContent = ''; fill(); refreshOccupancy(); });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     apply({
@@ -100,12 +126,16 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void): void {
       grip: n('grip'), step: n('foot'), edgeQuality: n('edge'), positionFalloff: n('positionFalloff'), directionFalloff: n('directionFalloff'),
       preferredDirection: v(n('dirX'), n('dirY'), n('dirZ')), toleranceDeg: n('tolerance'), friction: n('friction'),
       impactTolerance: n('impact'), hands: checks.hands.checked, feet: checks.feet.checked, match: checks.match.checked, palmPush: checks.palmPush.checked,
+      contactCapacity: { allowMatch: checks.match.checked, allowSwap: allowSwap.checked,
+        maxHandContacts: n('maxHandContacts'), maxFootContacts: n('maxFootContacts'), maxTotalContacts: n('maxTotalContacts'),
+        footprint: { hand: { x: n('handX'), y: n('handY') }, foot: { x: n('footX'), y: n('footY') } } },
       wallRegion: panelSelect?.value ?? current().wallRegion, onRoute: checks.onRoute.checked,
     });
   });
   document.querySelector<HTMLButtonElement>('#default-hold')!.addEventListener('click', () => {
     const original = originals.find((hold) => hold.id === current().id)!;
-    apply({ ...original, baseDepth: original.baseDepth ?? 0, impactTolerance: original.impactTolerance });
+    apply({ ...original, baseDepth: original.baseDepth ?? 0, impactTolerance: original.impactTolerance, contactCapacity: original.contactCapacity });
   });
   fill();
+  return refreshOccupancy;
 }

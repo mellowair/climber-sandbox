@@ -2,11 +2,14 @@ import type { Vec3 } from './math.ts';
 import type { Limb } from './model.ts';
 
 export type ClimbEvent = {
-  type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'fall' | 'finish' | 'land';
+  type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'impact' | 'foot-slip' | 'hand-slip' | 'fall' | 'finish' | 'land'
+    | 'ContactGood' | 'ContactPerfect' | 'HandMatch' | 'FootMatch' | 'HandSwap' | 'FootSwap';
   point: Vec3;
   limb?: Limb;
   holdId?: string;
   intensity?: number;
+  quality?: number;
+  otherLimb?: Limb;
   cause?: 'constraint' | 'load' | 'impact' | 'push';
 };
 

@@ -22,10 +22,12 @@ import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
 import type { RoutePreview3D, RouteView } from './route-preview.ts';
 import { LIMB_LABELS, Simulation } from './simulation.ts';
+import type { ContactFeedbackMode } from './contact-feedback.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { GYM_ROUTE } from './test-wall.ts';
 import { dynamicLab, DYNAMIC_LABS } from './dynamic-lab.ts';
+import { CONTACT_LAB } from './contact-lab.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
@@ -34,7 +36,8 @@ const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自
 
 const query = new URLSearchParams(location.search);
 const lab = query.get('lab');
-const sim = new Simulation(dynamicLab(lab) ?? GYM_ROUTE, { geometryOnly: true });
+const labRoute = lab === 'contacts' ? CONTACT_LAB : dynamicLab(lab);
+const sim = new Simulation(labRoute ?? GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
@@ -47,7 +50,7 @@ mute.addEventListener('click', () => {
 });
 sim.events.subscribe((event) => {
   sound.play(event);
-  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) renderer.feedback(event);
+  renderer.feedback(event, window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 });
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
@@ -82,7 +85,8 @@ const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
 const labSelect = get<HTMLSelectElement>('motion-lab');
 for (const candidate of DYNAMIC_LABS) labSelect.add(new Option(dynamicLab(candidate)!.label.replace('动态测试 · ', ''), candidate));
-labSelect.value = dynamicLab(lab) && lab ? lab : '';
+labSelect.add(new Option('并点与换点', 'contacts'));
+labSelect.value = labRoute && lab ? lab : '';
 labSelect.addEventListener('change', () => {
   const url = new URL(location.href);
   if (labSelect.value) url.searchParams.set('lab', labSelect.value);
@@ -318,6 +322,8 @@ function field(parent: HTMLElement, key: string, name: string, value: number, mi
 
 const cameraFields = get('camera-fields');
 const originalView = { ...renderer.view };
+const contactFeedbackMode = get<HTMLSelectElement>('contact-feedback-mode');
+contactFeedbackMode.addEventListener('change', () => renderer.setContactFeedback(contactFeedbackMode.value as ContactFeedbackMode));
 const projectionLabel = document.createElement('label');
 const projectionMode = document.createElement('select');
 projectionMode.name = 'projectionMode';
@@ -407,6 +413,7 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   };
   const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
   if (sim.reset(nextBody, nextAbilities)) {
+    renderer.resetTracking();
     input.clearTarget();
     hasStarted = false;
     setOverview(true);
@@ -420,13 +427,14 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   choosePreset('normal');
   for (const key of bodyKeys) bodies[key].value = String(DEFAULT_BODY[key]);
   sim.reset(DEFAULT_BODY, abilityPreset('normal'));
+  renderer.resetTracking();
   input.clearTarget();
   hasStarted = false;
   setOverview(true);
   text(get('profile-note'), '已恢复默认角色参数。');
 });
 
-mountHoldEditor(sim, () => {
+const refreshHoldOccupancy = mountHoldEditor(sim, () => {
   input.clearTarget();
   renderer.syncRoute(sim.holdVolumes, sim.wallPanels);
   routePreview?.syncHolds(sim.holdVolumes);
@@ -543,7 +551,9 @@ function updateInterface(aim: Preview | null, fps: number): void {
   }
   if (dialog.open) {
     text(debugNote, sim.notice.text);
-    refreshPoseDebug(fps); refreshSupportDebug();
+    refreshPoseDebug(fps);
+    refreshSupportDebug();
+    refreshHoldOccupancy();
   }
 }
 
