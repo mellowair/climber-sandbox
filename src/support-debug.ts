@@ -30,7 +30,7 @@ export function mountSupportDebug(sim: Simulation) {
     const name = document.createElement('th');
     name.scope = 'row';
     name.textContent = LIMB_LABELS[id];
-    const cells = Array.from({ length: 11 }, () => document.createElement('td'));
+    const cells = Array.from({ length: 12 }, () => document.createElement('td'));
     row.append(name, ...cells);
     table.append(row);
     const label = document.createElement('label');
@@ -65,6 +65,7 @@ export function mountSupportDebug(sim: Simulation) {
         [limb.capacity, limb.gripCapacity, limb.muscleCapacity].map(num).join(' / '),
         [limb.gripRatio, limb.muscleRatio, limb.ratio].map(percent).join(' / '),
         [limb.holdQuality, limb.positionQuality, limb.directionQuality].map(percent).join(' / '),
+        contact ? num(limb.fitFactor) : '—',
         cone ? cone.mode + ' · μ ' + num(cone.friction) : '—',
         cone ? vector(cone.surface) + ' ｜ ' + vector(cone.normal) : '—',
         vector(limb.actualDirection) + ' ｜ ' + vector(limb.preferredDirection),

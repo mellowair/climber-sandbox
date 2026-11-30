@@ -27,7 +27,8 @@ import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { GYM_ROUTE } from './test-wall.ts';
 import { dynamicLab, DYNAMIC_LABS } from './dynamic-lab.ts';
-import { CONTACT_LAB } from './contact-lab.ts';
+import { BODY_FIT_LAB, CONTACT_LAB } from './contact-lab.ts';
+import { BODY_PRESETS, bodyPreset, createBody } from './body-profile.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
@@ -36,7 +37,7 @@ const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自
 
 const query = new URLSearchParams(location.search);
 const lab = query.get('lab');
-const labRoute = lab === 'contacts' ? CONTACT_LAB : dynamicLab(lab);
+const labRoute = lab === 'contacts' ? CONTACT_LAB : lab === 'fit' ? BODY_FIT_LAB : dynamicLab(lab);
 const sim = new Simulation(labRoute ?? GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
@@ -86,6 +87,7 @@ const releaseAll = get<HTMLButtonElement>('release-all');
 const labSelect = get<HTMLSelectElement>('motion-lab');
 for (const candidate of DYNAMIC_LABS) labSelect.add(new Option(dynamicLab(candidate)!.label.replace('动态测试 · ', ''), candidate));
 labSelect.add(new Option('并点与换点', 'contacts'));
+labSelect.add(new Option('体型与岩点适配', 'fit'));
 labSelect.value = labRoute && lab ? lab : '';
 labSelect.addEventListener('change', () => {
   const url = new URL(location.href);
@@ -298,6 +300,10 @@ const abilityLabels: Record<Ability, string> = {
 };
 const bodyLabels: Record<keyof Body, [string, number, number, number]> = {
   heightCm: ['身高 cm', 125, 225, 1], armSpanCm: ['臂展 cm', 100, 245, 1], weightKg: ['体重 kg', 35, 155, 0.5],
+  shoulderWidthCm: ['肩宽 cm', 20, 65, .1], hipWidthCm: ['髋宽 cm', 12, 60, .1],
+  handLengthCm: ['手掌长度 cm', 5, 20, .1], handWidthCm: ['手掌宽度 cm', 4, 16, .1],
+  fingerLengthCm: ['手指长度 cm', 3, 14, .1], fingerWidthCm: ['手指宽度 cm', .6, 4, .05],
+  footLengthCm: ['脚掌长度 cm', 12, 38, .1], footWidthCm: ['脚掌宽度 cm', 5, 17, .1],
   legLengthCm: ['腿长 cm', 55, 140, 1], upperArmCm: ['上臂 cm', 19, 46, 0.5], forearmCm: ['前臂 cm', 18, 43, 0.5],
   thighCm: ['大腿 cm', 28, 62, 0.5], shinCm: ['小腿 cm', 25, 58, 0.5], shoulderRangeDeg: ['肩限位 °', 70, 172, 1],
   hipRangeDeg: ['髋限位 °', 65, 172, 1], elbowMinDeg: ['肘最小弯曲 °', 1, 30, 1], elbowMaxDeg: ['肘最大弯曲 °', 80, 172, 1],
@@ -405,6 +411,19 @@ const bodies = Object.fromEntries(bodyKeys.map((key) => {
   return [key, field(get('body-fields'), key, name, sim.body[key], min, max, step)];
 })) as Record<keyof Body, HTMLInputElement>;
 
+const bodySelection = get<HTMLSelectElement>('body-preset');
+for (const [id, label] of Object.entries(BODY_PRESETS)) bodySelection.add(new Option(label, id));
+function showBody(body: Body): void {
+  for (const key of bodyKeys) {
+    const input = bodies[key];
+    const step = Number(input.step), base = Number(input.min);
+    input.value = String(Number((base + Math.round((body[key] - base) / step) * step).toFixed(3)));
+  }
+}
+bodySelection.addEventListener('change', () => showBody(bodyPreset(bodySelection.value as keyof typeof BODY_PRESETS)));
+get('body-proportions').addEventListener('click', () => {
+  if (bodies.heightCm.validity.valid) showBody(createBody(bodies.heightCm.valueAsNumber));
+});
 get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const nextAbilities = {
@@ -425,7 +444,8 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
 get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   preset.value = 'normal';
   choosePreset('normal');
-  for (const key of bodyKeys) bodies[key].value = String(DEFAULT_BODY[key]);
+  bodySelection.value = 'standard';
+  showBody(DEFAULT_BODY);
   sim.reset(DEFAULT_BODY, abilityPreset('normal'));
   renderer.resetTracking();
   input.clearTarget();

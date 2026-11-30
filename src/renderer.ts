@@ -1,4 +1,6 @@
 import { Camera } from './camera.ts';
+import { DEFAULT_BODY } from './config.ts';
+import { pointOnFootprint } from './contact-fit.ts';
 import { ActorComposite } from './actor-composite.ts';
 import type { ActorPart } from './actor-composite.ts';
 import { ClimbDepth, LimbVisualMotion, pickVisibleHold, visibleFaces } from './climb-visibility.ts';
@@ -403,6 +405,20 @@ export class Renderer {
     }
     if (view.quality) ctx.drawImage(this.qualityLayer, 0, 0);
     if (view.contacts) {
+      for (const { contact, footprint, limb } of sim.occupiedContacts()) {
+        ctx.strokeStyle = LIMB_COLOR[limb];
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i = 0; i < 20; i++) {
+          const mark = pointOnFootprint(footprint, Math.PI * 2 * i / 20);
+          const point = add(contact.point, add(scale(contact.surfaceRight ?? v(1), mark.x), scale(contact.surfaceUp ?? v(0, 1), mark.y)));
+          const at = this.project(point);
+          if (!i) ctx.moveTo(at.x, at.y);
+          else ctx.lineTo(at.x, at.y);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
       const fixed = Object.values(sim.anchors()).map((point) => this.project(point));
       for (const [i, from] of fixed.entries()) {
         for (const to of fixed.slice(i + 1)) line(ctx, from, to, 1, '#507555');
@@ -728,7 +744,7 @@ export class Renderer {
   }
 
   private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number): void {
-    const { rig, holdVolumes: volumes } = sim;
+    const { rig, body, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
     const chest = this.project(rig.chest);
     const pelvis = this.project(rig.pelvis);
@@ -738,7 +754,8 @@ export class Renderer {
       const hand = isHand(id);
       attire[`${id}Upper`] = hand ? [9, '#b46849'] : [12, '#40595e'];
       attire[`${id}Lower`] = hand ? [8, '#cc9467'] : [9, '#567174'];
-      attire[`${id}End`] = hand ? [8, '#e6b580'] : [8, '#394e50'];
+      const width = hand ? body.handWidthCm / DEFAULT_BODY.handWidthCm : body.footWidthCm / DEFAULT_BODY.footWidthCm;
+      attire[`${id}End`] = [Math.max(4, Math.round(8 * width)), hand ? '#e6b580' : '#394e50'];
     }
     const order = [...LIMBS.map((id) => `${id}Upper`), ...LIMBS.map((id) => `${id}Lower`), 'torso', 'pelvis', 'head', ...LIMBS.map((id) => `${id}End`)];
     const contacts = LIMBS.map((id) => sim.limbs[id].contact?.style ?? '').join('/');
@@ -746,7 +763,9 @@ export class Renderer {
       const items = order.map((id, layer) => {
         const { start, end } = rig.bones[id];
         const tip = this.projectDepth(end);
-        const padding = this.skin[id] ? 48 : id === 'head' ? 25 : id === 'pelvis' || id === 'torso' ? 18 : 7;
+        const bodyWidth = id === 'torso' ? body.shoulderWidthCm / DEFAULT_BODY.shoulderWidthCm : body.hipWidthCm / DEFAULT_BODY.hipWidthCm;
+        const padding = this.skin[id] ? 48 : id === 'head' ? 25 : id === 'pelvis' || id === 'torso' ? 18 * bodyWidth
+          : Math.max(7, attire[id][0] * .5 + 3);
         const limb = LIMBS.find((limb) => id.startsWith(limb));
         return { id, limb, start: id === 'head' ? tip : this.projectDepth(start), end: tip, padding, layer: this.skin[id]?.layer ?? layer };
       }).sort((a,b) => a.layer - b.layer);
@@ -773,15 +792,17 @@ export class Renderer {
       const sprite = this.skin[id];
       if (sprite) { this.drawSprite(ctx, bone, sprite); return; }
       if (id === 'torso') {
-        line(ctx, pelvis, chest, 31, OUTLINE);
-        line(ctx, { x: pelvis.x, y: pelvis.y - 1 }, { x: chest.x, y: chest.y + 2 }, 26, '#a85e43');
-        line(ctx, { x: pelvis.x, y: pelvis.y - 8 }, { x: chest.x - 1, y: chest.y + 3 }, 19, '#c7875d');
+        const width = body.shoulderWidthCm / DEFAULT_BODY.shoulderWidthCm;
+        line(ctx, pelvis, chest, 31 * width, OUTLINE);
+        line(ctx, { x: pelvis.x, y: pelvis.y - 1 }, { x: chest.x, y: chest.y + 2 }, 26 * width, '#a85e43');
+        line(ctx, { x: pelvis.x, y: pelvis.y - 8 }, { x: chest.x - 1, y: chest.y + 3 }, 19 * width, '#c7875d');
         line(ctx, { x: pelvis.x - 8, y: pelvis.y - 3 }, { x: chest.x - 9, y: chest.y - 2 }, 3, '#475849');
         line(ctx, { x: pelvis.x + 8, y: pelvis.y - 3 }, { x: chest.x + 9, y: chest.y - 2 }, 3, '#475849');
       } else if (id === 'pelvis') {
-        pixelRect(ctx, pelvis.x - 16, pelvis.y - 4, 33, 14, OUTLINE);
-        pixelRect(ctx, pelvis.x - 14, pelvis.y - 2, 29, 9, '#446260');
-        pixelRect(ctx, pelvis.x - 14, pelvis.y - 1, 29, 2, '#dbb472');
+        const width = body.hipWidthCm / DEFAULT_BODY.hipWidthCm;
+        pixelRect(ctx, pelvis.x - 16 * width, pelvis.y - 4, 33 * width, 14, OUTLINE);
+        pixelRect(ctx, pelvis.x - 14 * width, pelvis.y - 2, 29 * width, 9, '#446260');
+        pixelRect(ctx, pelvis.x - 14 * width, pelvis.y - 1, 29 * width, 2, '#dbb472');
         pixelRect(ctx, pelvis.x + 2, pelvis.y + 3, 8, 8, '#b28251');
         pixelRect(ctx, pelvis.x + 3, pelvis.y + 3, 6, 2, '#e8bc72');
       } else if (id === 'head') {

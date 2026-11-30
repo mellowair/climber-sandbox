@@ -1,4 +1,4 @@
-# 攀岩核心系统设计 V0.3.1
+# 攀岩核心系统设计 V0.3.2
 
 ## 数据流
 
@@ -93,11 +93,18 @@ Power A 松开爆发键时执行。方案 B 点按爆发键后由肢体键蓄力
 
 ## 同点接触与反馈
 
-- `contact-management.ts` 根据 `Hold.contactCapacity` 计算总容量、手脚配额、并点开关、同类换点开关和占用半径。旧 `match` 字段提供并点默认值。可用区域仍由 `contactPatches` 定义。`Simulation.occupiedContacts(holdId)` 从当前四个锚点派生记录，包括肢体、实际世界点、使用方式、占用范围和位置质量。
+- `contact-management.ts` 根据 `Hold.contactCapacity` 计算总容量、手脚配额、并点开关、同类换点开关和标准占用半径。旧 `match` 字段提供并点默认值。可用区域仍由 `contactPatches` 定义。`Simulation.occupiedContacts(holdId)` 从当前四个锚点派生记录，包括肢体、实际世界点、使用方式、占用范围和位置质量。
 - 静态接触在松手贴合时确认，脚手经过目标时只显示候选。动态接触走既有的末端扫掠和冲击判定。两者先生成接触方案、校验新末端与其余锚点，再校验同类旧肢体的退让路径。若剩余容量或不同类别的空间冲突仍存在，拒绝落点。冲击已预判只会短时挂住时，动态换点保留旧接触。
 - 事务提交同时释放旧支点和绑定新支点，立即更新骨架、全身重心和负荷快照，再发布事件。被替换肢体按当前姿态离开，不会自动寻找别的岩点。旧单墙同步夹具仍使用并点与占用规则。
 - `contact-feedback.ts` 仅在有效接触提交或微调确认后根据实际位置给出等级。`ContactGood`、`ContactPerfect`、`HandMatch`、`FootMatch`、`HandSwap`、`FootSwap` 经过现有 `ClimbEvents` 分发，接触相关事件携带世界坐标、岩点与肢体，换点另附被替换肢体。音效可日后订阅。
 - Canvas 每次绘制重新投影反馈世界锚点，使用同一摄像机与缩放。开发者面板可只显示光圈或文字。系统的减少动态效果选项会保留静态标记并去掉粒子与扩散动画。
+
+## 身体尺寸与岩点适配
+
+- `createBody(heightCm, overrides)` 生成身体比例并接受独立字段。旧配置可直接交给 `Simulation.reset(Partial<Body>)` 补齐。肩宽和髋宽参与肢体根节点，掌、指及足长度参与末端链段，手脚宽度用于接触及像素部件。开发者面板的体型预设与能力预设独立。
+- `contact-fit.ts` 从掌指、鞋尺寸、实际接触面、腕踝方向和手脚使用方式生成 `ContactPlacement`。接触候选先估算姿态，提交前用解算后的腕踝重新验证。成功后锁定实际接触点与朝向，换点或重抓才重新计算。碰撞补查使用同一岩点的近端接触末段。
+- `Hold.fitGeometry` 提供米制的开口、边缘、捏宽及踩踏尺寸。单个 `ContactPatch.fit` 可覆盖岩点默认值。Sloper 曲率为无量纲代理。Toe、SideEdge 与 Sole 共用配置接口，夹持和逐指受力可扩展。
+- `Simulation.occupiedContacts` 读取固定位置、占用轴、朝向、深度和 K_fit。`SupportSnapshot.limbs[id].fitFactor` 单独输出几何适配。`inspectContactSpace` 仅用于面板，根据当前姿态按网格估算剩余范围与并点可行性。正式输入沿用摇杆和 Power，接触反馈条件沿用 K_position。
 
 ## 调试与第四阶段 B 数据接口
 

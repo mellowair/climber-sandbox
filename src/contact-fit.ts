@@ -1,0 +1,141 @@
+import { DEFAULT_BODY } from './config.ts';
+import { clamp, clamp01, dot, length, scale, sub, unit, v } from './math.ts';
+import type { Vec2, Vec3 } from './math.ts';
+import { isHand } from './model.ts';
+import type { Body, Contact, ContactFitGeometry, ContactFootprint, ContactPlacement, ContactStyle, Limb } from './model.ts';
+import { positionInContactRegion } from './holds.ts';
+
+export const CONTACT_FIT = {
+  footprint: { hand: { x: .034, y: .027 }, foot: { x: .031, y: .026 } },
+  engagedRadius: .46, engagedSamples: 8, minimumSamples: 3, minimumFit: .46, comfortable: .78,
+  nominalDepth: .020,
+};
+
+function styleOf(limb: Limb, contact: Contact): ContactStyle {
+  if (!isHand(limb)) return contact.style === 'sole' || contact.style === 'sideEdge' || contact.style === 'palm' ? contact.style : 'toe';
+  if (contact.style) return contact.style;
+  switch (contact.hold.type) {
+    case 'Jug': return 'jug';
+    case 'Crimp': return 'crimp';
+    case 'Sloper': case 'Macro': return 'sloper';
+    case 'Pinch': return 'pinch';
+    case 'Pocket': return 'pocket';
+    case 'Edge': return 'edge';
+    default: return 'palm';
+  }
+}
+
+function footprintFor(limb: Limb, contact: Contact, body: Body, mode: ContactStyle, angle: number): ContactFootprint {
+  const hand = isHand(limb);
+  const kind = hand ? 'hand' : 'foot';
+  const base = contact.hold.contactCapacity?.footprint?.[kind] ?? CONTACT_FIT.footprint[kind];
+  const measure = (key: keyof Body) => body[key] / DEFAULT_BODY[key];
+  let x = base.x, y = base.y;
+  let depth = CONTACT_FIT.nominalDepth;
+  if (hand) {
+    const fingers = mode === 'crimp' || mode === 'pocket' || mode === 'edge';
+    x *= fingers ? measure('fingerWidthCm') * (mode === 'pocket' ? .59 : .94) : measure('handWidthCm');
+    y *= fingers ? measure('fingerLengthCm') * (mode === 'pocket' ? .64 : .72) : measure('handLengthCm');
+    if (mode === 'sloper' || mode === 'palm') { x *= 1.08; y *= 1.37; }
+    if (mode === 'pinch') { x *= 1.06; y *= .92; }
+    depth *= fingers ? measure('fingerWidthCm') : measure('handWidthCm');
+  } else {
+    const sole = mode === 'sole' || mode === 'palm';
+    x *= measure('footWidthCm') * (sole ? 1.40 : mode === 'sideEdge' ? .68 : 1);
+    y *= measure('footLengthCm') * (sole ? 2.70 : mode === 'sideEdge' ? 1.63 : 1);
+    depth *= measure('footWidthCm') * (sole ? 1.25 : .86);
+  }
+  return { x, y, angle, depth, mode };
+}
+
+export function pointOnFootprint(footprint: ContactFootprint, phase: number): Vec2 {
+  const along = Math.cos(phase) * footprint.y;
+  const across = Math.sin(phase) * footprint.x;
+  const c = Math.cos(footprint.angle), s = Math.sin(footprint.angle);
+  return { x: along * c - across * s, y: along * s + across * c };
+}
+
+function holdsFootprint(contact: Contact, footprint: ContactFootprint): boolean {
+  if (!contact.surfaceLocal || !contact.region) return true;
+  const center = contact.surfaceLocal;
+  if (!positionInContactRegion(contact, center)) return false;
+  let within = 0;
+  for (let i = 0; i < CONTACT_FIT.engagedSamples; i++) {
+    const p = pointOnFootprint(footprint, i * 2 * Math.PI / CONTACT_FIT.engagedSamples);
+    if (positionInContactRegion(contact, { x: center.x + p.x * CONTACT_FIT.engagedRadius, y: center.y + p.y * CONTACT_FIT.engagedRadius })) within++;
+  }
+  return within >= CONTACT_FIT.minimumSamples;
+}
+
+function geometricFit(limb: Limb, contact: Contact, body: Body, footprint: ContactFootprint): number {
+  const { hold, region } = contact;
+  const configured: ContactFitGeometry = { ...hold.fitGeometry, ...contact.fitGeometry };
+  const width = 2 * (region?.radius.x ?? hold.effective.x);
+  const height = 2 * (region?.radius.y ?? hold.effective.y);
+  const depth = hold.position.z - (hold.baseDepth ?? 0);
+  const handWidth = body.handWidthCm / 100, palm = body.handLengthCm / 100;
+  const finger = body.fingerWidthCm / 100, reach = body.fingerLengthCm / 100;
+  const fit = (need: number, space: number, comfortable = CONTACT_FIT.comfortable) => {
+    if (!(space > 0) || need > space + 1e-8) return 0;
+    return 1 - (1 - CONTACT_FIT.minimumFit) * clamp01((need / space - comfortable) / (1 - comfortable));
+  };
+  if (!isHand(limb)) {
+    const angle = footprint.angle;
+    const cross = 2 * Math.hypot(footprint.x * Math.sin(angle), footprint.y * Math.cos(angle)) * .66;
+    const along = 2 * Math.hypot(footprint.x * Math.cos(angle), footprint.y * Math.sin(angle)) * .45;
+    const press = footprint.mode === 'sole' || footprint.mode === 'palm';
+    return Math.min(fit(cross, configured.treadWidth ?? Math.max(width, .065)),
+      fit(along, configured.treadDepth ?? Math.max(height, press ? .035 : .045)));
+  }
+  switch (footprint.mode) {
+    case 'jug': return Math.min(fit(.62 * handWidth + .30 * finger, configured.openingWidth ?? Math.max(.082, width * 1.30)),
+      fit(.22 * palm, configured.openingDepth ?? Math.max(.042, depth * .62)));
+    case 'edge': case 'crimp': return Math.min(fit(1.5 * finger, configured.edgeWidth ?? Math.max(.049, width)),
+      fit(.46 * finger, configured.edgeDepth ?? Math.max(.014, Math.min(depth * .34, height * .50))));
+    case 'pinch': return fit(configured.pinchWidth ?? hold.size.x * 1.12, handWidth * 1.18 + reach * .95);
+    case 'pocket': return Math.min(fit(1.14 * finger, configured.openingWidth ?? Math.max(.029, width * .66)),
+      fit(configured.openingDepth ?? clamp(depth * .25, .018, .036), reach * .86));
+    case 'sloper': case 'palm': {
+      const alignment = Math.abs(Math.sin(footprint.angle));
+      const curved = configured.curvature ?? (hold.type === 'Sloper' ? .40 : .22);
+      const patch = Math.min(width, height) * .35 + palm * .40 + handWidth * .30;
+      return fit(curved * (.24 - alignment * .04), patch, .80);
+    }
+    default: return 1;
+  }
+}
+
+export function contactPlacement(limb: Limb, contact: Contact, body: Body, approach = v(0, 1)): ContactPlacement {
+  const right = contact.surfaceRight ?? v(1);
+  const up = contact.surfaceUp ?? contact.wallUp ?? v(0, 1);
+  const normal = contact.normal ?? contact.wallNormal ?? v(0, 0, 1);
+  const heading = unit(approach);
+  const tangent = sub(heading, scale(normal, dot(normal, heading)));
+  const x = dot(tangent, right), y = dot(tangent, up);
+  const angle = Math.hypot(x, y) >= .06 ? Math.atan2(y, x) : Math.PI * .5;
+  const footprint = footprintFor(limb, contact, body, styleOf(limb, contact), angle);
+  if (!holdsFootprint(contact, footprint)) return { footprint, fit: 0, reason: 'region' };
+  const factor = geometricFit(limb, contact, body, footprint);
+  return factor > 0 ? { footprint, fit: factor } : { footprint, fit: 0, reason: 'geometry' };
+}
+
+export function placeContact(limb: Limb, contact: Contact, body: Body, approach: Vec3): Contact {
+  return { ...contact, placement: contactPlacement(limb, contact, body, approach) };
+}
+
+export function contactSpaceOverlaps(first: Contact, a: ContactFootprint, second: Contact, b: ContactFootprint): boolean {
+  const difference = first.surfaceLocal && second.surfaceLocal
+    ? v(first.surfaceLocal.x - second.surfaceLocal.x, first.surfaceLocal.y - second.surfaceLocal.y, first.surfaceLocal.z - second.surfaceLocal.z)
+    : v(first.point.x - second.point.x, first.point.y - second.point.y, first.point.z - second.point.z);
+  if (length(difference) < .001) return true;
+  const depths = Math.abs(difference.z) / (a.depth + b.depth);
+  if (depths >= 1) return false;
+  const crossSection = Math.sqrt(1 - depths ** 2);
+  const support = (footprint: ContactFootprint, axis: number) =>
+    Math.hypot(footprint.y * Math.cos(axis - footprint.angle), footprint.x * Math.sin(axis - footprint.angle));
+  const center = Math.atan2(difference.y, difference.x);
+  const angles = [center, a.angle, b.angle, a.angle + Math.PI / 2, b.angle + Math.PI / 2,
+    ...Array.from({ length: 8 }, (_, i) => i * Math.PI / 8)];
+  return angles.every((angle) => Math.abs(difference.x * Math.cos(angle) + difference.y * Math.sin(angle))
+    < (support(a, angle) + support(b, angle)) * crossSection - 1e-8);
+}

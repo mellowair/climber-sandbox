@@ -22,7 +22,7 @@ export const SUPPORT = {
 export type SupportState = 'Stable' | 'Overloaded' | 'Unstable' | 'Detached';
 export type SupportLimb = LimbLoad & {
   gripCapacity: number; muscleCapacity: number; gripRatio: number; muscleRatio: number; hardCapacity: number;
-  baseStrength: number; baseGrip: number; cone: SupportCone | null;
+  baseStrength: number; baseGrip: number; fitFactor: number; cone: SupportCone | null;
 };
 export type SupportSnapshot = LoadSnapshot & {
   limbs: LimbMap<SupportLimb>; core: { demand: number; capacity: number; ratio: number };
@@ -81,10 +81,11 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const { muscle, jointFactor } = postureEffort(rig, id, !!contact, profile.body.Coordination, body.weightKg);
     const quality = contact?.quality ?? 0;
     const muscleCapacity = baseStrength * jointFactor * fatigueFactor;
-    const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * (anchor?.strength ?? 1);
+    const fitFactor = contact?.placement?.fit ?? (contact ? 1 : 0);
+    const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * fitFactor * (anchor?.strength ?? 1);
     const impactBase = hold?.impactTolerance ?? hold?.extensions.impactTolerance ?? defaults?.impact ?? 1;
     const impactTolerance = typeof impactBase === 'number' && Number.isFinite(impactBase) ? clamp(impactBase, .1, 3) : 1;
-    return { cone, contact, baseStrength, baseGrip, jointFactor, holdQuality, fatigueFactor, muscle, muscleCapacity, gripUnscaled, impactTolerance };
+    return { cone, contact, baseStrength, baseGrip, fitFactor, jointFactor, holdQuality, fatigueFactor, muscle, muscleCapacity, gripUnscaled, impactTolerance };
   });
   const abilityLimit = (id: Limb, ray: Vec3, impact = false) => {
     const b = bases[id];

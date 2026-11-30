@@ -1,7 +1,9 @@
 import { v } from './math.ts';
-import { CONTACT_MANAGEMENT, contactCapacity } from './contact-management.ts';
+import { contactCapacity, contactConflictText } from './contact-management.ts';
+import { CONTACT_FIT } from './contact-fit.ts';
+import { inspectContactSpace } from './contact-space.ts';
 import { HOLD_SUPPORT } from './support-cone.ts';
-import type { Hold, HoldType } from './model.ts';
+import type { Hold, HoldType, Limb } from './model.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { Simulation } from './simulation.ts';
 
@@ -16,8 +18,8 @@ const numeric = {
   tolerance: ['方向容错 °', 1, 180, 1], friction: ['摩擦系数', 0, 3, .01], impact: ['动态冲击容忍度', .10, 3, .01],
   maxHandContacts: ['最大手部接触', 0, 2, 1], maxFootContacts: ['最大脚部接触', 0, 2, 1],
   maxTotalContacts: ['最大总接触', 0, 4, 1],
-  handX: ['手部占用半宽 · m', .005, .25, .001], handY: ['手部占用半高 · m', .005, .25, .001],
-  footX: ['脚部占用半宽 · m', .005, .25, .001], footY: ['脚部占用半高 · m', .005, .25, .001],
+  handX: ['标准手部占用半宽 · m', .005, .25, .001], handY: ['标准手部占用半长 · m', .005, .25, .001],
+  footX: ['标准脚部占用半宽 · m', .005, .25, .001], footY: ['标准脚部占用半长 · m', .005, .25, .001],
 } as const;
 const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Macro', 'Volume'];
 const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge', 'facet', 'rail', 'asymmetric'];
@@ -31,11 +33,30 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
   const kind = document.querySelector<HTMLElement>('#hold-kind')!;
   const note = document.querySelector<HTMLElement>('#hold-edit-note')!;
   const occupancy = document.querySelector<HTMLElement>('#hold-occupancy')!;
+  const space = document.querySelector<HTMLElement>('#hold-space')!;
+  const activeLimb = document.querySelector<HTMLSelectElement>('#debug-limb')!;
+  let sampled: { rig: Simulation['rig']; volume: Simulation['holdVolumes'][number]; limb: Limb; report: ReturnType<typeof inspectContactSpace> } | undefined;
   const refreshOccupancy = () => {
     if (!form.closest('details')?.open) return;
     const format = (n: number) => n.toFixed(3);
-    const content = sim.occupiedContacts(selector.value).map(({ limb, contact, footprint, mode }) =>
-      `${LIMB_LABELS[limb]} · ${mode} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(footprint.x)} × ${format(footprint.y)} m · ${Math.round(contact.quality * 100)}%`).join(' ｜ ');
+    const occupied = sim.occupiedContacts(selector.value);
+    const limb = activeLimb.value as Limb;
+    const volume = sim.holdVolumes.find(({ id }) => id === selector.value);
+    if (volume && limb && (sampled?.rig !== sim.rig || sampled?.volume !== volume || sampled?.limb !== limb)) {
+      sampled = { rig: sim.rig, volume, limb, report: inspectContactSpace(volume, limb, sim.body, sim.rig.limbs[limb].wrist, occupied) };
+    }
+    if (sampled) {
+      const { area, remaining, matches, swaps, maxFit, conflicts } = sampled.report;
+      const hasPeer = occupied.some((item) => item.limb !== limb);
+      const status = hasPeer ? matches ? '可并点' : swaps ? '部分位置可换点' : '不能并点' : '无其他肢体占用';
+      const last = sim.lastContactConflict ? contactConflictText[sim.lastContactConflict] : '';
+      const frequent = (Object.keys(conflicts) as (keyof typeof conflicts)[]).sort((a, b) => conflicts[b]! - conflicts[a]!)[0];
+      const issue = last ? '最近尝试 · ' + last : frequent ? '常见限制 · ' + contactConflictText[frequent] : '';
+      const value = `${LIMB_LABELS[limb]} · 剩余有效空间约 ${(remaining * 10000).toFixed(1)} / ${(area * 10000).toFixed(1)} cm² · ${status} · K_fit 上限 ${maxFit.toFixed(2)}${issue ? ' · ' + issue : ''}`;
+      if (space.textContent !== value) space.textContent = value;
+    }
+    const content = occupied.map(({ limb, contact, footprint, fit, mode }) =>
+      `${LIMB_LABELS[limb]} · ${mode} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(footprint.x)} × ${format(footprint.y)} m / ${Math.round(footprint.angle * 180 / Math.PI)}° · 位置 ${Math.round(contact.quality * 100)}% · K_fit ${fit.toFixed(2)}`).join(' ｜ ');
     const value = content || '当前无接触';
     if (occupancy.textContent !== value) occupancy.textContent = value;
   };
@@ -93,7 +114,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
     if (panelSelect) { panelSelect.value = hold.wallRegion; limits(); }
     const { position, size, effective, preferredDirection } = hold;
     const policy = contactCapacity(hold);
-    const { hand = CONTACT_MANAGEMENT.footprint.hand, foot = CONTACT_MANAGEMENT.footprint.foot } = policy.footprint ?? {};
+    const { hand = CONTACT_FIT.footprint.hand, foot = CONTACT_FIT.footprint.foot } = policy.footprint ?? {};
     const values: Record<keyof typeof numeric, number> = {
       x: position.x, y: position.y, z: position.z, baseDepth: hold.baseDepth ?? 0,
       sizeX: size.x, sizeY: size.y, rotation: hold.rotationDeg,

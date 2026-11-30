@@ -36,20 +36,23 @@ export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb,
   const hand = isHand(id);
   const sign = side(id);
   const { right, up, size } = bodyFrame;
-  const spread = hand ? RIG.shoulderHalf : RIG.hipHalf;
-  const anchor = add(hand ? bodyFrame.chest : bodyFrame.pelvis, scale(right, sign * spread * size));
-  const lengthScale = hand
-    ? (body.armSpanCm / 100 - 2 * RIG.shoulderHalf * size) / (DEFAULT_BODY.armSpanCm / 100 - 2 * RIG.shoulderHalf)
-    : body.legLengthCm / DEFAULT_BODY.legLengthCm;
-  const lengths = (hand
-    ? [body.upperArmCm / 100, body.forearmCm / 100, RIG.palm]
-    : [body.thighCm / 100, body.shinCm / 100, RIG.foot]) as [number, number, number];
+  const spread = (hand ? body.shoulderWidthCm : body.hipWidthCm) / 200;
+  const anchor = add(hand ? bodyFrame.chest : bodyFrame.pelvis, scale(right, sign * spread));
+  const spanChange = ((body.armSpanCm - body.shoulderWidthCm) - (DEFAULT_BODY.armSpanCm - DEFAULT_BODY.shoulderWidthCm) * size) / 200;
+  const legChange = (body.legLengthCm - DEFAULT_BODY.legLengthCm * size) / 100;
+  const adjustment = hand ? spanChange : legChange;
+  const palmScale = .72 * body.handLengthCm / DEFAULT_BODY.handLengthCm + .28 * body.fingerLengthCm / DEFAULT_BODY.fingerLengthCm;
+  const lengths: [number, number, number] = [
+    Math.max(.08, (hand ? body.upperArmCm : body.thighCm) / 100 + adjustment * .52),
+    Math.max(.08, (hand ? body.forearmCm : body.shinCm) / 100 + adjustment * .48),
+    hand ? RIG.palm * palmScale : RIG.foot * body.footLengthCm / DEFAULT_BODY.footLengthCm,
+  ];
   const flexibility = 1 + (abilities.Flexibility - RIG.flexibilityNeutral) * RIG.flexibilityRange / 40;
   const minFlex = rad(hand ? body.elbowMinDeg : body.kneeMinDeg);
   const maxFlex = Math.max(minFlex + rad(1), rad(clamp(hand ? body.elbowMaxDeg : body.kneeMaxDeg, 35, 172) * flexibility));
   const outward = scale(right, sign);
   return {
-    anchor, lengths: lengths.map((n) => n * Math.max(0.28, lengthScale)) as [number, number, number],
+    anchor, lengths,
     bend: add(scale(outward, hand ? 0.94 : 0.79), add(scale(up, hand ? -0.17 : 0.22), v(0, 0, hand ? 0.44 : 0.66))),
     rest: unit(add(scale(outward, 0.56), scale(up, hand ? 0.83 : -0.83))),
     minFlex, maxFlex: Math.min(rad(175), maxFlex), baseLimit: Math.min(rad(178), rad(hand ? body.shoulderRangeDeg : body.hipRangeDeg) * flexibility),

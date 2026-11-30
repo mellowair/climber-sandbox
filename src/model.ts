@@ -20,6 +20,14 @@ export type Body = {
   armSpanCm: number;
   weightKg: number;
   legLengthCm: number;
+  shoulderWidthCm: number;
+  hipWidthCm: number;
+  handLengthCm: number;
+  handWidthCm: number;
+  fingerLengthCm: number;
+  fingerWidthCm: number;
+  footLengthCm: number;
+  footWidthCm: number;
   upperArmCm: number;
   forearmCm: number;
   thighCm: number;
@@ -33,10 +41,17 @@ export type Body = {
 };
 
 export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Macro' | 'Volume';
-export type ContactStyle = 'jug' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'edge' | 'toe' | 'palm';
+export type ContactStyle = 'jug' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'edge' | 'toe' | 'sideEdge' | 'sole' | 'palm';
+export type ContactFitGeometry = {
+  openingWidth?: number; openingDepth?: number; edgeWidth?: number; edgeDepth?: number;
+  pinchWidth?: number; curvature?: number; treadWidth?: number; treadDepth?: number;
+};
+export type ContactRegion = { center: Vec2; radius: Vec2; shape: 'ellipse' | 'hold' };
+export type ContactFootprint = { x: number; y: number; depth: number; angle: number; mode: ContactStyle };
+export type ContactPlacement = { footprint: ContactFootprint; fit: number; reason?: 'region' | 'geometry' };
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
-export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[] };
+export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry };
 export type ContactCapacity = {
   maxHandContacts?: number; maxFootContacts?: number; maxTotalContacts?: number;
   allowMatch?: boolean; allowSwap?: boolean; footprint?: Partial<Record<'hand' | 'foot', Vec2>>;
@@ -66,6 +81,7 @@ export type Hold = {
   feet: boolean;
   match: boolean;
   contactCapacity?: ContactCapacity;
+  fitGeometry?: ContactFitGeometry;
   sculpted?: boolean;
   contactPatches?: { hand: readonly ContactPatch[]; foot: readonly ContactPatch[] };
   support?: { hand?: HoldSupport; foot?: HoldSupport & { mode?: Exclude<ForceMode, 'grip' | 'sloper'> } };
@@ -74,7 +90,9 @@ export type Hold = {
 };
 
 export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number;
-  readonly surfaceLocal?: Vec3; readonly normal?: Vec3; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
+  readonly surfaceLocal?: Vec3; readonly normal?: Vec3;
+  readonly surfaceRight?: Vec3; readonly surfaceUp?: Vec3;
+  readonly region?: ContactRegion; readonly fitGeometry?: ContactFitGeometry; readonly placement?: ContactPlacement; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
   readonly supportNormal?: Vec3; readonly allowedWorldDirections?: readonly Vec3[];
   readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number };

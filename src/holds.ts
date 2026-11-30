@@ -1,7 +1,7 @@
 import { clamp, clamp01, distance, rad, rotateZ, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand } from './model.ts';
-import type { Contact, ContactPatch, Hold, Limb } from './model.ts';
+import type { Contact, ContactFitGeometry, ContactPatch, ContactRegion, Hold, Limb } from './model.ts';
 import { holdSurfaceAt, pointInHoldFace } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
 
@@ -34,7 +34,7 @@ export function panelContact(volume: HoldVolume, point: Vec2, limb?: Limb): Cont
     return panel?.vector(rotated) ?? rotated;
   };
   return { hold, ...sample, point: panel?.at(top.point) ?? top.point, normal: top.normal,
-    surfaceLocal: v(local.x, local.y, top.point.z),
+    surfaceLocal: v(local.x, local.y, top.point.z), surfaceRight: worldVector(v(1)), surfaceUp: worldVector(v(0, 1)),
     wallNormal: panel?.normal, wallUp: panel?.up,
     supportNormal: support && support.normal ? worldVector(support.normal) : undefined,
     allowedWorldDirections: support ? support.directions?.map(worldVector) : undefined,
@@ -57,18 +57,28 @@ export function contactsAtWorld(volumes: readonly HoldVolume[], limb: Limb, poin
   return candidates.sort((a, b) => distance(a.point, point) - distance(b.point, point));
 }
 
-function contactQuality(hold: Hold, world: Vec2, limb?: Limb): { quality: number; style?: ContactPatch['style'] } | null {
+type ContactSample = { quality: number; region: ContactRegion; style?: ContactPatch['style']; fitGeometry?: ContactFitGeometry };
+
+export function positionInContactRegion(contact: Contact, local: Vec2): boolean {
+  if (!pointInHoldFace(contact.hold, local)) return false;
+  const region = contact.region;
+  if (!region) return true;
+  if (region.shape === 'hold') return boundary(contact.hold, local) <= 1 + 1e-8;
+  return Math.hypot((local.x - region.center.x) / region.radius.x, (local.y - region.center.y) / region.radius.y) <= 1 + 1e-8;
+}
+
+function contactQuality(hold: Hold, world: Vec2, limb?: Limb): ContactSample | null {
   const local = localPoint(hold, world);
   if (!pointInHoldFace(hold, local)) return null;
   const { contactPatches } = hold;
   if (contactPatches) {
     const patches = limb ? (isHand(limb) ? contactPatches.hand : contactPatches.foot) : [...contactPatches.hand, ...contactPatches.foot];
-    let best: { quality: number; style: ContactPatch['style'] } | null = null;
-    for (const { center, radius, style, best: sweet } of patches) {
+    let best: ContactSample | null = null;
+    for (const { center, radius, style, best: sweet, fit } of patches) {
       if (Math.hypot((local.x - center.x) / radius.x, (local.y - center.y) / radius.y) > 1 + 1e-8) continue;
       const spread = Math.min(...(sweet?.length ? sweet : [center]).map((p) => Math.hypot((local.x - p.x) / radius.x, (local.y - p.y) / radius.y)));
       const quality = Math.max(hold.edgeQuality, clamp01(1 - spread ** hold.positionFalloff));
-      if (best === null || quality > best.quality) best = { quality, style };
+      if (best === null || quality > best.quality) best = { quality, style, region: { center, radius, shape: 'ellipse' }, fitGeometry: fit };
     }
     return best;
   }
@@ -76,7 +86,8 @@ function contactQuality(hold: Hold, world: Vec2, limb?: Limb): { quality: number
   const spots = hold.sweetSpots.length ? hold.sweetSpots : [{ x: 0, y: 0 }];
   const normalizedDistance = Math.min(...spots.map((p) => Math.hypot((local.x - p.x) / hold.effective.x, (local.y - p.y) / hold.effective.y)));
   const decline = Math.pow(normalizedDistance, hold.positionFalloff);
-  return { quality: Math.max(hold.edgeQuality, clamp01(1 - decline)) };
+  return { quality: Math.max(hold.edgeQuality, clamp01(1 - decline)),
+    region: { center: v(), radius: hold.effective, shape: 'hold' } };
 }
 
 export function positionQuality(hold: Hold, point: Vec2, limb?: Limb): number | null {
@@ -122,10 +133,11 @@ export function contactsAt(holds: readonly Hold[], limb: Limb, point: Vec2): Con
   const candidates: Contact[] = [];
   for (const hold of holds) {
     if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet)) continue;
-    const quality = positionQuality(hold, point, limb);
+    const sample = contactQuality(hold, point, limb);
     const local = localPoint(hold, point);
-    if (quality !== null) candidates.push({ hold, point: v(point.x, point.y, hold.position.z), quality,
-      surfaceLocal: v(local.x, local.y, hold.position.z) });
+    const angle = rad(hold.rotationDeg);
+    if (sample) candidates.push({ ...sample, hold, point: v(point.x, point.y, hold.position.z),
+      surfaceLocal: v(local.x, local.y, hold.position.z), surfaceRight: rotateZ(v(1), angle), surfaceUp: rotateZ(v(0, 1), angle) });
   }
   return candidates.sort((a, b) => Math.hypot(a.hold.position.x - point.x, a.hold.position.y - point.y) - Math.hypot(b.hold.position.x - point.x, b.hold.position.y - point.y));
 }

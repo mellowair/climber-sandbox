@@ -121,7 +121,7 @@
         <div class="physics-metrics" id="support-metrics"></div>
         <div class="force-scroll" tabindex="0" aria-label="四肢受力明细，可横向滚动"><table>
           <thead><tr><th>肢体</th><th>状态 / 岩点</th><th>受力 XYZ · U</th><th>外部 / 肌肉 · U</th><th>基础力量 / 指力 · U</th>
-            <th>有效 / 接触 / 肌肉 · U</th><th>接触 / 肌肉 / 综合负荷率</th><th>岩点 / 位置 / 方向质量</th>
+            <th>有效 / 接触 / 肌肉 · U</th><th>接触 / 肌肉 / 综合负荷率</th><th>岩点 / 位置 / 方向质量</th><th>几何适配 K_fit</th>
             <th>模式与摩擦</th><th>表面 / 支撑法向</th><th>实际 / 最佳方向</th><th>允许支撑方向</th></tr></thead>
           <tbody id="support-rows"></tbody>
         </table></div>
@@ -150,7 +150,11 @@
           <div><h3>全身能力</h3><div class="form-actions"><label for="ability-preset">测试预设</label><select id="ability-preset"></select></div>
             <div id="ability-fields" class="fields"></div></div>
           <div id="limb-ability-fields"></div>
-          <div><h3>身体参数</h3><div id="body-fields" class="fields"></div></div>
+          <div><h3>身体参数</h3>
+            <div class="form-actions"><label for="body-preset">体型预设</label><select id="body-preset"></select>
+              <button id="body-proportions" type="button">按身高生成比例</button></div>
+            <div id="body-fields" class="fields"></div>
+          </div>
           <div class="form-actions"><button class="primary" type="submit">应用并重置姿态</button><button id="default-profile" type="button">恢复默认参数</button></div>
           <div id="profile-note" role="status"></div>
         </form>
@@ -160,6 +164,7 @@
         <form id="hold-form">
           <div class="hold-picker"><label for="hold-select">编辑岩点</label><select id="hold-select"></select><strong id="hold-kind"></strong></div>
           <p id="hold-occupancy" class="keyboard"></p>
+          <p id="hold-space" class="keyboard"></p>
           <div class="fields" id="hold-fields"></div>
           <div class="form-actions"><button class="primary" type="submit">应用岩点参数</button><button id="default-hold" type="button">恢复该岩点</button></div>
           <div id="hold-edit-note" role="status"></div>

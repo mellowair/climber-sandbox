@@ -18,3 +18,12 @@ const hand: Hold = {
 
 export const CONTACT_LAB: RouteData = { ...GYM_ROUTE, label: '接触测试 · 并点与换点',
   holds: [...start, foot, hand], segments: GYM_ROUTE.segments?.slice(0, 2), finishHoldIds: [] };
+
+export const BODY_FIT_LAB: RouteData = { ...CONTACT_LAB, label: '体型测试 · 并脚与宽捏点',
+  holds: [...start,
+    { ...foot, id: 'T03', match: true, contactCapacity: { allowMatch: true, maxFootContacts: 2, maxTotalContacts: 2 },
+      contactPatches: { hand: [], foot: [{ ...foot.contactPatches!.foot[0], best: [v(-.027), v(.027)] }] } },
+    { ...hand, id: 'T04', type: 'Pinch', fitGeometry: { pinchWidth: .151 },
+      contactPatches: { hand: [{ ...hand.contactPatches!.hand[0], style: 'pinch' }], foot: [] } },
+  ],
+};

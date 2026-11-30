@@ -14,6 +14,7 @@ import type { Simulation } from './simulation.ts';
 import { LOAD } from './config.ts';
 import { SUPPORT } from './support-loads.ts';
 import type { SupportSnapshot } from './support-loads.ts';
+import { contactConflictText } from './contact-management.ts';
 
 export type BodyMotionState = 'Supported' | 'DynamicExecuting' | 'Airborne' | 'Swinging' | 'Unstable' | 'Falling' | 'Landed' | 'Failed';
 type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; blockedBy?: string };
@@ -93,7 +94,8 @@ export class DynamicMove {
       || ![intent.force, intent.charge ?? intent.force, intent.direction.x, intent.direction.y].every(Number.isFinite)
       || !(intent.target ? Number.isFinite(length(intent.target.point)) : Math.hypot(intent.direction.x, intent.direction.y) > .02)) return false;
     const plan = planDynamic(sim, intent);
-    if (plan.occupied) { sim.say('接触位置已占用。', 'warn'); return false; }
+    sim.lastContactConflict = plan.conflict ?? null;
+    if (plan.conflict) { sim.say(contactConflictText[plan.conflict] + '。', 'warn'); return false; }
     const profile = actionProfile(plan.limb, plan.direction, plan.charge);
     this.active = { plan, age: 0, prepare: this.contacts().length && plan.charge > .50 ? .067 : 0, base: sim.pose, launched: false };
     this.metrics = { limb: plan.limb, profile, startCenter: sim.rig.centerOfMass, launch: v(), peakSpeed: 0, contactVelocity: v(),
@@ -296,12 +298,12 @@ export class DynamicMove {
     const { limb, target } = action.plan;
     if (!target) return false;
     const end = sim.rig.limbs[limb].end;
-    const contact = sim.findContact(limb, end, false, undefined, C.captureGap, target.hold.id, true);
-    if (!contact || distance(end, contact.point) > C.captureGap || distance(contact.point, target.point) > .14
-      || barrier(sim, end, contact.point)) return false;
-    const fit = sim.fitContact(limb, contact);
+    const sample = sim.findContact(limb, end, false, undefined, C.captureGap, target.hold.id, true);
+    if (!sample || distance(end, sample.point) > C.captureGap || distance(sample.point, target.point) > .14
+      || barrier(sim, end, sample.point)) return false;
+    const fit = sim.fitContact(limb, sample);
     if (!fit) return false;
-    const { result, exit } = fit;
+    const { result, exit, contact } = fit;
     const others = this.contacts().filter((id) => id !== exit?.id);
     const normal = contact.normal ?? v(0,0,1);
     const moving = this.limbVelocity[limb];
@@ -323,7 +325,7 @@ export class DynamicMove {
     const chain = result.rig.limbs[limb];
     let capacity = 810 * (.43 + ability * .0095) * toleranceFactor * (.30 + .70 * quality)
       * (.70 + .21 * clamp01((alignment + 1) / 2) + .09 * directionFit(contact, forceDirection))
-      * (.48 + .52 * stamina) * (.94 - Math.max(0, chain.reach - .86) * .80);
+      * (contact.placement?.fit ?? 1) * (.48 + .52 * stamina) * (.94 - Math.max(0, chain.reach - .86) * .80);
     const share = 1 / (1 + others.length * .25);
     let demand = this.impactForce * share;
     let ratio = demand / Math.max(1, capacity);

@@ -25,8 +25,10 @@ import { followStrip, nearestPanel, stripAlong, stripPoint, tracePanels, wallBou
 import type { SegmentFrame } from './wall-segments.ts';
 import { ClimbEvents } from './climb-events.ts';
 import { ContactFeedback } from './contact-feedback.ts';
-import { CONTACT_MANAGEMENT, decideContact, occupiedContacts } from './contact-management.ts';
-import type { ContactDecision } from './contact-management.ts';
+import { CONTACT_MANAGEMENT, contactCapacity, contactConflictText, decideContact, occupiedContacts } from './contact-management.ts';
+import type { ContactConflict, ContactDecision } from './contact-management.ts';
+import { placeContact } from './contact-fit.ts';
+import { createBody, validBody } from './body-profile.ts';
 import { dynamicPose } from './dynamic-pose.ts';
 import { DynamicMove } from './dynamic-move.ts';
 import type { BodyMotionState } from './dynamic-move.ts';
@@ -113,6 +115,7 @@ export class Simulation {
   readonly dynamic: DynamicMove | null;
   poseReport: PoseResult | null = null;
   lastReach: ReachOutcome | null = null;
+  lastContactConflict: ContactConflict | null = null;
   centerVelocity = v();
   private sampledCenter = v();
   actionSpeed = 1;
@@ -161,11 +164,11 @@ export class Simulation {
 
   private contactOn(volume: HoldVolume, point: Vec3, id: Limb) { return panelContact(volume, volume.panel?.local(point) ?? point, id); }
 
-  reset(body = this.body, attributes: Abilities | AbilityProfile = this.profile): boolean {
+  reset(parameters: Partial<Body> = this.body, attributes: Abilities | AbilityProfile = this.profile): boolean {
     const profile = 'limbs' in attributes ? attributes : abilityProfile(attributes);
     const abilities = 'limbs' in attributes ? { ...DEFAULT_ABILITIES, ...profile.body } : attributes;
-    if (!Object.values(body).every((value) => value > 0 && value <= Number.MAX_SAFE_INTEGER)
-      || !validAbilityProfile(profile)) {
+    const body = createBody(parameters.heightCm, parameters);
+    if (!validBody(body) || !validAbilityProfile(profile)) {
       this.say('角色参数无效，保留当前姿态。', 'warn');
       return false;
     }
@@ -178,37 +181,38 @@ export class Simulation {
       if (!contact) throw new Error(`Invalid starting anchor for ${id}`);
       return contact;
     });
-    const pins = occupiedContacts(contacts);
-    if (pins.some(({ limb, contact }) => decideContact(limb, contact, pins, false, true).kind === 'blocked')) {
-      this.say('起始接触的容量或位置冲突。', 'warn');
-      return false;
-    }
     const targets = limbMap((id) => contacts[id].point);
     const fit = (candidate: Pose) => {
       if (!legalPose(candidate, body, abilities, targets, this.panels)) return null;
       const rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass, this.panels);
-      return this.geometryOnly && limbObstacle(this.volumes, rig) ? null : rig;
+      if (this.geometryOnly && limbObstacle(this.volumes, rig)) return null;
+      const attached = limbMap((id) => this.place(id, contacts[id], rig, body));
+      const pins = occupiedContacts(attached, undefined, body);
+      if (pins.some(({ limb, contact }) => decideContact(limb, contact, pins, false, true, body).kind === 'blocked'
+        || this.terminalOverlap(limb, contact, rig, pins))) return null;
+      return { rig, attached };
     };
     let pose = boundedPose(this.wall.initialPose, this.wall.bounds);
-    let rig = fit(pose);
-    if (!rig) {
+    let starting = fit(pose);
+    if (!starting) {
       const starts = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.36, 0.36];
       outer: for (const dy of starts) {
         for (const dx of starts) {
           for (const dz of [0, -0.1, 0.09, -0.18]) {
             const candidate = boundedPose({ ...this.wall.initialPose, pelvis: add(this.wall.initialPose.pelvis, v(dx, dy, dz)) }, this.wall.bounds);
-            rig = fit(candidate);
-            if (!rig) continue;
+            starting = fit(candidate);
+            if (!starting) continue;
             pose = candidate;
             break outer;
           }
         }
       }
     }
-    if (!rig) {
-      this.say('这些身体参数无法维持四个起始接触。可增加臂展或放宽关节范围。', 'warn');
+    if (!starting) {
+      this.say('这些身体参数无法维持起始接触。请检查臂展、关节范围或手脚与岩点的尺寸。', 'warn');
       return false;
     }
+    const { rig, attached } = starting;
     this.body = { ...body };
     this.abilities = { ...abilities };
     this.profile = structuredClone(profile);
@@ -218,7 +222,7 @@ export class Simulation {
     this.supportPins = '';
     this.previousBodyVelocity = v();
     this.pose = pose;
-    this.limbs = limbMap((id) => ({ phase: 'Attached', point: contacts[id].point, contact: contacts[id], resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
+    this.limbs = limbMap((id) => ({ phase: 'Attached', point: attached[id].point, contact: attached[id], resting: false, stamina: ENERGY.max, strain: 0, slipTime: 0, impulse: 0 }));
     this.manualDepth = null;
     this.motion = null;
     this.staticControl = null;
@@ -232,6 +236,7 @@ export class Simulation {
     this.swapExits.clear();
     this.poseReport = null;
     this.lastReach = null;
+    this.lastContactConflict = null;
     this.phase = 'Climbing';
     this.unstable = 0;
     this.velocity = v();
@@ -349,13 +354,18 @@ export class Simulation {
       return false;
     }
     if (hold.contactPatches && !patch.contactPatches && (patch.effective || patch.size)) {
-      const update = (patches: typeof hold.contactPatches.hand) => patches.map(({ center, radius, best, style }) => {
+      const update = (patches: typeof hold.contactPatches.hand) => patches.map(({ center, radius, best, style, fit }) => {
         const x = next.size.x / hold.size.x, y = next.size.y / hold.size.y;
         const move = (point: Vec2) => ({ x: point.x * x, y: point.y * y });
-        return { style, center: move(center), best: best?.map(move),
+        return { style, fit, center: move(center), best: best?.map(move),
           radius: { x: radius.x * x * next.effective.x / hold.effective.x, y: radius.y * y * next.effective.y / hold.effective.y } };
       });
       next.contactPatches = { hand: update(hold.contactPatches.hand), foot: update(hold.contactPatches.foot) };
+    }
+    const fitParameters = [next.fitGeometry, ...[...(next.contactPatches?.hand ?? []), ...(next.contactPatches?.foot ?? [])].map(({ fit }) => fit)];
+    if (fitParameters.some((item) => item && Object.values(item).some((value) => !Number.isFinite(value) || value < 0))) {
+      this.say('岩点适配参数无效。', 'warn');
+      return false;
     }
     const forceOptions = [next.support?.hand, next.support?.foot];
     if ((next.impactTolerance !== undefined && (!Number.isFinite(next.impactTolerance) || next.impactTolerance <= 0))
@@ -390,8 +400,8 @@ export class Simulation {
     });
     const starts = occupiedContacts(Object.fromEntries(affectedStart.map((limb) => [
       limb, panelContact(volume, wallPoint(next, this.wall.initialContacts[limb].local), limb),
-    ])));
-    const startingConflict = starts.some(({ limb, contact }) => decideContact(limb, contact, starts, false, true).kind === 'blocked');
+    ])), undefined, this.body);
+    const startingConflict = starts.some(({ limb, contact }) => decideContact(limb, contact, starts, false, true, this.body).kind === 'blocked');
     if (changesStart || startingConflict) {
       // The test wall keeps its fixed starting fixtures available for one-key reset.
       this.say('起始岩点的位置和可用部位由测试墙配置固定，可现场改变质量及受力方向。', 'warn');
@@ -411,9 +421,10 @@ export class Simulation {
     for (const limb of occupied) {
       const state = this.limbs[limb];
       const point = state.contact!.point;
-      const nextContact = this.contactOn(updated, point, limb);
+      const sample = this.contactOn(updated, point, limb);
+      const nextContact = sample && this.place(limb, sample);
       if (!nextContact || distance(nextContact.point, point) > RIGID_CONTACT_EPSILON
-        || decideContact(limb, nextContact, occupiedContacts(kept), false, true).kind === 'blocked') {
+        || decideContact(limb, nextContact, occupiedContacts(kept, undefined, this.body), false, true, this.body).kind === 'blocked') {
         this.detach(limb);
         released++;
       } else { state.contact = nextContact; kept[limb] = nextContact; }
@@ -426,11 +437,46 @@ export class Simulation {
   }
 
   occupiedContacts(holdId?: string) {
-    return occupiedContacts(limbMap((id) => this.limbs[id].contact), holdId);
+    return occupiedContacts(limbMap((id) => this.limbs[id].contact), holdId, this.body);
+  }
+
+  private place(id: Limb, contact: Contact, rig = this.rig, body = this.body): Contact {
+    return placeContact(id, contact, body, sub(contact.point, rig.limbs[id].wrist));
   }
 
   contactDecision(id: Limb, contact: Contact, swap = false, leaving: ReadonlySet<Limb> = new Set()): ContactDecision {
-    return decideContact(id, contact, this.occupiedContacts(contact.hold.id).filter(({ limb }) => !leaving.has(limb)), swap);
+    const placed = contact.placement ? contact : this.place(id, contact);
+    return decideContact(id, placed, this.occupiedContacts(contact.hold.id).filter(({ limb }) => !leaving.has(limb)), swap, false, this.body);
+  }
+
+  private terminalOverlap(id: Limb, contact: Contact, rig: Skeleton, peers = this.occupiedContacts(contact.hold.id), except?: Limb): Limb | undefined {
+    if (!contact.placement) return;
+    const tip = rig.limbs[id];
+    const samples = [0, .22, .43];
+    for (const other of peers) {
+      if (other.limb === id || other.limb === except || other.contact.hold.id !== contact.hold.id) continue;
+      const peer = rig.limbs[other.limb];
+      const radius = .47 * (Math.min(contact.placement.footprint.x, contact.placement.footprint.y)
+        + Math.min(other.footprint.x, other.footprint.y));
+      if (samples.some((a) => samples.some((b) =>
+        distance(blend(tip.end, tip.wrist, a), blend(peer.end, peer.wrist, b)) < radius))) return other.limb;
+    }
+  }
+
+  private adjustedContact(id: Limb, sample: Contact, rig: Skeleton): Contact | null {
+    const placed = this.place(id, sample, rig);
+    return this.contactDecision(id, placed).kind !== 'blocked' && !this.terminalOverlap(id, placed, rig) ? placed : null;
+  }
+
+  private reportContactBlock(id: Limb, target: Vec3, gap: number): boolean {
+    for (const contact of this.contactCandidates(id, target, gap)) {
+      const decision = this.contactDecision(id, contact, true);
+      if (decision.kind !== 'blocked') continue;
+      this.lastContactConflict = decision.reason;
+      this.say(contactConflictText[decision.reason] + '。', 'warn');
+      return true;
+    }
+    return false;
   }
 
   private contactCandidates(id: Limb, target: Vec3, gap: number) {
@@ -446,40 +492,62 @@ export class Simulation {
     }) ?? null;
   }
 
-  fitContact(id: Limb, contact: Contact, solve?: ContactFit, swap = true): FittedContact | null {
-    const decision = this.contactDecision(id, contact, swap);
-    if (decision.kind === 'blocked') return null;
-    const fixed = this.anchors(id);
-    const fit = solve ?? ((anchors, goals) => dynamicPose(this, this.pose, anchors, limbMap((limb) => this.rig.limbs[limb].end), goals));
+  fitContact(id: Limb, sample: Contact, solve?: ContactFit, swap = true): FittedContact | null {
+    this.lastContactConflict = null;
     const current = this.rig;
-    if (decision.kind !== 'swap') {
-      const result = fit(fixed, { [id]: contact.point });
-      return result ? { id, contact, current, result, decision } : null;
+    const fixed = this.anchors(id);
+    const peers = this.occupiedContacts(sample.hold.id);
+    const fit = solve ?? ((anchors, goals) => dynamicPose(this, this.pose, anchors, limbMap((limb) => current.limbs[limb].end), goals));
+    const initial = this.contactDecision(id, sample, swap);
+    if (initial.kind === 'blocked' && (initial.reason === 'invalid' || initial.reason === 'capacity')) {
+      this.lastContactConflict = initial.reason;
+      return null;
     }
-    const other = decision.replaced;
+    const result = fit(fixed, { [id]: sample.point });
+    const placed = result ? this.place(id, sample, result.rig) : this.place(id, sample);
+    const decision = this.contactDecision(id, placed, swap);
+    let replaced = decision.kind === 'swap' ? decision.replaced : undefined;
+    if (decision.kind === 'blocked') this.lastContactConflict = decision.reason;
+    if (result && (decision.kind === 'attach' || decision.kind === 'match')) {
+      const collision = this.terminalOverlap(id, placed, result.rig, peers);
+      if (!collision) return { id, contact: placed, current, result, decision };
+      this.lastContactConflict = 'limb';
+      if (swap && contactCapacity(sample.hold).allowSwap && isHand(collision) === isHand(id)) replaced = collision;
+    }
+    if (!replaced) return null;
+    const other = replaced;
     delete fixed[other];
     const before = this.limbs[other].contact!;
     const normal = before.wallNormal ?? this.inputPanel(other)?.normal ?? v(0, 0, 1);
     const right = this.inputPanel(other)?.right ?? v(1);
     const sign = other.startsWith('left') ? -1 : 1;
-    const { swapInitialClearance } = CONTACT_MANAGEMENT;
+    const clearance = Math.max(CONTACT_MANAGEMENT.swapInitialClearance,
+      (before.placement?.footprint.depth ?? 0) + placed.placement!.footprint.depth + .004);
     const directions = [normal, unit(add(normal, scale(right, .8 * sign))),
       unit(add(normal, scale(right, -.8 * sign))), unit(add(normal, v(0, -.7)))];
     for (const direction of directions) {
-      const goal = add(before.point, scale(direction, swapInitialClearance));
-      if (distance(goal, contact.point) < swapInitialClearance - 1e-6
+      const goal = add(before.point, scale(direction, clearance));
+      if (distance(goal, sample.point) < clearance - 1e-6
         || tracePanels(this.panels, before.point, goal) || traceHoldPath(this.volumes, before.point, goal)) continue;
-      const result = fit(fixed, { [id]: contact.point, [other]: goal });
-      if (result) return { id, contact, decision, current, result, exit: { id: other, direction } };
+      const result = fit(fixed, { [id]: sample.point, [other]: goal });
+      if (!result) continue;
+      const contact = this.place(id, sample, result.rig);
+      if (this.contactDecision(id, contact, false, new Set([other])).kind === 'blocked'
+        || this.terminalOverlap(id, contact, result.rig, peers, other)) continue;
+      this.lastContactConflict = null;
+      return { id, contact, decision: { kind: 'swap', replaced: other }, current, result, exit: { id: other, direction } };
     }
+    this.lastContactConflict = 'limb';
     return null;
   }
 
   commitContact(fit: FittedContact, impulse = 0): boolean {
     const { id, contact, current, result, exit, decision } = fit;
     if (this.rig !== current) return false;
-    const fresh = this.contactDecision(id, contact, !!exit);
-    if (fresh.kind !== decision.kind || (fresh.kind === 'swap' && fresh.replaced !== exit?.id)) return false;
+    const leaving = exit ? new Set([exit.id]) : undefined;
+    const fresh = this.contactDecision(id, contact, false, leaving);
+    if (fresh.kind === 'blocked' || (!exit && fresh.kind !== decision.kind)
+      || (exit && this.limbs[exit.id].contact?.hold.id !== contact.hold.id)) return false;
     if (exit) {
       this.detach(exit.id);
       this.dynamic?.forgetContact(exit.id);
@@ -868,9 +936,9 @@ export class Simulation {
     const origin = this.rig.limbs[id].end;
     const direction = unit(sub(target, origin), v());
     const possibleContact = goal === 'grip' ? this.findContact(id, target, false, undefined, .27, undefined, true) : null;
-    if (!possibleContact && goal === 'grip' && this.contactCandidates(id, target, .27).length) {
+    this.lastContactConflict = null;
+    if (!possibleContact && goal === 'grip' && this.reportContactBlock(id, target, .27)) {
       this.lastReach = 'miss';
-      this.say('接触位置已占用或岩点不支持该接触。', 'warn');
       return false;
     }
     const chain = chainFor(this.body, this.abilities, this.pose, id);
@@ -1049,10 +1117,9 @@ export class Simulation {
     }
     state.phase = 'Free';
     this.staticOutcome = 'FreeLimb';
-    const occupied = acquire && this.contactCandidates(id, point, STATIC_MOVE.dockGap).some((candidate) =>
-      this.contactDecision(id, candidate, true).kind === 'blocked');
-    this.lastReach = occupied ? 'miss' : 'free';
-    if (occupied) this.say('接触位置已占用或岩点不支持该接触。', 'warn');
+    this.lastContactConflict = null;
+    const blocked = acquire && this.reportContactBlock(id, point, STATIC_MOVE.dockGap);
+    this.lastReach = blocked ? 'miss' : 'free';
   }
 
   staticPreview(): Preview | null {
@@ -1100,9 +1167,11 @@ export class Simulation {
       const adjusted = candidate ? this.findContact(id, wanted, true) : null;
       let goal = adjusted?.point ?? wanted;
       let advanceAlong = fraction;
-      const update = () => {
-        state.contact = adjusted;
-        state.phase = adjusted ? 'Adjusting' : 'Moving';
+      const update = (rig: Skeleton) => {
+        const held = adjusted && this.adjustedContact(id, adjusted, rig);
+        if (adjusted && !held) return false;
+        state.contact = held;
+        state.phase = held ? 'Adjusting' : 'Moving';
       };
       if (!this.applyStaticGoal(id, goal, free.panel ?? panel, update)) {
         const obstacle = this.poseReport?.obstacleId;
@@ -1131,10 +1200,10 @@ export class Simulation {
       : '静态可达范围已到。', 'warn');
   }
 
-  private applyStaticGoal(id: Limb, goal: Vec3, panel: SegmentFrame | undefined, beforeAccept: () => void): boolean {
+  private applyStaticGoal(id: Limb, goal: Vec3, panel: SegmentFrame | undefined, beforeAccept: (rig: Skeleton) => false | void): boolean {
     const result = this.staticPose(id, goal, panel);
     if (!result) return false;
-    beforeAccept();
+    if (beforeAccept(result.rig) === false) return false;
     this.acceptPose(result);
     return true;
   }
@@ -1200,7 +1269,8 @@ export class Simulation {
     this.staticOutcome = 'FreeLimb';
     this.lastReach = 'limited';
     this.limbs[id].phase = 'Free';
-    this.say(this.contactDecision(id, contact, true).kind === 'blocked' ? '接触位置已占用。' : '接触姿态受限，原支点保持原位。', 'warn');
+    this.say(this.lastContactConflict ? contactConflictText[this.lastContactConflict] + '，原支点保持原位。'
+      : '接触姿态受限，原支点保持原位。', 'warn');
   }
 
   private contactFeedback(limb: Limb, contact: Contact, adjustment: boolean, before?: Contact): void {
@@ -1329,9 +1399,10 @@ export class Simulation {
     }
     const result = solvePoseTick({ ...context, requested });
     this.poseReport = result;
-    if (result.feasible && (!adjusting || adjusted)) {
-      if (adjusted) state.contact = adjusted;
-      this.acceptPose(result);
+    if (result.feasible) {
+      const held = adjusted && this.adjustedContact(id, adjusted, result.rig);
+      if (held) state.contact = held;
+      if (!adjusting || held) this.acceptPose(result);
     }
     if (progress < 1) return;
     const reached = result.feasible && distance(this.rig.limbs[id].end, to) <= POSE_STAGE.contactTolerance;
@@ -1463,7 +1534,7 @@ export class Simulation {
       if (!trajectory.adjusting) { state.point = point; continue; }
       const hold = trajectory.contact?.hold;
       const sample = hold ? contactsAt([hold], id, point)[0] : null;
-      if (sample && this.contactDecision(id, sample).kind !== 'blocked') adjusted.push({ id, contact: sample });
+      if (sample && this.contactDecision(id, sample).kind !== 'blocked') adjusted.push({ id, contact: this.place(id, sample) });
     }
     const nextAnchors = this.anchors();
     for (const item of adjusted) nextAnchors[item.id] = item.contact.point;
@@ -1482,21 +1553,22 @@ export class Simulation {
       const { id, contact, to, impulse } = trajectory;
       const state = this.limbs[id];
       const solution = solveLimb(chainFor(this.body, this.abilities, this.pose, id), to);
-      const decision = contact ? this.contactDecision(id, contact) : null;
-      const attached = contact && decision?.kind !== 'blocked' && solution.valid && distance(solution.end, contact.point) < POSE.positionTolerance;
+      const placed = contact && placeContact(id, contact, this.body, sub(contact.point, solution.wrist));
+      const decision = placed ? this.contactDecision(id, placed) : null;
+      const attached = placed && decision?.kind !== 'blocked' && solution.valid && distance(solution.end, contact.point) < POSE.positionTolerance;
       if (!attached && trajectory.adjusting && state.contact) {
         state.phase = 'Attached';
         outcomes.push(`${LIMB_LABELS[id]}微调受限，保留当前有效接触`);
         level = 'warn';
         continue;
       }
-      state.contact = attached ? contact : null;
+      state.contact = attached ? placed : null;
       state.point = solution.end;
       state.phase = attached ? 'Attached' : 'Free';
       state.impulse = impulse;
       state.strain *= 0.5;
-      if (attached) confirmed.push({ trajectory, contact, match: decision?.kind === 'match' ? decision.peer : undefined });
-      outcomes.push(attached ? `${LIMB_LABELS[id]}接触 ${contact.hold.id}，位置质量 ${Math.round(contact.quality * 100)}%` : `${LIMB_LABELS[id]}未接触岩点，现可作为自由配重`);
+      if (attached) confirmed.push({ trajectory, contact: placed, match: decision?.kind === 'match' ? decision.peer : undefined });
+      outcomes.push(attached ? `${LIMB_LABELS[id]}接触 ${placed.hold.id}，位置质量 ${Math.round(placed.quality * 100)}%` : `${LIMB_LABELS[id]}未接触岩点，现可作为自由配重`);
       if (!attached && level === 'ok') level = 'info';
     }
     this.say(`${outcomes.join('，')}。`, level);

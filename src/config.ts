@@ -8,6 +8,8 @@ export const DEFAULT_ABILITIES: Abilities = {
 
 export const DEFAULT_BODY: Body = {
   heightCm: 175, armSpanCm: 175, weightKg: 70, legLengthCm: 94,
+  shoulderWidthCm: 36.6, hipWidthCm: 21,
+  handLengthCm: 10.5, handWidthCm: 8.6, fingerLengthCm: 8, fingerWidthCm: 1.75, footLengthCm: 25.5, footWidthCm: 9.6,
   upperArmCm: 31, forearmCm: 28, thighCm: 46, shinCm: 42,
   shoulderRangeDeg: 155, hipRangeDeg: 147, elbowMinDeg: 6, elbowMaxDeg: 156, kneeMinDeg: 7, kneeMaxDeg: 152,
 };
@@ -19,7 +21,7 @@ export const MASS = {
   pelvisShare: 0.25, headCenter: 1, torsoCenter: 0.49 / 0.75, upperCenter: 0.48, lowerCenter: 0.47, endCenter: 0.5,
 };
 export const RIG = {
-  shoulderHalf: 0.183, hipHalf: 0.105, torso: 0.468, neck: 0.156, palm: 0.075, foot: 0.115,
+  torso: 0.468, neck: 0.156, palm: 0.075, foot: 0.115,
   bodyThickness: 0.083, reachTolerance: 0.00001, flexibilityNeutral: 60, flexibilityRange: 0.15,
 };
 

@@ -198,7 +198,7 @@ export function evaluateLoads(pose: Pose, skeleton: Skeleton, gravity: Vec3, bod
     const { contact } = anchor;
     const dq = directionQuality(contact, force);
     const holdQuality = hand ? contact.hold.grip : contact.hold.step;
-    const capacity = baseAbility(id, contact.hold, abilities) * holdQuality * contact.quality * dq * fatigueFactor * jointFactor * anchor.strength;
+    const capacity = baseAbility(id, contact.hold, abilities) * holdQuality * contact.quality * dq * fatigueFactor * (contact.placement?.fit ?? 1) * jointFactor * anchor.strength;
     const demand = length(force) + state.impulse;
     const preferredDirection = unit(contact.hold.preferredDirection);
     const actualDirection = length(force) > 1e-7 ? unit(force) : null;
