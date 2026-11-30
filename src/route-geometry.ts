@@ -13,6 +13,7 @@ const ellipse = Array.from({ length: 20 }, (_, i) => {
 const outlines: Record<Hold['shape'], readonly Vec2[]> = {
   ellipse,
   box: [v(-1, -1), v(1, -1), v(1, 1), v(-1, 1)],
+  triangle: [v(-1, -1), v(1, -1), v(0, 1)],
   wedge: [v(-.5, -1), v(.5, -1), v(1, 1), v(-1, 1)],
   rail: [v(-1,-.4), v(-.78,-1), v(.75,-1), v(1,-.3), v(.87,.84), v(-.86,1)],
   facet: [v(-1,-.38), v(-.53,-1), v(.68,-.88), v(1,.16), v(.32,1), v(-.72,.79)],
@@ -178,7 +179,18 @@ export function fitPerspective(points: readonly Vec3[], offset: Vec3, fov: numbe
 
 export type PathObstacle = { holdId: string; point: Vec3; ratio: number };
 
-export function reachPathPoint(from: Vec3, to: Vec3, progress: number, adjusting: boolean, normal = v(0, 0, 1), lipClearance = 0): Vec3 {
+export function reachPathPoint(from: Vec3, to: Vec3, progress: number, adjusting: boolean, normal = v(0, 0, 1), lipClearance = 0,
+  via?: readonly Vec3[]): Vec3 {
+  if (via?.length) {
+    const points = [from, ...via, to];
+    const lengths = points.slice(1).map((point, i) => distance(points[i], point));
+    let remaining = progress * lengths.reduce((sum, length) => sum + length, 0);
+    for (const [i, length] of lengths.entries()) {
+      if (remaining <= length && length > 1e-9) return blend(points[i], points[i + 1], remaining / length);
+      remaining -= length;
+    }
+    return to;
+  }
   const travel = !adjusting && lipClearance > 0 ? ease(clamp((progress - .09) / .82, 0, 1)) : progress;
   const point = blend(from, to, travel);
   if (adjusting || progress <= 0 || progress >= 1) return point;
@@ -188,7 +200,18 @@ export function reachPathPoint(from: Vec3, to: Vec3, progress: number, adjusting
 }
 
 export function reachPathObstacle(volumes: readonly HoldVolume[], from: Vec3, to: Vec3, adjusting: boolean, normal?: Vec3,
-  panels: readonly SegmentFrame[] = [], lipClearance = 0): PathObstacle | null {
+  panels: readonly SegmentFrame[] = [], lipClearance = 0, via?: readonly Vec3[]): PathObstacle | null {
+  if (via?.length) {
+    let previous = from;
+    for (const [i, next] of [...via, to].entries()) {
+      const wall = tracePanels(panels, previous, next);
+      if (wall) return { holdId: wall, point: next, ratio: (i + 1) / (via.length + 1) };
+      const hit = traceHoldPath(volumes, previous, next);
+      if (hit) return { ...hit, ratio: (i + hit.ratio) / (via.length + 1) };
+      previous = next;
+    }
+    return null;
+  }
   const pieces = adjusting ? 1 : lipClearance ? 24 : 16;
   let previous = from;
   for (let i = 1; i <= pieces; i++) {
@@ -233,7 +256,8 @@ function volumeIntersection(volume: HoldVolume, from: Vec3, to: Vec3): number | 
   };
   if (!clip(from.z - back, to.z - back) || !clip(front - from.z, front - to.z)) return null;
   for (const { normal, offset } of planes) {
-    if (!clip(normal.x * from.x + normal.y * from.y - offset, normal.x * to.x + normal.y * to.y - offset)) return null;
+    const inset = volume.hold.type === 'Volume' ? collisionSkin : 0;
+    if (!clip(normal.x * from.x + normal.y * from.y - offset - inset, normal.x * to.x + normal.y * to.y - offset - inset)) return null;
   }
   if (!volume.tiles) return enter;
   let hit: number | null = null;

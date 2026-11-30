@@ -55,7 +55,10 @@ export function footSupportFactor(contact: Contact, wrist: Vec3): number {
       * clamp01((compression - .08) / .75);
   }
   const placement = contact.placement;
-  return placement?.footMode === 'PartialContact' ? clamp01((placement.coverage ?? 0) / FOOT_SUPPORT.fullCoverage) : 1;
+  const coverage = placement?.footMode === 'PartialContact' ? clamp01((placement.coverage ?? 0) / FOOT_SUPPORT.fullCoverage) : 1;
+  if (contact.volumeSurface?.mode !== 'friction') return coverage;
+  const normal = contact.normal ?? v(0,0,1);
+  return coverage * clamp01((dot(unit(sub(wrist, contact.point), v()), normal) - .08) / .75);
 }
 
 export function contactPressure(force: Vec3, normal: Vec3) {

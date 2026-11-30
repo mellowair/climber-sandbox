@@ -78,7 +78,7 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const cone = contact ? supportCone(id, contact) : null;
     const hold = contact?.hold;
     const defaults = hold && HOLD_SUPPORT[hold.type];
-    const holdQuality = hold ? (hand ? hold.grip ?? defaults!.grip : hold.step ?? defaults!.foot) : 0;
+    const holdQuality = hold ? (contact.volumeSurface?.quality ?? (hand ? hold.grip ?? defaults!.grip : hold.step ?? defaults!.foot)) : 0;
     const fatigueFactor = clamp01(frame.fatigue[id]);
     const baseStrength = strengthCapacity(id, profile);
     const baseGrip = hand ? abilityScale(properties.Grip ?? ABILITY_CURVE.neutral) * ABILITY_CURVE.handGrip : baseStrength;
@@ -150,19 +150,26 @@ export function assessSupport(load: SupportSnapshot, contacts: readonly Support[
   return { state, reason };
 }
 
-export function supportDrive(contacts: readonly Support[], profile: AbilityProfile, acting: Limb, direction: Vec3, fatigue: LimbMap<number>) {
+export function supportDrive(contacts: readonly Support[], profile: AbilityProfile, acting: Limb, direction: Vec3, fatigue: LimbMap<number>, rig: Skeleton) {
   const ext = SUPPORT.launchContact;
   const shares = limbMap(() => 0);
   let raw = 0, available = 0;
   for (const { limb, contact, strength } of contacts) {
     const { rays } = supportCone(limb, contact);
     const alignment = Math.max(0, ...rays.map((ray) => dot(ray, direction)));
-    const quality = contact.quality * (isHand(limb) ? contact.hold.grip : contact.hold.step);
+    const hand = isHand(limb);
+    const chain = rig.limbs[limb];
+    const engagement = hand ? 1 : footSupportFactor(contact, chain.wrist);
+    const alone = hand ? contact.hold.grip : contact.hold.step;
+    const quality = contact.quality * (contact.volumeSurface?.quality ?? alone) * (contact.placement?.fit ?? 1) * engagement;
     if (!rays.length) continue;
     // The operating limb can preload its original contact before release.
     const factor = limb === acting ? ext.acting * (.75 + .25 * alignment) : ext.lateral + ext.leverage * alignment;
     const power = limb === acting ? 1 : Math.sqrt(abilityScale(profile.limbs[limb].Power));
-    const contribution = power * strength * clamp01(quality) * factor;
+    const powerLeg = hand ? 1 : Math.sqrt(abilityScale(profile.limbs[limb].Strength))
+      * (1 - .24 * clamp01((chain.reach - .87) / .13));
+    const contribution = power * powerLeg * strength * clamp01(quality) * factor
+      * (contact.auxiliary || contact.volumeSurface ? alignment : 1);
     raw += contribution;
     shares[limb] = contribution * fatigue[limb];
     available += shares[limb];

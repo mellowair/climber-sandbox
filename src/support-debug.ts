@@ -101,7 +101,8 @@ export function mountSupportDebug(sim: Simulation) {
         cone ? vector(cone.surface) + ' ｜ ' + vector(cone.normal) : '—',
         vector(limb.actualDirection) + ' ｜ ' + vector(limb.preferredDirection),
         cone ? cone.rays.map(vector).join(' ｜ ') || '无合法方向' : '—',
-        isHand(id) ? '—' : (contact?.placement?.footMode ?? 'FreeLimb') + ' · ' + percent(contact?.placement?.coverage ?? 0),
+        isHand(id) ? '—' : (contact?.placement?.footMode ?? 'FreeLimb') + ' · ' + percent(contact?.placement?.coverage ?? 0)
+          + (contact?.volumeSurface ? ' · ' + contact.volumeSurface.id : ''),
         contact?.placement ? [contact.placement.footprint.x * 200, contact.placement.footprint.y * 200,
           contact.placement.footprint.depth * 200].map(num).join(' × ') : '—',
         isHand(id) ? '—' : num(limb.pressure) + ' / ' + num(limb.frictionForce)];

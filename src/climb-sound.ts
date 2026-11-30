@@ -3,7 +3,7 @@ import type { ClimbEvent } from './climb-events.ts';
 const cues: Partial<Record<ClimbEvent['type'], readonly [start: number, end: number, gain: number, seconds: number]>> = {
   grip: [310,160,.032,.065], step: [154,68,.036,.092], regrip: [258,176,.014,.05],
   push: [126,57,.043,.13], burst: [192,88,.036,.14], impact: [119,51,.037,.11],
-  ContactPerfect: [870,1190,.048,.10], 'foot-friction': [164,74,.023,.17],
+  'dynamic-ready': [540,780,.043,.11], ContactPerfect: [870,1190,.048,.10], 'foot-friction': [164,74,.023,.17],
   'foot-slip': [155,54,.028,.12], 'hand-slip': [223,79,.029,.10], fall: [120,38,.06,.22], finish: [440,660,.042,.20],
   land: [94,38,.052,.17],
 };

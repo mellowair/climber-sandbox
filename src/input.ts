@@ -8,7 +8,7 @@ import type { Renderer } from './renderer.ts';
 import type { Simulation } from './simulation.ts';
 
 const keys: Record<string, Vec2> = { ArrowUp: v(0, 1), ArrowDown: v(0, -1), ArrowLeft: v(-1), ArrowRight: v(1) };
-type Nodes = { stick: HTMLDivElement; canvas: HTMLCanvasElement; buttons: readonly HTMLButtonElement[]; power: HTMLButtonElement };
+type Nodes = { stick: HTMLDivElement; canvas: HTMLCanvasElement; buttons: readonly HTMLButtonElement[] };
 type Hooks = { enabled: () => boolean; changed: () => void };
 type Source = string | number;
 type LimbPress = { limb: Limb; source: Source; node?: HTMLButtonElement };
@@ -25,7 +25,6 @@ export class InputController {
   private aiming: number | null = null;
   private dragging: { id: number; start: Vec2 } | null = null;
   private limbPress: LimbPress | null = null;
-  private powerSource: Source | null = null;
   private target: WorldTarget | null = null;
 
   constructor(sim: Simulation, renderer: Renderer, nodes: Nodes, hooks: Hooks) {
@@ -43,7 +42,6 @@ export class InputController {
     this.mountStick();
     this.mountCanvas();
     for (const button of nodes.buttons) this.mountLimb(button);
-    this.mountPower();
     window.addEventListener('keydown', (event) => this.keydown(event));
     window.addEventListener('keyup', (event) => this.keyup(event));
     window.addEventListener('blur', () => this.clearGestures());
@@ -52,7 +50,7 @@ export class InputController {
   get selected(): Limb { return this.controls.selected; }
   get activeLimb(): Limb | null { return this.controls.activeLimb; }
   get pendingLimb(): Limb | null { return this.controls.pendingLimb; }
-  get powerArmed(): boolean { return this.controls.armed; }
+  get dynamicReady(): boolean { return this.controls.dynamicReady(performance.now()); }
   get charging(): boolean { return this.controls.isCharging(performance.now()); }
   get mode() { return this.controls.mode(performance.now()); }
   get waitNeutral(): boolean { return this.controls.waitNeutral; }
@@ -108,18 +106,16 @@ export class InputController {
   }
 
   clearGestures(): void {
-    const { stick, canvas, power } = this.nodes;
-    const aim = this.aiming, drag = this.dragging, powerSource = this.powerSource;
+    const { stick, canvas } = this.nodes;
+    const aim = this.aiming, drag = this.dragging;
     this.aiming = null;
     this.dragging = null;
-    this.powerSource = null;
     this.arrows.clear();
     this.direction = v();
     this.controls.clear();
     this.releaseLimbPointer();
     if (aim !== null && stick.hasPointerCapture(aim)) stick.releasePointerCapture(aim);
     if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
-    if (typeof powerSource === 'number' && power.hasPointerCapture(powerSource)) power.releasePointerCapture(powerSource);
     this.hooks.changed();
   }
 
@@ -198,32 +194,13 @@ export class InputController {
     });
   }
 
-  private mountPower(): void {
-    const { power } = this.nodes;
-    power.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !this.beginPower(event.pointerId)) return;
-      event.preventDefault();
-      power.setPointerCapture(event.pointerId);
-    });
-    power.addEventListener('pointermove', (event) => {
-      if (this.powerSource === event.pointerId && !inside(power, event, CLIMB_INPUT.slideTolerancePx)) this.endPower(event.pointerId, false);
-    });
-    power.addEventListener('pointerup', (event) => this.endPower(event.pointerId, inside(power, event)));
-    power.addEventListener('pointercancel', (event) => this.endPower(event.pointerId, false));
-    power.addEventListener('lostpointercapture', (event) => this.endPower(event.pointerId, false));
-    power.addEventListener('contextmenu', (event) => event.preventDefault());
-    power.addEventListener('click', (event) => {
-      if (event.detail === 0 && !(event instanceof PointerEvent && event.pointerType) && this.beginPower('power-button')) this.endPower('power-button', true);
-    });
-  }
-
   private select(limb: Limb): void {
     this.controls.select(limb);
     if (this.target && !this.supportsTarget(limb, this.target)) this.clearTarget();
   }
 
   private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement, now = performance.now()): boolean {
-    if (!this.hooks.enabled() || this.limbPress || this.powerSource !== null) return false;
+    if (!this.hooks.enabled() || this.limbPress) return false;
     if (!this.controls.begin(limb, source, now)) return false;
     this.limbPress = { limb, source, node };
     return true;
@@ -237,20 +214,6 @@ export class InputController {
       target ? this.sim.directionToTarget(press.limb, target) : this.directionFor(press.limb, this.heading), target);
     if (released && this.target && !this.supportsTarget(this.selected, this.target)) this.clearTarget();
     this.releaseLimbPointer();
-    this.hooks.changed();
-  }
-
-  private beginPower(source: Source): boolean {
-    if (!this.hooks.enabled() || !this.sim.canOperate || this.powerSource !== null || this.limbPress) return false;
-    this.powerSource = source;
-    return true;
-  }
-
-  private endPower(source: Source, released: boolean): void {
-    if (source !== this.powerSource) return;
-    this.powerSource = null;
-    if (released && this.hooks.enabled()) this.controls.togglePower();
-    if (typeof source === 'number' && this.nodes.power.hasPointerCapture(source)) this.nodes.power.releasePointerCapture(source);
     this.hooks.changed();
   }
 
@@ -284,22 +247,21 @@ export class InputController {
       this.keyboardAim();
       return;
     }
-    if (event.code === 'KeyP' || target === this.nodes.power && (event.code === 'Space' || event.code === 'Enter')) {
+    if (event.code === 'Escape' && this.limbPress) {
       event.preventDefault();
-      if (!event.repeat) this.beginPower(event.code);
+      this.endLimb(this.limbPress.source, false, event.timeStamp);
       return;
     }
     const limb = /^[1-4]$/.test(event.key) ? LIMBS[Number(event.key) - 1]
       : (event.code === 'Space' || event.code === 'Enter') && target instanceof HTMLButtonElement ? target.dataset.limb as Limb | undefined : undefined;
     if (!limb) return;
     event.preventDefault();
-    if (!event.repeat) this.beginLimb(limb, event.code);
+    if (!event.repeat) this.beginLimb(limb, event.code, undefined, event.timeStamp);
   }
 
   private keyup(event: KeyboardEvent): void {
     if (this.arrows.delete(event.key)) this.keyboardAim();
-    if (event.code === this.powerSource) { event.preventDefault(); this.endPower(event.code, true); }
-    if (event.code === this.limbPress?.source) { event.preventDefault(); this.endLimb(event.code, true); }
+    if (event.code === this.limbPress?.source) { event.preventDefault(); this.endLimb(event.code, true, event.timeStamp); }
   }
 }
 

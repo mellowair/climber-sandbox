@@ -27,6 +27,7 @@ export type PoseCheck = {
   rig: Skeleton; feasible: boolean; reason: PoseFailure | null; contactErrors: TargetsError;
   boneError: number; jointError: number;
   obstacleId?: string;
+  goalLimit?: 'REACH_LIMIT' | 'JOINT_LIMIT';
 };
 type TargetsError = Partial<LimbMap<number>>;
 export type PoseResult = PoseCheck & { pose: Pose; displacement: number; candidates: number; milliseconds: number };
@@ -48,6 +49,7 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
   let boneError = 0;
   let jointError = 0;
   let reason: PoseFailure | null = null;
+  let goalLimit: PoseCheck['goalLimit'];
   const validInput = finitePoint(pose.pelvis) && Number.isFinite(pose.lean) && Number.isFinite(pose.pitch)
     && LIMBS.every((id) => finitePoint(anchors[id] ?? goals[id] ?? free[id]));
   if (!validInput) return { rig: previous, feasible: false, reason: 'invalid-input', contactErrors, boneError, jointError };
@@ -75,14 +77,17 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
       if (anchors[id]) contactErrors[id] = error;
       if (!valid || error > stage.contactTolerance) {
         if (anchors[id] && reason !== 'wall-clearance') reason = 'fixed-contact';
-        else reason ??= 'target-reach';
+        else {
+          reason ??= 'target-reach';
+          goalLimit = distance(root, target) > rig.limbs[id].maxReach + stage.contactTolerance ? 'REACH_LIMIT' : 'JOINT_LIMIT';
+        }
       }
     }
   }
   if (boneError > stage.boneTolerance || jointError > stage.jointTolerance) reason ??= 'bone-or-joint';
   const obstacleId = reason === null ? limbObstacle(context.volumes, rig) ?? undefined : undefined;
   if (obstacleId) reason = 'hold-obstacle';
-  return { rig, feasible: reason === null, reason, contactErrors, boneError, jointError, obstacleId };
+  return { rig, feasible: reason === null, reason, contactErrors, boneError, jointError, obstacleId, goalLimit };
 }
 
 export function solvePose(input: PoseRequest): PoseResult {
@@ -104,6 +109,8 @@ export function solvePose(input: PoseRequest): PoseResult {
   }, bounds);
   let best: { pose: Pose; check: PoseCheck; cost: number } | undefined;
   let fixedFeasible = false;
+  let goalLimit: PoseCheck['goalLimit'];
+  let heldBack = false;
   let pathBlocked = false;
   let obstruction: string | undefined;
   const tryPose = (candidate: Pose) => {
@@ -111,7 +118,12 @@ export function solvePose(input: PoseRequest): PoseResult {
     candidates++;
     const check = checkPose(input, candidate);
     if (!check.feasible) {
-      if (check.reason === 'target-reach' && checkPose({ ...input, goals: {} }, candidate).feasible) fixedFeasible = true;
+      if (check.reason === 'target-reach' && checkPose({ ...input, goals: {} }, candidate).feasible) {
+        fixedFeasible = true;
+        if (goalLimit !== 'JOINT_LIMIT') goalLimit = check.goalLimit;
+      }
+      if (!heldBack && check.reason === 'fixed-contact' && Object.keys(input.goals).length
+        && checkPose({ ...input, anchors: {} }, candidate).feasible) heldBack = true;
       obstruction ??= check.obstacleId;
       return;
     }
@@ -131,6 +143,10 @@ export function solvePose(input: PoseRequest): PoseResult {
   };
   tryPose(preferred);
   tryPose(current);
+  if (!best) for (const variant of [-9, 9, -17, 17]) {
+    tryPose(boundedPose({ ...preferred, lean: preferred.lean + rad(variant) }, bounds));
+    tryPose(boundedPose({ ...preferred, pitch: preferred.pitch + rad(variant) }, bounds));
+  }
   const radii = best ? [0, POSE.searchStep[0]] : [0, ...POSE.searchStep];
   for (const variant of stage.angleVariants) {
     for (const radius of radii) {
@@ -145,8 +161,9 @@ export function solvePose(input: PoseRequest): PoseResult {
     }
     if (best && (candidates > 100 || variant !== 0)) break;
   }
-  return best ? finish(best.pose, best.check) : finish(current, { ...initial, obstacleId: obstruction },
-    pathBlocked ? 'motion-boundary' : obstruction ? 'hold-obstacle' : fixedFeasible ? 'target-reach' : (initial.reason ?? 'fixed-contact'));
+  return best ? finish(best.pose, best.check) : finish(current, { ...initial, obstacleId: obstruction, goalLimit },
+    pathBlocked ? 'motion-boundary' : obstruction ? 'hold-obstacle' : heldBack ? 'fixed-contact'
+      : fixedFeasible ? 'target-reach' : (initial.reason ?? 'fixed-contact'));
 }
 
 /** Re-solve both fixed contacts and moving endpoints over the current fixed step. */
@@ -157,6 +174,7 @@ export function solvePoseTick(input: TickRequest): PoseResult {
   let candidates = 0;
   let reason: PoseFailure = 'motion-boundary';
   let obstacleId: string | undefined;
+  let goalLimit: PoseCheck['goalLimit'];
   const finish = (pose: Pose, check: PoseCheck, failure = check.reason): PoseResult =>
     ({ ...check, feasible: failure === null, reason: failure, pose, displacement: distance(pose.pelvis, current.pelvis), candidates, milliseconds: performance.now() - started });
   const fallback = checkPose({ ...input, goals: {} }, current);
@@ -177,7 +195,7 @@ export function solvePoseTick(input: TickRequest): PoseResult {
       const goals: Targets = {};
       for (const id of LIMBS) if (input.goals[id]) goals[id] = blend(previous.limbs[id].end, input.goals[id]!, progress);
       const check = checkPose({ ...input, goals, previous: last }, blendPose(current, candidate, progress));
-      if (!check.feasible) { reason = check.reason!; obstacleId = check.obstacleId; break; }
+      if (!check.feasible) { reason = check.reason!; obstacleId = check.obstacleId; goalLimit = check.goalLimit; break; }
       if (LIMBS.some((id) => distance(check.rig.limbs[id].joint, last.limbs[id].joint) > stage.maxJointStep / stage.pathSubdivisions
           || distance(check.rig.limbs[id].end, last.limbs[id].end) > stage.maxEndpointStep / stage.pathSubdivisions)) {
         reason = 'motion-boundary';
@@ -189,5 +207,5 @@ export function solvePoseTick(input: TickRequest): PoseResult {
       if (i === stage.pathSubdivisions) return finish(candidate, accepted);
     }
   }
-  return finish(current, { ...fallback, obstacleId }, reason);
+  return finish(current, { ...fallback, obstacleId, goalLimit }, reason);
 }

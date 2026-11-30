@@ -153,7 +153,7 @@ export class DynamicMove {
     const sim = this.sim;
     const { plan } = action;
     const hadSupport = this.contacts().length > 0;
-    const drive = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, plan.limb, plan.direction, sim.fatigue) : null;
+    const drive = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, plan.limb, plan.direction, sim.fatigue, sim.rig) : null;
     const remaining = drive ? clamp01(drive.leverage * drive.fatigue / Math.max(1e-8, plan.launchAvailability)) : 1;
     const takeoff = hadSupport ? scale(plan.launch, remaining) : v();
     if (drive && length(takeoff) > ENERGY.action.motionThreshold) {
@@ -173,10 +173,11 @@ export class DynamicMove {
     sim.events.emit({ type: 'burst', point: sim.rig.centerOfMass, limb: plan.limb, intensity: length(takeoff) });
     // A high hand launch can actively leave one loaded toe. The other pins are resolved independently.
     if (isHand(plan.limb) && plan.charge >= C.legPushCharge && takeoff.y > 1.2) {
-      const toes = this.contacts().filter((id) => !isHand(id));
+      const toes = this.contacts().filter((id) => !isHand(id) && (!drive || drive.shares[id] > 0));
       const trailing = toes.sort((a,b) => sim.limbs[a].point.y - sim.limbs[b].point.y)[0];
       const contact = trailing && sim.limbs[trailing].contact;
-      if (contact && dot(unit(sub(sim.pose.pelvis, contact.point)), plan.direction) > .72 && contact.hold.step * contact.quality > .5) {
+      if (contact && dot(unit(sub(sim.pose.pelvis, contact.point)), plan.direction) > .72
+        && (contact.volumeSurface?.quality ?? contact.hold.step) * contact.quality > .5) {
         this.release(trailing, 'push');
       }
     }

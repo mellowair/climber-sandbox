@@ -64,8 +64,6 @@ sim.events.subscribe((event) => {
 });
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
-const power = get<HTMLButtonElement>('power');
-const powerValue = get('power-progress');
 const liveMove = get('live-move');
 let previewDirty = true;
 const dialog = get<HTMLDialogElement>('debug-dialog');
@@ -73,7 +71,7 @@ let overviewMode = true;
 let portraitBlocked = false;
 let hasStarted = false;
 const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused && !sim.session.expired;
-const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons, power }, {
+const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons }, {
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
 });
@@ -207,7 +205,6 @@ segmentSelect.value = 'vertical';
 function reflectSegment() { angle.value = String(sim.wall.segments?.find((segment) => segment.id === segmentSelect.value)?.angle ?? sim.wallAngle); }
 reflectSegment();
 segmentSelect.addEventListener('change', reflectSegment);
-power.title = '点按开启爆发，再长按一只手并释放';
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = sim.wall.label;
@@ -402,7 +399,7 @@ get('camera-defaults').addEventListener('click', () => {
   });
   previewDirty = true;
 });
-text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。直接移动使用摇杆，长按四肢后松开执行静态蓄力。爆发键切换手部动态模式。改动墙段角度从起步重置本次测试。`);
+text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。直接移动使用摇杆，手部未满为静态，满蓄后松手才爆发。脚部蓄力保持静态。改动墙段角度从起步重置本次测试。`);
 text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。墙上体力随综合负荷更新，地面休息以真实时间计算。`);
 
 const bodyAbilities = Object.fromEntries(BODY_ABILITIES.map((key) => [key,
@@ -519,24 +516,19 @@ function updateCharge(now: number): void {
     button.dataset.selected = String(selected);
     button.setAttribute('aria-pressed', String(selected));
     button.dataset.active = String(active);
-    button.dataset.mode = active ? (input.mode === 'DynamicMove' ? 'dynamic' : 'static') : '';
+    button.dataset.mode = active ? (input.dynamicReady ? 'ready' : 'static') : '';
     button.dataset.tier = active && input.charging ? actionTier(progress) : '';
     button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
     button.style.setProperty('--charge-angle', `${active && input.charging ? progress * 360 : 0}deg`);
   }
   stick.style.setProperty('--dx', `${input.direction.x * 102}%`);
   stick.style.setProperty('--dy', `${-input.direction.y * 102}%`);
-  text(chargeReadout, input.charging ? pct(progress) : '—');
-  const dynamicCharge = input.charging && input.mode === 'DynamicMove';
-  power.style.setProperty('--power-percent', dynamicCharge ? pct(progress) : '0%');
-  power.dataset.charging = String(dynamicCharge);
-  power.setAttribute('aria-pressed', String(dynamicCharge || input.powerArmed));
-  powerValue.hidden = !dynamicCharge && !input.powerArmed;
-  text(powerValue, dynamicCharge ? pct(progress) : '选择一只手');
+  text(chargeReadout, input.dynamicReady ? '爆发就绪' : input.charging ? Math.floor(progress * 100) + '%' : '—');
 }
 
 const actionNames: Record<ClimbInputState, string> = {
-  ChargedStaticExecuting: '静态蓄力移动', Idle: '就绪', StaticMoving: '静态移动', StaticAdjusting: '局部调整', DynamicCharging: '动态蓄力',
+  ChargedStaticExecuting: '静态蓄力移动', Idle: '就绪', StaticMoving: '静态移动', StaticAdjusting: '局部调整',
+  StaticCharging: '静态蓄力', DynamicCharging: '动态蓄力', DynamicReady: '爆发就绪',
   DynamicExecuting: '动态执行', Contacting: '接触中', FreeLimb: '自由肢体', Recovering: '动作缓冲',
 };
 
@@ -547,7 +539,6 @@ function updateInterface(aim: Preview | null, fps: number): void {
   const ready = gameplayAllowed() && sim.canOperate;
   const ended = (sim.phase === 'Ground' || sim.completed || sim.session.expired) && !overviewMode;
   for (const button of limbButtons) button.disabled = !ready;
-  power.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
   text(pause, sim.paused ? '继续模拟' : '暂停模拟');
   playPause.hidden = overviewMode || ended;
@@ -570,7 +561,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
   text(gestureHint, input.waitNeutral ? '摇杆回中后再移动' : input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲`
-    : input.powerArmed ? '长按一只手，松手爆发' : '点选肢体后推摇杆');
+    : input.dynamicReady ? '松手爆发 · 滑出取消' : input.charging ? '松手移动 · 滑出取消' : '点选肢体后推摇杆');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
@@ -580,7 +571,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
   text(holdValue, aim?.obstacle?.holdId ?? input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
   const action = sim.actionState;
-  const modeLabel = input.charging ? (input.mode === 'DynamicMove' ? '动态蓄力' : '静态蓄力') : actionNames[action];
+  const modeLabel = input.charging ? (input.dynamicReady ? '爆发就绪' : '静态蓄力') : actionNames[action];
+  game.dataset.chargeState = input.dynamicReady ? 'DynamicReady' : input.charging ? 'Charging' : 'Idle';
   text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : modeLabel);
   liveMove.setAttribute('aria-hidden', String(overviewMode || (!input.activeLimb && action !== 'FreeLimb')));
   text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${modeLabel}`);

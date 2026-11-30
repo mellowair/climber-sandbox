@@ -6,6 +6,7 @@ import { panelContact, localPoint, wallPoint } from './holds.ts';
 import type { HoldVolume } from './route-geometry.ts';
 import type { SupportSnapshot } from './support-loads.ts';
 import type { Support } from './loads.ts';
+import { volumeContacts } from './volume-contact.ts';
 
 export type AssistMode = 'DirectMove' | 'ChargedStaticMove';
 export const SNAP = {
@@ -76,6 +77,12 @@ export function snapContact(request: Request): AssistReading {
     if (exact) candidates.push({ sample: exact, volume,
       score: retain && retain !== volume.id ? radius * .42 : 0, manual: true });
     if (limit <= 0 || exact || !nearby(volume, origin, limit)) continue;
+    for (const sample of volumeContacts(volume, limb, origin, limit)) {
+      const delta = sub(sample.point, origin);
+      const d = length(delta);
+      if (d <= limit && dot(delta, heading) >= -limit * .24)
+        candidates.push({ sample, volume, score: d, manual: false });
+    }
     const point = toLocal(volume, origin);
     const p = localPoint(volume.hold, point);
     const location = v(p.x, p.y);
@@ -107,7 +114,7 @@ export function snapContact(request: Request): AssistReading {
     const baseline = entry.manual ? sample.point : origin;
     const best = volume.hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot']?.flatMap(({ center, best }) => best?.length ? best : [center])
       ?? volume.hold.sweetSpots;
-    if (bestRadius > 0) {
+    if (bestRadius > 0 && !sample.volumeSurface) {
       const nearestBest = best.map((point) => panelContact(volume, wallPoint(volume.hold, point), limb))
         .filter((contact): contact is Contact => !!contact && distance(contact.point, baseline) <= bestRadius
           && distance(contact.point, sample.point) > 1e-6 && contact.quality > sample.quality + 1e-6)

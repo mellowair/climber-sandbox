@@ -54,6 +54,8 @@ export type ContactPlacement = { footprint: ContactFootprint; fit: number; cover
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
 export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry };
+export type VolumeFaceRule = { friction?: number; quality?: number; feet?: boolean;
+  hand?: boolean; edgeWidth?: number; directions?: readonly Vec3[] };
 export type ContactCapacity = {
   maxHandContacts?: number; maxFootContacts?: number; maxTotalContacts?: number;
   allowMatch?: boolean; allowSwap?: boolean; footprint?: Partial<Record<'hand' | 'foot', Vec2>>;
@@ -64,7 +66,7 @@ export type Hold = {
   position: Vec3;
   baseDepth?: number;
   size: Vec2;
-  shape: 'ellipse' | 'box' | 'wedge' | 'rail' | 'facet' | 'asymmetric';
+  shape: 'ellipse' | 'box' | 'triangle' | 'wedge' | 'rail' | 'facet' | 'asymmetric';
   rotationDeg: number;
   wallRegion: string;
   onRoute?: boolean;
@@ -86,6 +88,7 @@ export type Hold = {
   fitGeometry?: ContactFitGeometry;
   sculpted?: boolean;
   contactPatches?: { hand: readonly ContactPatch[]; foot: readonly ContactPatch[] };
+  volumeSurfaces?: Readonly<Record<string, VolumeFaceRule>>;
   support?: { hand?: HoldSupport; foot?: HoldSupport & { mode?: Exclude<ForceMode, 'grip' | 'sloper'> } };
   impactTolerance?: number;
   extensions: Readonly<Record<string, unknown>>;
@@ -97,7 +100,9 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly region?: ContactRegion; readonly fitGeometry?: ContactFitGeometry; readonly placement?: ContactPlacement; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
   readonly supportNormal?: Vec3; readonly allowedWorldDirections?: readonly Vec3[];
   readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle;
-  readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean };
+  readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean;
+  readonly volumeSurface?: { id: string; outline: readonly Vec2[]; friction: number;
+    mode: 'pressure' | 'friction' | 'grip'; quality: number } };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {

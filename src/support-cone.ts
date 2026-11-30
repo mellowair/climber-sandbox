@@ -48,15 +48,15 @@ export function supportCone(id: Limb, contact: Contact): SupportCone {
   const up = contact.wallUp ?? v(0, 1);
   const surface = unit(contact.normal ?? wall);
   const preferred = unit(contact.preferredWorldDirection ?? hold.preferredDirection);
-  const friction = clamp(options?.friction ?? hold.friction ?? defaults.friction, 0, 3);
-  const mode = contact.auxiliary ? 'friction' : options?.mode ?? (hand
+  const friction = clamp(contact.volumeSurface?.friction ?? options?.friction ?? hold.friction ?? defaults.friction, 0, 3);
+  const mode = contact.auxiliary ? 'friction' : contact.volumeSurface?.mode ?? options?.mode ?? (hand
     ? contact.style === 'palm' ? 'friction' : (contact.style ?? hold.type.toLowerCase()) === 'sloper' ? 'sloper' : 'grip'
     : (hold.type === 'Volume' || hold.type === 'Sloper' || contact.style === 'palm') ? 'friction' : 'pressure');
   const normal = contact.supportNormal ?? (mode === 'pressure' ? unit(add(scale(up, .94), scale(surface, .45))) : surface);
   let rays: Vec3[];
   if (mode === 'pressure' || mode === 'friction' || mode === 'heelHook' || mode === 'toeHook') {
     // Hook names are reserved. Their default cone remains compressive.
-    rays = pressureRays(cone(normal, friction, 8), wall);
+    rays = pressureRays(cone(normal, friction, 8), contact.volumeSurface ? surface : wall);
   } else {
     const sloper = mode === 'sloper';
     const inward = -dot(preferred, surface);
@@ -67,19 +67,19 @@ export function supportCone(id: Limb, contact: Contact): SupportCone {
       if (hold.palmPush) rays.push(...pressureRays(cone(surface, friction, 4), wall));
     } else if (dot(preferred, axis) > .93) rays.push(preferred);
   }
-  if (!contact.auxiliary && (contact.allowedWorldDirections?.length || options?.directions?.length)) {
+  if (!contact.auxiliary && (contact.allowedWorldDirections?.length || !contact.volumeSurface && options?.directions?.length)) {
     const authored = (contact.allowedWorldDirections ?? options?.directions ?? []).map((ray) => unit(ray));
     const compressive = mode === 'pressure' || mode === 'friction' || mode === 'heelHook' || mode === 'toeHook';
     rays = compressive ? authored.filter((ray) => {
       const pressure = dot(ray, normal);
-      return pressure > 0 && dot(ray, wall) >= -1e-9 && length(sub(ray, scale(normal, pressure))) <= friction * pressure + 1e-9;
+      return pressure > 0 && dot(ray, contact.volumeSurface ? surface : wall) >= -1e-9 && length(sub(ray, scale(normal, pressure))) <= friction * pressure + 1e-9;
     }) : authored;
   }
   return { mode, normal, surface, wall, preferred, friction, rays };
 }
 
 export function forceQuality(contact: Contact, force: Vec3): number {
-  if (contact.auxiliary) return 1; // friction is already bounded by the compressive rays
+  if (contact.auxiliary || contact.volumeSurface?.mode !== undefined && contact.volumeSurface.mode !== 'grip') return 1;
   if (length(force) < 1e-7) return 1;
   const angle = angleBetween(contact.preferredWorldDirection ?? contact.hold.preferredDirection, force);
   return clamp01(1 - (angle / rad(Math.max(.5, contact.hold.toleranceDeg))) ** contact.hold.directionFalloff);

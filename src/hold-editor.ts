@@ -22,7 +22,7 @@ const numeric = {
   footX: ['标准脚部占用半宽 · m', .005, .25, .001], footY: ['标准脚部占用半长 · m', .005, .25, .001],
 } as const;
 const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Macro', 'Volume'];
-const shapes: Hold['shape'][] = ['ellipse', 'box', 'wedge', 'facet', 'rail', 'asymmetric'];
+const shapes: Hold['shape'][] = ['ellipse', 'box', 'triangle', 'wedge', 'facet', 'rail', 'asymmetric'];
 const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许并点', palmPush: '允许掌推', onRoute: '当前线路' } as const;
 type Flag = keyof typeof flags;
 

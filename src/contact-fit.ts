@@ -7,7 +7,7 @@ import { positionInContactRegion } from './holds.ts';
 
 export const CONTACT_FIT = {
   footprint: { hand: { x: .034, y: .027 }, foot: { x: .031, y: .026 } },
-  engagedRadius: .46, engagedSamples: 8, minimumSamples: 3, minimumFit: .46, comfortable: .78,
+  engagedRadius: .46, engagedSamples: 8, minimumFit: .46, comfortable: .78,
   nominalDepth: .020,
 };
 
@@ -56,7 +56,7 @@ export function pointOnFootprint(footprint: ContactFootprint, phase: number): Ve
 }
 
 function footprintCoverage(contact: Contact, footprint: ContactFootprint): number {
-  if (!contact.surfaceLocal || !contact.region) return 1;
+  if (!contact.surfaceLocal || (!contact.region && !contact.volumeSurface)) return 1;
   const center = contact.surfaceLocal;
   if (!contact.treadEdge && !positionInContactRegion(contact, center)) return 0;
   let within = 0;
@@ -117,9 +117,10 @@ export function contactPlacement(limb: Limb, contact: Contact, body: Body, appro
   if (!isHand(limb) && contact.auxiliary) return { footprint, fit: 1, footMode: contact.auxiliary,
     coverage: contact.auxiliary === 'BraceContact' ? .25 : .34 };
   const coverage = footprintCoverage(contact, footprint);
-  if (coverage < (isHand(limb) ? CONTACT_FIT.minimumSamples / CONTACT_FIT.engagedSamples : .125)) return { footprint, fit: 0, reason: 'region' };
-  const factor = geometricFit(limb, contact, body, footprint);
-  const footMode = !isHand(limb) ? contact.treadEdge || coverage < .75 ? 'PartialContact' : 'FullContact' : undefined;
+  if (coverage < .125) return { footprint, fit: 0, reason: 'region' };
+  const factor = contact.volumeSurface ? 1 : geometricFit(limb, contact, body, footprint);
+  const sideBrace = contact.volumeSurface?.mode === 'friction' && contact.volumeSurface.id.startsWith('side-');
+  const footMode = !isHand(limb) ? contact.treadEdge || coverage < .75 ? 'PartialContact' : sideBrace ? 'BraceContact' : 'FullContact' : undefined;
   // Partial tread accepts genuine overlap, while an authored incompatible shoe opening still fails at full coverage.
   const fit = factor || (footMode === 'PartialContact' && contact.region && !contact.fitGeometry && !contact.hold.fitGeometry ? 1 : 0);
   return fit > 0 ? { footprint, fit, ...(footMode && { coverage, footMode }) } : { footprint, fit: 0, reason: 'geometry' };
@@ -130,6 +131,10 @@ export function placeContact(limb: Limb, contact: Contact, body: Body, approach:
 }
 
 export function contactSpaceOverlaps(first: Contact, a: ContactFootprint, second: Contact, b: ContactFootprint): boolean {
+  if (first.volumeSurface?.id !== second.volumeSurface?.id) {
+    const reach = Math.min(a.x, a.y) + Math.min(b.x, b.y);
+    return length(sub(first.point, second.point)) < reach;
+  }
   const difference = first.surfaceLocal && second.surfaceLocal
     ? v(first.surfaceLocal.x - second.surfaceLocal.x, first.surfaceLocal.y - second.surfaceLocal.y, first.surfaceLocal.z - second.surfaceLocal.z)
     : v(first.point.x - second.point.x, first.point.y - second.point.y, first.point.z - second.point.z);

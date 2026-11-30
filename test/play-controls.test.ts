@@ -35,7 +35,7 @@ function simulate(sim: Simulation, controls: PlayControls, frames: number, stick
     controls.next();
   }
 }
-function charge(sim: Simulation, controls: PlayControls, limb: Limb, target: WorldTarget, time = 1200) {
+function charge(sim: Simulation, controls: PlayControls, limb: Limb, target: WorldTarget, time = limb.endsWith('Hand') ? 1000 : 1200) {
   const aim = sim.directionToTarget(limb, target);
   assert.ok(controls.begin(limb, 'charge', 0));
   assert.equal(controls.isCharging(80), false);
@@ -105,9 +105,8 @@ test('maximum foot charge reaches a distant step with fixed other anchors and no
   const events: string[] = [];
   sim.events.subscribe(({ type }) => events.push(type));
   controls.select('rightFoot');
-  assert.equal(controls.togglePower(), false);
-  assert.equal(sim.notice.text, HAND_POWER_HINT);
   assert.equal(sim.execute({ limb: 'rightFoot', dynamic: true, direction: v(1), force: 1, adjust: false }), false);
+  assert.equal(sim.notice.text, HAND_POWER_HINT);
   charge(sim, controls, 'rightFoot', { holdId: 'T01', point });
   for (let i = 0; i < 28; i++) {
     simulate(sim, controls, 1);
@@ -244,16 +243,23 @@ test('assist respects collision and never overrides a marked hold with another g
   assert.deepEqual(sim.anchors(), first);
 });
 
-test('armed Power routes hand charge through the existing dynamic catch and drop system', () => {
+test('full hand charge stays ready and only release routes to the dynamic catch and drop system', () => {
   const sim = new Simulation(dynamicLab('reach')!);
   const controls = new PlayControls(sim);
   const point = sample(sim, 'rightHand', 'D01').point;
-  assert.ok(controls.togglePower());
-  assert.equal(controls.mode(0), 'DynamicMove');
-  charge(sim, controls, 'rightHand', { holdId: 'D01', point });
-  assert.equal(controls.armed, false);
   const ran: string[] = [];
   sim.events.subscribe(({ type }) => ran.push(type));
+  const target = { holdId: 'D01', point };
+  const aim = sim.directionToTarget('rightHand', target);
+  assert.ok(controls.begin('rightHand', 'key', 0));
+  controls.prepare(1100, aim, aim);
+  assert.equal(controls.mode(1100), 'ChargedStaticMove');
+  controls.prepare(1200, aim, aim);
+  controls.prepare(1500, aim, aim);
+  assert.equal(controls.mode(1500), 'DynamicMove');
+  assert.equal(sim.dynamic?.busy, false);
+  assert.equal(ran.filter((event) => event === 'dynamic-ready').length, 1);
+  controls.finish('key', true, 1500, aim, target);
   for (let n = 0; n < 40; n++) simulate(sim, controls, 1);
   assert.ok(ran.includes('burst') && ran.includes('foot-slip'));
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'D01');

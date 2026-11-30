@@ -12,6 +12,7 @@ import type { Preview, Simulation } from './simulation.ts';
 import { currentSupports, supportDrive } from './support-loads.ts';
 import { abilityScale } from './support-profile.ts';
 import { tracePanels } from './wall-segments.ts';
+import { volumeContacts, volumeFaces } from './volume-contact.ts';
 
 export type DynamicPlan = {
   limb: Limb; origin: Vec3; goal: Vec3; direction: Vec3; launch: Vec3; charge: number; force: number;
@@ -56,7 +57,7 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const leverage = feet.reduce((best, { contact }) => Math.max(best, dot(unit(sub(sim.pose.pelvis, contact.point)), direction)), 0);
   const kSupport = clamp(.20 + footQuality * .31 + handQuality * .11, .18, 1);
   const kDirection = .62 + .38 * clamp01(feet.length ? leverage : handQuality * .23);
-  const support = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, limb, direction, sim.fatigue) : null;
+  const support = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, limb, direction, sim.fatigue, sim.rig) : null;
   const potential = support
     ? C.launchSpeed * Math.sqrt(abilityScale(sim.profile.limbs[limb].Power)) * charge
       * support.leverage * kDirection
@@ -77,9 +78,14 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
     if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet) || intent.target && intent.target.holdId !== hold.id) continue;
     const samples = intent.target ? [volume.panel?.local(intent.target.point) ?? intent.target.point]
       : [hold.position, ...(hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'].map(({ center }) =>
-        wallPoint(hold, center)) ?? [])];
+        wallPoint(hold, center)) ?? []), ...volumeFaces(volume).filter((face) => face.edge).flatMap(({ geometry }) =>
+        geometry.points.map((point, i) => {
+          const edge = blend(point, geometry.points[(i + 1) % geometry.points.length], .5);
+          return volume.panel?.local(edge) ?? edge;
+        }))];
     for (const sample of samples) {
-      const contact = panelContact(volume, sample, limb);
+      const contact = panelContact(volume, sample, limb) ??
+        volumeContacts(volume, limb, volume.panel?.at(sample) ?? sample, .025)[0];
       if (!contact) continue;
       const capacity = sim.contactDecision(limb, contact, true);
       if (capacity.kind === 'blocked') {

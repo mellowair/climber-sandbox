@@ -50,9 +50,6 @@
           <button class="limb-button" type="button" data-limb="leftFoot" disabled><span>左脚 <kbd>3</kbd></span></button>
           <button class="limb-button" type="button" data-limb="rightFoot" disabled><span>右脚 <kbd>4</kbd></span></button>
         </div>
-        <button id="power" class="power-button" type="button" aria-pressed="false" disabled>
-          <span>爆发 <kbd>P</kbd></span><output id="power-progress" hidden></output>
-        </button>
         <p class="gesture-hint" id="gesture-hint">点选肢体后推摇杆</p>
         <output id="live-move" class="live-move" aria-hidden="true"></output>
         <div class="overview-sheet" id="overview-sheet">
@@ -72,7 +69,7 @@
 
   <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
     <header class="debug-header"><h2 id="debug-title">开发者面板</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
-    <p class="keyboard">点按 1–4 选择 · 方向键移动 · 长按肢体蓄力 · P 切换手部爆发</p>
+    <p class="keyboard">点按 1–4 选择 · 方向键移动 · 长按肢体蓄力 · 手部满蓄松开爆发 · Esc 取消</p>
     <div class="debug-actions">
       <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="pose-step" type="button">单步 1/30 秒</button><button id="reset" type="button">重置姿态</button>
       <label for="debug-limb">调试肢体</label><select id="debug-limb"><option value="leftHand">左手</option><option value="rightHand" selected>右手</option><option value="leftFoot">左脚</option><option value="rightFoot">右脚</option></select>

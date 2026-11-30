@@ -4,6 +4,7 @@ import { isHand } from './model.ts';
 import type { Contact, ContactFitGeometry, ContactPatch, ContactRegion, Hold, Limb } from './model.ts';
 import { holdSurfaceAt, pointInHoldFace } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
+import { volumeContacts, volumeFaceOutline, volumeFaces } from './volume-contact.ts';
 
 export function localPoint(hold: Hold, point: Vec2): Vec2 {
   return rotateZ(v(point.x - hold.position.x, point.y - hold.position.y), -rad(hold.rotationDeg));
@@ -48,11 +49,10 @@ export function contactsAtWorld(volumes: readonly HoldVolume[], limb: Limb, poin
     if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet)) continue;
     const local = panel?.local(point) ?? point;
     const top = holdSurfaceAt(volume, local);
-    if (!top) continue;
-    const distanceFromFace = local.z - top.point.z;
-    if (distanceFromFace < -.014 || distanceFromFace > gap) continue;
-    const contact = panelContact(volume, local, limb);
+    const depth = top ? local.z - top.point.z : Infinity;
+    const contact = depth >= -.014 && depth <= gap ? panelContact(volume, local, limb) : null;
     if (contact) candidates.push(contact);
+    if (!contact) candidates.push(...volumeContacts(volume, limb, point, gap));
   }
   return candidates.sort((a, b) => distance(a.point, point) - distance(b.point, point));
 }
@@ -60,6 +60,7 @@ export function contactsAtWorld(volumes: readonly HoldVolume[], limb: Limb, poin
 type ContactSample = { quality: number; region: ContactRegion; style?: ContactPatch['style']; fitGeometry?: ContactFitGeometry };
 
 export function positionInContactRegion(contact: Contact, local: Vec2): boolean {
+  if (contact.volumeSurface) return volumeFaceOutline(local, contact.volumeSurface.outline);
   if (!pointInHoldFace(contact.hold, local)) return false;
   const region = contact.region;
   if (!region) return true;
@@ -111,6 +112,7 @@ export function effectiveOutline(hold: Hold): Vec3[] {
 export function contactOutlines(volume: HoldVolume, limb: Limb): Vec3[][] {
   const { hold, panel } = volume;
   const patches = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'];
+  const volumeOutlines = volumeFaces(volume).filter((face) => isHand(limb) ? face.edge > 0 : face.feet).map(({ geometry }) => [...geometry.points]);
   const shapes = patches ? patches.map(({ center, radius }) => Array.from({ length: 24 }, (_, i) => {
     const a = i * Math.PI / 12;
     const at = (t: number) => v(center.x + t * radius.x * Math.cos(a), center.y + t * radius.y * Math.sin(a));
@@ -122,11 +124,11 @@ export function contactOutlines(volume: HoldVolume, limb: Limb): Vec3[][] {
       else high = fraction;
     }
     return wallPoint(hold, at(low));
-  })) : [effectiveOutline(hold)];
-  return shapes.map((outline) => outline.flatMap((p) => {
+  })) : volumeOutlines.length ? [] : [effectiveOutline(hold)];
+  return [...volumeOutlines, ...shapes.map((outline) => outline.flatMap((p) => {
     const top = holdSurfaceAt(volume, p);
     return top ? [panel?.at(top.point) ?? top.point] : [];
-  }));
+  }))];
 }
 
 export function contactsAt(holds: readonly Hold[], limb: Limb, point: Vec2): Contact[] {

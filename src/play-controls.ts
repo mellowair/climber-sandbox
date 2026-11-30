@@ -4,16 +4,15 @@ import type { Vec2 } from './math.ts';
 import { isHand } from './model.ts';
 import type { Limb, PlayerIntent, WorldTarget } from './model.ts';
 import type { Preview, Simulation } from './simulation.ts';
-import { HAND_POWER_HINT, LIMB_LABELS } from './simulation.ts';
+import { LIMB_LABELS } from './simulation.ts';
 
 export type ActionMode = 'DirectMove' | 'ChargedStaticMove' | 'DynamicMove';
 export type InputSource = string | number;
-type Press = { limb: Limb; source: InputSource; since: number; mode: Exclude<ActionMode, 'DirectMove'> };
+type Press = { limb: Limb; source: InputSource; since: number; ready: boolean };
 
 
 export class PlayControls {
   selected: Limb = 'rightHand';
-  armed = false;
   waitNeutral = false;
   lastSwap: { from: Limb; to: Limb; time: number; waited: boolean } | null = null;
   press: Press | null = null;
@@ -30,7 +29,6 @@ export class PlayControls {
       if ((event.type !== 'HandSwap' && event.type !== 'FootSwap') || !event.otherLimb || !event.limb) return;
       this.press = null;
       this.queued = null;
-      this.armed = false;
       this.direct = null;
       this.sim.setCharge(null);
       this.selected = event.otherLimb;
@@ -44,8 +42,8 @@ export class PlayControls {
   get activeLimb(): Limb | null { return this.press?.limb ?? this.sim.staticLimb ?? this.sim.actionLimb; }
 
   mode(now: number): ActionMode {
-    return this.isCharging(now) && this.press ? this.press.mode
-      : this.sim.moveMode === 'DynamicMove' || this.armed ? 'DynamicMove'
+    return this.isCharging(now) && this.press ? this.dynamicReady(now) ? 'DynamicMove' : 'ChargedStaticMove'
+      : this.sim.moveMode === 'DynamicMove' ? 'DynamicMove'
       : this.sim.moveMode === 'ChargedStaticMove' ? 'ChargedStaticMove' : 'DirectMove';
   }
 
@@ -57,6 +55,8 @@ export class PlayControls {
     return this.isCharging(now) ? clamp01((now - this.press!.since) / (CLIMB_INPUT.chargeSeconds * 1000)) : 0;
   }
 
+  dynamicReady(now: number): boolean { return !!this.press && isHand(this.press.limb) && this.progress(now) >= 1; }
+
   setMagnitude(magnitude: number): void {
     this.magnitude = Number.isFinite(magnitude) ? clamp01(magnitude) : 0;
     if (this.magnitude <= CLIMB_INPUT.neutral) this.waitNeutral = false;
@@ -66,34 +66,14 @@ export class PlayControls {
     if (this.selected === limb) return;
     this.stopDirect(false);
     this.selected = limb;
-    if (this.armed && !isHand(limb)) {
-      this.armed = false;
-      this.sim.say(HAND_POWER_HINT, 'warn');
-    }
     this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
     this.changed();
-  }
-
-  togglePower(): boolean {
-    if (!this.sim.canOperate || this.press || this.sim.paused) return false;
-    if (!isHand(this.selected)) { this.sim.say(HAND_POWER_HINT, 'warn'); return false; }
-    this.stopDirect(false);
-    this.queued = null;
-    this.armed = !this.armed;
-    if (!this.armed) this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
-    this.changed();
-    return true;
   }
 
   begin(limb: Limb, source: InputSource, now: number): boolean {
     if (!this.sim.canOperate || this.sim.paused || this.press) return false;
     this.stopDirect(false);
-    const mode = this.armed && isHand(limb) ? 'DynamicMove' : 'ChargedStaticMove';
-    if (this.armed && !isHand(limb)) {
-      this.armed = false;
-      this.sim.say(HAND_POWER_HINT, 'warn');
-    }
-    this.press = { limb, source, since: now, mode };
+    this.press = { limb, source, since: now, ready: false };
     this.changed();
     return true;
   }
@@ -108,10 +88,7 @@ export class PlayControls {
     this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
     if (released) {
       this.select(press.limb);
-      if (intent) {
-        if (press.mode === 'DynamicMove') this.armed = false;
-        this.submit(intent);
-      }
+      if (intent) this.submit(intent);
     }
     this.changed();
   }
@@ -122,10 +99,15 @@ export class PlayControls {
 
   prepare(now: number, direction: Vec2, aim: Vec2): void {
     const press = this.press;
-    if (press || this.armed || this.queued) {
+    if (press || this.queued) {
       if (press && this.isCharging(now)) {
         const world = this.sim.inputPanel(press.limb)?.vector(v(aim.x, aim.y)) ?? v(aim.x, aim.y);
-        this.sim.setCharge({ limb: press.limb, direction: world, amount: this.progress(now), mode: press.mode });
+        const ready = this.dynamicReady(now);
+        if (ready && !press.ready) {
+          press.ready = true;
+          this.sim.events.emit({ type: 'dynamic-ready', limb: press.limb, point: this.sim.rig.limbs[press.limb].end });
+        }
+        this.sim.setCharge({ limb: press.limb, direction: world, amount: this.progress(now), mode: ready ? 'DynamicMove' : 'ChargedStaticMove' });
       }
       return;
     }
@@ -163,7 +145,7 @@ export class PlayControls {
     this.stopDirect(false);
     this.sim.cancelDirectDock();
     this.press = this.queued = null;
-    this.armed = this.waitNeutral = false;
+    this.waitNeutral = false;
     this.magnitude = 0;
     this.sim.setCharge(null);
   }
@@ -177,10 +159,10 @@ export class PlayControls {
 
   private intent(press: Press, now: number, direction: Vec2, target?: WorldTarget): PlayerIntent {
     const charge = clamp01((now - press.since) / (CLIMB_INPUT.chargeSeconds * 1000));
-    const dynamic = press.mode === 'DynamicMove';
+    const dynamic = isHand(press.limb) && charge >= 1;
     const aim = v(direction.x, direction.y);
     return { limb: press.limb, direction: length(aim) ? unit(aim) : v(), force: mix(dynamic ? .17 : .20, 1, charge),
-      charge, adjust: false, dynamic, mode: press.mode, target };
+      charge, adjust: false, dynamic, mode: dynamic ? 'DynamicMove' : 'ChargedStaticMove', target };
   }
 
   private submit(intent: PlayerIntent): void {

@@ -31,7 +31,8 @@ export function mountPoseDebug(sim: Simulation) {
     '动作 / 发力方式', '峰值重心速度 · m/s', '启动速度 XYZ · m/s', '重心接触速度 XYZ · m/s',
     '力度 / 蓄力', '肢体接触速度 XYZ · m/s', '法向接触速度 · m/s', '动态重心位移 XYZ · m',
     '身体运动状态', '有效质量 · kg', '接触动能 · J', '接触冲击 · N', '分担冲击（左手 / 右手 / 左脚 / 右脚）· N',
-    '冲击分担未满足 · N', '动态冲击负荷 · N', '动态冲击失稳'];
+    '冲击分担未满足 · N', '动态冲击负荷 · N', '动态冲击失稳',
+    '可达判定', '肩部或髋部世界 XYZ', '候选接触世界 XYZ', '目标距离 / 最大肢体可达 · m'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -58,6 +59,7 @@ export function mountPoseDebug(sim: Simulation) {
     const check = sim.checkCurrentPose();
     const report = sim.poseReport;
     const action = sim.actionTelemetry;
+    const reach = sim.reachDebug;
     const phase = sim.dynamic?.stage ?? sim.motion?.stage;
     const error = Math.max(0, ...Object.values(check.contactErrors));
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
@@ -73,7 +75,9 @@ export function mountPoseDebug(sim: Simulation) {
       action.impactSpeed.toFixed(3), vector(action.centerChange), sim.bodyState, sim.dynamic?.effectiveMass.toFixed(1) ?? '—',
       sim.dynamic?.energy.toFixed(1) ?? '—', sim.dynamic?.impactForce.toFixed(1) ?? '—',
       ...(sim.dynamic ? [sim.dynamic.impactShares, sim.dynamic.impactResidual, sim.dynamic.loads, sim.dynamic.instability]
-        .map((sample) => typeof sample === 'number' ? sample.toFixed(2) : LIMBS.map((id) => sample[id].toFixed(2)).join(' / ')) : ['—', '—', '—', '—'])];
+        .map((sample) => typeof sample === 'number' ? sample.toFixed(2) : LIMBS.map((id) => sample[id].toFixed(2)).join(' / ')) : ['—', '—', '—', '—']),
+      reach ? LIMB_LABELS[reach.limb] + ' · ' + (reach.failure ?? '通过') : '—', reach ? vector(reach.root) : '—',
+      reach ? vector(reach.goal) : '—', reach ? reach.distance.toFixed(3) + ' / ' + reach.maximum.toFixed(3) : '—'];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];
