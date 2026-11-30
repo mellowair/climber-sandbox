@@ -27,7 +27,7 @@ import { ClimbEvents } from './climb-events.ts';
 import { DynamicMove } from './dynamic-move.ts';
 import type { BodyMotionState } from './dynamic-move.ts';
 import { planDynamic, previewDynamic } from './dynamic-plan.ts';
-import { assessSupport, currentSupports, evaluateSupport, SUPPORT } from './support-loads.ts';
+import { assessSupport, currentSupports, evaluateSupport, postureEffort, strengthCapacity, SUPPORT } from './support-loads.ts';
 import type { SupportSnapshot, SupportState } from './support-loads.ts';
 import { abilityProfile, validAbilityProfile } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
@@ -108,6 +108,7 @@ export class Simulation {
   private chargeBase: Pose | null = null;
   private staticControl: StaticControl | null = null;
   private staticDock: { id: Limb; contact: Contact } | null = null;
+  private staticMuscleLimited = false;
   private staticOutcome: ClimbInputState = 'Idle';
   private lastAction: { profile: ActionProfile; peakSpeed: number; launchVelocity: Vec3; landingVelocity: Vec3;
     force: number; charge: number; startCenter: Vec3; limbVelocity: Vec3; contactVelocity: Vec3; impactSpeed: number;
@@ -973,6 +974,7 @@ export class Simulation {
       point: v(clamp(flat.x, minX, maxX), clamp(flat.y, minY, maxY), Math.max(from.z, Math.min(STATIC_MOVE.freeDepth, from.z + STATIC_MOVE.liftStep))) };
     const target = candidate?.point ?? free.point;
     if (distance(from, target) < .00001) return;
+    this.staticMuscleLimited = false;
     for (const fraction of [1, .5]) {
       const wanted = blend(from, target, fraction);
       const adjusted = candidate ? this.findContact(id, wanted, true) : null;
@@ -1004,7 +1006,8 @@ export class Simulation {
       return;
     }
     const obstacle = this.poseReport?.obstacleId;
-    this.say(obstacle ? (this.panels.some((item) => item.segment.id === obstacle) ? '墙面挡住了移动。' : '岩点体积挡住了移动。')
+    this.say(this.staticMuscleLimited ? `${LIMB_LABELS[id]}力量不足，已停在可维持的姿态。`
+      : obstacle ? (this.panels.some((item) => item.segment.id === obstacle) ? '墙面挡住了移动。' : '岩点体积挡住了移动。')
       : '静态可达范围已到。', 'warn');
   }
 
@@ -1027,6 +1030,19 @@ export class Simulation {
     const result = solvePoseTick({ ...this.poseContext(this.anchors(id), { [id]: goal }), requested, candidateLimit: 10 });
     this.poseReport = result;
     if (!result.feasible) return false;
+    if (this.numericSupport) {
+      const coordination = this.profile.body.Coordination;
+      const effort = (rig: Skeleton) => {
+        const { muscle, jointFactor } = postureEffort(rig, id, false, coordination, this.body.weightKg);
+        return muscle / jointFactor;
+      };
+      const proposed = effort(result.rig);
+      const capacity = strengthCapacity(id, this.profile) * this.fatigue[id];
+      if (proposed > capacity && proposed > effort(this.rig) + .01) {
+        this.staticMuscleLimited = true;
+        return false;
+      }
+    }
     beforeAccept();
     this.acceptPose(result);
     return true;

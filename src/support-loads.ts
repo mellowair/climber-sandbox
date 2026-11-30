@@ -42,6 +42,26 @@ type Frame = {
   impact?: { force: Vec3; limb: Limb };
 };
 
+export function postureEffort(rig: Skeleton, id: Limb, attached: boolean, coordination: number, weightKg: number) {
+  const chain = rig.limbs[id];
+  const hand = isHand(id);
+  const extension = clamp01((chain.reach - .89) / .11);
+  const folded = clamp01((chain.flex - rad(106)) / rad(57));
+  const jointFactor = 1 - Math.max(extension * .10, folded * .17);
+  const high = clamp01((chain.end.y - (hand ? chain.root.y + .27 : rig.pelvis.y - .20)) / .48);
+  const crossed = clamp01(Math.abs(chain.end.x - chain.root.x) / chain.maxReach);
+  const lock = hand ? clamp01((chain.flex - rad(22)) / rad(100)) : folded * .75;
+  const motionCost = mix(1.18, .82, coordination / 100);
+  const posture = attached ? 18 * lock + 8 * extension + (hand ? 0 : 16 * high)
+    : 20 * chain.reach ** 2 + 12 * high + 8 * crossed;
+  const muscle = posture * motionCost * weightKg / LOAD.baseWeight;
+  return { muscle, jointFactor };
+}
+
+export function strengthCapacity(id: Limb, profile: AbilityProfile): number {
+  return abilityScale(profile.limbs[id].Strength) * (isHand(id) ? ABILITY_CURVE.handStrength : ABILITY_CURVE.legStrength);
+}
+
 export function evaluateSupport(frame: Frame): SupportSnapshot {
   const { rig, body, profile, contacts } = frame;
   const gravity = worldGravity(body.weightKg);
@@ -56,19 +76,9 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const defaults = hold && HOLD_SUPPORT[hold.type];
     const holdQuality = hold ? (hand ? hold.grip ?? defaults!.grip : hold.step ?? defaults!.foot) : 0;
     const fatigueFactor = clamp01(frame.fatigue[id]);
-    const baseStrength = abilityScale(properties.Strength) * (hand ? ABILITY_CURVE.handStrength : ABILITY_CURVE.legStrength);
+    const baseStrength = strengthCapacity(id, profile);
     const baseGrip = hand ? abilityScale(properties.Grip ?? ABILITY_CURVE.neutral) * ABILITY_CURVE.handGrip : baseStrength;
-    const chain = rig.limbs[id];
-    const extension = clamp01((chain.reach - .89) / .11);
-    const folded = clamp01((chain.flex - rad(106)) / rad(57));
-    const jointFactor = 1 - Math.max(extension * .10, folded * .17);
-    const high = clamp01((chain.end.y - (hand ? chain.root.y + .27 : rig.pelvis.y - .20)) / .48);
-    const crossed = clamp01(Math.abs(chain.end.x - chain.root.x) / chain.maxReach);
-    const lock = hand ? clamp01((chain.flex - rad(22)) / rad(100)) : folded * .75;
-    const motionCost = mix(1.18, .82, profile.body.Coordination / 100);
-    const posture = contact ? 18 * lock + 8 * extension + (hand ? 0 : 16 * high)
-      : 20 * chain.reach ** 2 + 12 * high + 8 * crossed;
-    const muscle = posture * motionCost * body.weightKg / LOAD.baseWeight;
+    const { muscle, jointFactor } = postureEffort(rig, id, !!contact, profile.body.Coordination, body.weightKg);
     const quality = contact?.quality ?? 0;
     const muscleCapacity = baseStrength * jointFactor * fatigueFactor;
     const gripUnscaled = baseGrip * holdQuality * quality * fatigueFactor * (anchor?.strength ?? 1);

@@ -239,3 +239,29 @@ test('the same maximum Crimp attempt holds with the upgraded operating hand only
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'D01');
   assert.ok(!events.includes('hand-slip:impact'));
 });
+test('a weak moving limb stops at its sustainable static pose and can return', () => {
+  const move = (strength: number) => {
+    const sim = new Simulation(GYM_ROUTE);
+    const profile = abilityProfile();
+    profile.limbs.rightHand.Strength = strength;
+    assert.ok(sim.setAbilityProfile(profile));
+    assert.ok(sim.release('rightHand'));
+    sim.setFatigue('rightHand', .24);
+    const pins = sim.anchors();
+    const origin = sim.rig.limbs.rightHand.end;
+    assert.ok(sim.beginStatic('rightHand'));
+    sim.aimStatic(v(.53, .85));
+    ticks(sim, 14);
+    assert.deepEqual(sim.anchors(), pins);
+    assert.ok(sim.checkCurrentPose().feasible);
+    return { sim, travel: distance(origin, sim.rig.limbs.rightHand.end) };
+  };
+  const weak = move(0);
+  const normal = move(60);
+  assert.ok(weak.travel < normal.travel * .4);
+  assert.match(weak.sim.notice.text, /力量不足/);
+  const height = weak.sim.rig.limbs.rightHand.end.y;
+  weak.sim.aimStatic(v(-.53, -.85));
+  ticks(weak.sim, 4);
+  assert.ok(weak.sim.rig.limbs.rightHand.end.y < height - .05);
+});

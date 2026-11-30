@@ -88,7 +88,7 @@ Power A 松开爆发键时执行。方案 B 点按爆发键后由肢体键蓄力
 - `support-profile.ts` 保存全身与分肢体的能力、成长曲线和预设。运行中可通过 `Simulation.setAbilityProfile` 更新，柔韧改变先校验当前姿态。重试会保留角色配置，并将疲劳系数复位到 1。
 - `support-cone.ts` 根据实际接触面、墙段、岩点配置和手脚使用方式生成世界力锥。岩点可在 `Hold.support.hand/foot` 中填写 `mode`、`normal`、`directions`、`friction` 和 `spread`。向量使用岩点局部系，与旋转和墙段一起变换。脚勾名称预留，当前使用压缩方向限制。
 - `support-loads.ts` 将几何与重心传给 `loads.ts` 的约束求解器。每次固定步先推进动作和几何，再求持续承载。每条肢体分别输出外力、姿态肌肉负荷、能力、负荷率和方向质量。抓点使用单次附加制动需求，冲击结果与持续支撑分开。
-- 几何动作和支撑数值分别维护状态。`Simulation.supportState` 为 `Stable`、`Overloaded`、`Unstable`、`Detached`。持续失稳时根据残余力和力矩推动受约束的身体运动，达到容错时释放一个支点并重算。失去全部支撑后调度既有腾空和掉落运动。静态摇杆仍采用原先的世界末端轨迹。
+- 几何动作和支撑数值分别维护状态。`Simulation.supportState` 为 `Stable`、`Overloaded`、`Unstable`、`Detached`。持续失稳时根据残余力和力矩推动受约束的身体运动，达到容错时释放一个支点并重算。失去全部支撑后调度既有腾空和掉落运动。静态摇杆仍采用原先的世界末端轨迹。操作肢体力量不足时保留最后姿态，允许退回耗力较低的位置。
 - 正式多段墙默认启用该模型。旧单墙兼容回归可独立运行，综合墙的纯几何回归用 `numericSupport: false`。
 
 ## 调试与第四阶段 B 数据接口
