@@ -9,7 +9,7 @@ import { ACTOR_OCCLUSION } from './climb-visibility.ts';
 import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
-import type { PowerScheme } from './input.ts';
+import { mountAssistDebug } from './assist-debug.ts';
 import { wireLandscape } from './landscape.ts';
 import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
@@ -81,6 +81,7 @@ const begin = get<HTMLButtonElement>('begin');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
 const refreshPoseDebug = mountPoseDebug(sim);
+const refreshAssistDebug = mountAssistDebug(sim, input);
 const refreshSupportDebug = mountSupportDebug(sim);
 const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
@@ -99,12 +100,11 @@ labSelect.addEventListener('change', () => {
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
-const overlays = { bones, targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+const overlays = { bones, assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
 const segmentSelect = get<HTMLSelectElement>('wall-segment');
-const powerScheme = get<HTMLSelectElement>('power-scheme');
 const depth = get<HTMLInputElement>('depth');
 const autoDepth = get<HTMLButtonElement>('auto-depth');
 const notice = get('notice');
@@ -190,11 +190,7 @@ segmentSelect.value = 'vertical';
 function reflectSegment() { angle.value = String(sim.wall.segments?.find((segment) => segment.id === segmentSelect.value)?.angle ?? sim.wallAngle); }
 reflectSegment();
 segmentSelect.addEventListener('change', reflectSegment);
-powerScheme.addEventListener('change', () => {
-  input.setPowerScheme(powerScheme.value as PowerScheme);
-  power.title = powerScheme.value === 'hold' ? '按住蓄力，松手执行' : '点一下，下一次肢体操作使用动态蓄力';
-});
-power.title = '按住蓄力，松手执行';
+power.title = '点按开启爆发，再长按一只手并释放';
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = sim.wall.label;
@@ -220,7 +216,7 @@ begin.addEventListener('click', () => {
   if (sim.phase === 'Ground') {
     if (!sim.reset()) return;
     renderer.resetTracking();
-    input.clearTarget();
+    input.reset();
   }
   hasStarted = true;
   sim.paused = false;
@@ -231,7 +227,7 @@ begin.addEventListener('click', () => {
 overview.addEventListener('click', () => { dialog.close(); setOverview(true); });
 function retry(): void {
   sim.reset();
-  input.clearTarget();
+  input.reset();
   sim.paused = false;
   hasStarted = false;
   renderer.resetTracking();
@@ -381,7 +377,7 @@ get('camera-defaults').addEventListener('click', () => {
   });
   previewDirty = true;
 });
-text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。静态移动使用摇杆幅度。改动墙段角度从起步重置本次测试。`);
+text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。直接移动使用摇杆，长按四肢后松开执行静态蓄力。爆发键切换手部动态模式。改动墙段角度从起步重置本次测试。`);
 text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。体力槽上限 ${ENERGY.max}，自动扣减和恢复将在第四阶段 B 接入。`);
 
 const bodyAbilities = Object.fromEntries(BODY_ABILITIES.map((key) => [key,
@@ -433,7 +429,7 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
   if (sim.reset(nextBody, nextAbilities)) {
     renderer.resetTracking();
-    input.clearTarget();
+    input.reset();
     hasStarted = false;
     setOverview(true);
     sim.say('已应用角色参数并重置姿态。', 'ok');
@@ -448,7 +444,7 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   showBody(DEFAULT_BODY);
   sim.reset(DEFAULT_BODY, abilityPreset('normal'));
   renderer.resetTracking();
-  input.clearTarget();
+  input.reset();
   hasStarted = false;
   setOverview(true);
   text(get('profile-note'), '已恢复默认角色参数。');
@@ -481,8 +477,11 @@ function updateCharge(now: number): void {
   const progress = input.chargeProgress(now);
   for (const button of limbButtons) {
     const active = button.dataset.limb === input.activeLimb;
+    const selected = button.dataset.limb === input.selected;
+    button.dataset.selected = String(selected);
+    button.setAttribute('aria-pressed', String(selected));
     button.dataset.active = String(active);
-    button.dataset.mode = active ? (input.charging || sim.actionBusy ? 'dynamic' : 'static') : '';
+    button.dataset.mode = active ? (input.mode === 'DynamicMove' ? 'dynamic' : 'static') : '';
     button.dataset.tier = active && input.charging ? actionTier(progress) : '';
     button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
     button.style.setProperty('--charge-angle', `${active && input.charging ? progress * 360 : 0}deg`);
@@ -490,15 +489,16 @@ function updateCharge(now: number): void {
   stick.style.setProperty('--dx', `${input.direction.x * 102}%`);
   stick.style.setProperty('--dy', `${-input.direction.y * 102}%`);
   text(chargeReadout, input.charging ? pct(progress) : '—');
-  power.style.setProperty('--power-percent', input.charging ? pct(progress) : '0%');
-  power.dataset.charging = String(input.charging);
-  power.setAttribute('aria-pressed', String(input.charging || input.powerArmed));
-  powerValue.hidden = !input.charging && !input.powerArmed;
-  text(powerValue, input.charging ? pct(progress) : '待选肢体');
+  const dynamicCharge = input.charging && input.mode === 'DynamicMove';
+  power.style.setProperty('--power-percent', dynamicCharge ? pct(progress) : '0%');
+  power.dataset.charging = String(dynamicCharge);
+  power.setAttribute('aria-pressed', String(dynamicCharge || input.powerArmed));
+  powerValue.hidden = !dynamicCharge && !input.powerArmed;
+  text(powerValue, dynamicCharge ? pct(progress) : '选择一只手');
 }
 
 const actionNames: Record<ClimbInputState, string> = {
-  Idle: '静态就绪', StaticMoving: '静态移动', StaticAdjusting: '局部调整', DynamicCharging: '动态蓄力',
+  ChargedStaticExecuting: '静态蓄力移动', Idle: '就绪', StaticMoving: '静态移动', StaticAdjusting: '局部调整', DynamicCharging: '动态蓄力',
   DynamicExecuting: '动态执行', Contacting: '接触中', FreeLimb: '自由肢体', Recovering: '动作缓冲',
 };
 
@@ -509,7 +509,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   const ready = gameplayAllowed() && sim.canOperate;
   const ended = sim.phase === 'Ground' && !overviewMode;
   for (const button of limbButtons) button.disabled = !ready;
-  power.disabled = !ready || !!sim.staticLimb;
+  power.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
   text(pause, sim.paused ? '继续模拟' : '暂停模拟');
   playPause.hidden = overviewMode || ended;
@@ -527,21 +527,23 @@ function updateInterface(aim: Preview | null, fps: number): void {
   release.disabled = changing || !debugState.contact;
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
-  text(gestureHint, input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲` : '按住肢体，推摇杆移动');
+  text(gestureHint, input.waitNeutral ? '摇杆回中后再移动' : input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲`
+    : input.powerArmed ? '长按一只手，松手爆发' : '点选肢体后推摇杆');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
   const angleFromUp = Math.round((deg(Math.atan2(input.heading.x, input.heading.y)) + 360) % 360) % 360;
   text(directionValue, `${angleFromUp}°`);
-  text(limbValue, input.activeLimb ? LIMB_LABELS[input.activeLimb] : '—');
+  text(limbValue, LIMB_LABELS[input.activeLimb ?? selection]);
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
   text(holdValue, aim?.obstacle?.holdId ?? input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
-  const action = input.charging ? 'DynamicCharging' : sim.actionState;
-  text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : actionNames[action]);
+  const action = sim.actionState;
+  const modeLabel = input.charging ? (input.mode === 'DynamicMove' ? '动态蓄力' : '静态蓄力') : actionNames[action];
+  text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : modeLabel);
   liveMove.setAttribute('aria-hidden', String(overviewMode || (!input.activeLimb && action !== 'FreeLimb')));
-  text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${actionNames[action]}`);
+  text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${modeLabel}`);
   statusValue.dataset.tone = aim && (!aim.pose || aim.obstacle) && !sim.actionBusy ? 'warn' : 'normal';
-  statusValue.title = aim?.reason || (aim?.tier ? ACTION_LABELS[aim.tier] : '');
+  statusValue.title = aim?.reason || (input.mode === 'ChargedStaticMove' ? '静态蓄力' : aim?.tier ? ACTION_LABELS[aim.tier] : '');
   text(notice, sim.completed ? `双手合点完成 · ${sim.completedTime!.toFixed(1)} 秒` : sim.notice.text);
   notice.hidden = !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
   notice.dataset.tone = sim.completed ? 'ok' : sim.notice.level;
@@ -573,6 +575,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
     text(debugNote, sim.notice.text);
     refreshPoseDebug(fps);
     refreshSupportDebug();
+    refreshAssistDebug(aim);
     refreshHoldOccupancy();
   }
 }
@@ -616,7 +619,7 @@ function frame(now: number): void {
     previewTime = 0;
   }
   const view = devMode ? { ...Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])), ids: true } as Overlays
-    : { bones: false, targets: !!preview, com: false, gravity: false, mass: false, contacts: false, range: !!preview };
+    : { bones: false, targets: !!preview, com: false, gravity: false, mass: false, contacts: false, range: false };
   if (!canvas.hidden) {
     renderer.track(sim, elapsed, false, input.selectedTarget, preview);
     renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget);

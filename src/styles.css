@@ -174,7 +174,8 @@ output { color: var(--warm); font: 700 12px var(--mono); white-space: nowrap; }
 .power-button kbd { color: inherit; }
 .live-move { min-height: 14px; font-size: 11px; text-align: center; white-space: normal; }
 .live-move[aria-hidden='true'] { visibility: hidden; }
-.limb-button[data-active='true']::before { box-shadow: inset 0 0 0 2px var(--limb); }
+.limb-button[data-selected='true']::before { box-shadow: inset 0 0 0 2px var(--limb); }
+.limb-button[data-selected='true'] .limb-code { color: var(--limb); }
 .limb-button[data-mode='static']::before { background: #335747; }
 .route-legend .route-active i { border-color: #e5c69c; }
 .route-legend .route-inactive i { border-color: #8c857a; }

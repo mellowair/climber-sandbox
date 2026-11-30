@@ -108,7 +108,7 @@ export type LimbState = {
   impulse: number;
 };
 export type WorldTarget = { holdId: string; point: Vec3 };
-export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean; target?: WorldTarget };
+export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean; mode?: 'ChargedStaticMove' | 'DynamicMove'; target?: WorldTarget };
 export type WallSegment = {
   id: string; label: string; width: number; length: number; angle: number; thickness: number;
   after?: string; origin?: Vec3; yaw?: number;

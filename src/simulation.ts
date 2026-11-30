@@ -29,6 +29,8 @@ import { CONTACT_MANAGEMENT, contactCapacity, contactConflictText, decideContact
 import type { ContactConflict, ContactDecision } from './contact-management.ts';
 import { placeContact } from './contact-fit.ts';
 import { createBody, validBody } from './body-profile.ts';
+import { remainingStability, SNAP, snapContact } from './contact-assist.ts';
+import type { AssistMode, AssistReading } from './contact-assist.ts';
 import { dynamicPose } from './dynamic-pose.ts';
 import { DynamicMove } from './dynamic-move.ts';
 import type { BodyMotionState } from './dynamic-move.ts';
@@ -49,19 +51,21 @@ export type Preview = {
   stationary?: boolean;
   lipClearance?: number;
   path?: readonly Vec3[];
+  assist?: AssistReading;
 };
 
 type Trajectory = { id: Limb; from: Vec3; to: Vec3; contact: Contact | null; adjusting: boolean; impulse: number; goal?: 'free' | 'grip'; before?: Contact; normal?: Vec3; lipClearance?: number };
 export type PoseActionPhase = 'Preparing' | 'Detaching' | 'Moving' | 'Following' | 'Contact' | 'Settling';
 type Motion = { start: Pose; end: Pose; trajectories: Trajectory[]; elapsed: number; duration: number; transition?: number; stage?: PoseActionPhase;
-  profile?: ActionProfile; ready?: boolean; cushion?: Pose; freeStart?: Targets };
-type Charging = { limb: Limb; direction: Vec3; amount: number };
+  profile?: ActionProfile; ready?: boolean; cushion?: Pose; freeStart?: Targets; charge?: number; assist?: AssistReading; speed?: number };
+type Charging = { limb: Limb; direction: Vec3; amount: number; mode?: 'ChargedStaticMove' | 'DynamicMove' };
 export type ReachOutcome = 'attached' | 'free' | 'miss' | 'limited';
+export const HAND_POWER_HINT = '爆发只能选择左手或右手，脚部请长按肢体键进行静态蓄力。';
 export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
-export const STATIC_MOVE = { maxSpeed: 1.08, footSpeed: .90, deadZone: .10, responsePower: 1.55, adjustment: .075,
+export const STATIC_MOVE = { maxSpeed: 1.08, footSpeed: .90, directDepth: .125, deadZone: .10, responsePower: 1.55, adjustment: .075,
   freeDepth: .18, dockGap: .16, dockStep: .028, dockTolerance: .0025, liftStep: .024, avoidLift: .038, lowerStep: .011 };
-export type ClimbInputState = 'Idle' | 'StaticMoving' | 'StaticAdjusting' | 'DynamicCharging' | 'DynamicExecuting' | 'Contacting' | 'FreeLimb' | 'Recovering';
-type StaticControl = { id: Limb; from: Vec3; before?: Contact; direction: Vec2; moved: boolean; region?: string; along?: number };
+export type ClimbInputState = 'ChargedStaticExecuting' | 'Idle' | 'StaticMoving' | 'StaticAdjusting' | 'DynamicCharging' | 'DynamicExecuting' | 'Contacting' | 'FreeLimb' | 'Recovering';
+type StaticControl = { id: Limb; from: Vec3; before?: Contact; direction: Vec2; moved: boolean; region?: string; along?: number; assist?: { speed: number; next: number; heading: Vec3; reading?: AssistReading } };
 
 type FittedContact = {
   id: Limb; contact: Contact; current: Skeleton; result: { pose: Pose; rig: Skeleton };
@@ -122,7 +126,9 @@ export class Simulation {
   private charging: Charging | null = null;
   private chargeBase: Pose | null = null;
   private staticControl: StaticControl | null = null;
-  private staticDock: { id: Limb; contact: Contact } | null = null;
+  private staticDock: { id: Limb; contact: Contact; assist?: AssistReading } | null = null;
+  contactAssist: AssistReading | null = null;
+  private assistSupport: { id: Limb; rig: Skeleton; time: number; stability: number; contacts: Support[]; profile: AbilityProfile } | null = null;
   private staticMuscleLimited = false;
   private staticOutcome: ClimbInputState = 'Idle';
   private lastAction: { profile: ActionProfile; peakSpeed: number; launchVelocity: Vec3; landingVelocity: Vec3;
@@ -227,6 +233,7 @@ export class Simulation {
     this.motion = null;
     this.staticControl = null;
     this.staticDock = null;
+    this.contactAssist = this.assistSupport = null;
     this.staticOutcome = 'Idle';
     this.charging = null;
     this.chargeBase = null;
@@ -270,6 +277,7 @@ export class Simulation {
   setFatigue(id: Limb, value: number): void {
     if (!Number.isFinite(value)) return;
     this.fatigue[id] = clamp01(value);
+    this.assistSupport = null;
     this.loads = this.computeLoads({});
   }
 
@@ -541,7 +549,7 @@ export class Simulation {
     return null;
   }
 
-  commitContact(fit: FittedContact, impulse = 0): boolean {
+  commitContact(fit: FittedContact, impulse = 0, before?: Contact): boolean {
     const { id, contact, current, result, exit, decision } = fit;
     if (this.rig !== current) return false;
     const leaving = exit ? new Set([exit.id]) : undefined;
@@ -559,9 +567,9 @@ export class Simulation {
     this.loads = this.computeLoads({});
     if (decision.kind === 'swap') this.events.emit({ type: isHand(id) ? 'HandSwap' : 'FootSwap', limb: id, otherLimb: decision.replaced,
       point: contact.point, holdId: contact.hold.id, quality: contact.quality });
-    if (decision.kind === 'match') this.events.emit({ type: isHand(id) ? 'HandMatch' : 'FootMatch', limb: id, otherLimb: decision.peer,
+    if (decision.kind === 'match' && !before) this.events.emit({ type: isHand(id) ? 'HandMatch' : 'FootMatch', limb: id, otherLimb: decision.peer,
       point: contact.point, holdId: contact.hold.id, quality: contact.quality });
-    this.contactFeedback(id, contact, false);
+    this.contactFeedback(id, contact, !!before, before);
     return true;
   }
 
@@ -596,6 +604,11 @@ export class Simulation {
   directionToTarget(id: Limb, target: WorldTarget): Vec3 { return unit(this.targetOffset(id, target), v()); }
 
   preview(intent: PlayerIntent, execute = false, whileMoving = false): Preview {
+    if (intent.dynamic && !isHand(intent.limb)) {
+      const { end, root } = this.rig.limbs[intent.limb];
+      return { origin: end, target: end, direction: v(), distance: 0, possibleContact: null,
+        pose: null, fromRoot: root, projectedRange: 0, reason: HAND_POWER_HINT };
+    }
     if (this.dynamic && intent.dynamic) {
       const plan = planDynamic(this, intent);
       return { ...previewDynamic(this, plan), tier: actionProfile(plan.limb, plan.direction, plan.charge).tier };
@@ -621,9 +634,10 @@ export class Simulation {
     const force = clamp01(intent.force);
     const state = this.limbs[id];
     const max = chain.lengths.reduce((sum, n) => sum + n, 0);
+    const charged = intent.mode === 'ChargedStaticMove';
     const travel = (adjust ? MOVE.adjustmentTravel : max * MOVE.normalTravel) * force;
     const precision = 1 - this.abilities.Coordination / 125 + (1 - state.stamina / ENERGY.max) * 0.3;
-    const overshoot = execute && !adjust ? clamp01((force - MOVE.overshootStarts) / (1 - MOVE.overshootStarts)) * MOVE.overshoot * precision : 0;
+    const overshoot = execute && !adjust && !charged ? clamp01((force - MOVE.overshootStarts) / (1 - MOVE.overshootStarts)) * MOVE.overshoot * precision : 0;
     const panel = this.panelAt(origin, state.contact?.hold.wallRegion);
     const direction = panel ? panel.vector(localDirection) : localDirection;
     const local = panel?.local(origin);
@@ -633,7 +647,11 @@ export class Simulation {
     const requested = proposed?.point ?? add(origin, scale(direction, span));
     const atLock = lock && offset && Math.max(length(offset), distance(origin, lock.point)) <= span
       ? this.findContact(id, lock.point, adjust, leaving, .025, lock.holdId, this.geometryOnly) : null;
-    const possibleContact = lock ? atLock : this.findContact(id, requested, adjust, leaving, .27, undefined, this.geometryOnly);
+    const selected = lock ? atLock : this.findContact(id, requested, adjust, leaving, charged ? STATIC_MOVE.dockGap : .27, undefined, this.geometryOnly);
+    const pressSpeed = span / Math.max(.14, mix(MOVE.maxDuration, MOVE.minDuration, force) * .76);
+    const assist = charged ? this.readContactAssist(id, 'ChargedStaticMove', requested, direction, pressSpeed, selected,
+      lock?.holdId, undefined, !!lock && !atLock) : undefined;
+    const possibleContact = assist?.candidate ?? (charged ? null : selected);
     const targetPanel = possibleContact && lock ? this.panelAt(possibleContact.point, possibleContact.hold.wallRegion) : proposed?.panel;
     const target = possibleContact?.point ?? (proposed ? proposed.panel.at({ ...proposed.panel.local(requested), z: Math.max(.13, local!.z) })
       : v(requested.x, requested.y, Math.max(0.095, mix(origin.z, this.pose.pelvis.z - MOVE.depthMovingOffset, 0.58))));
@@ -649,17 +667,23 @@ export class Simulation {
     else if (adjust && !possibleContact) reason = '微调目标超出当前岩点的有效范围。';
     else if (target.x < this.wall.bounds.minX || target.x > this.wall.bounds.maxX || target.y < this.wall.bounds.minY || target.y > this.wall.bounds.maxY) reason = '目标离开测试岩墙。';
     return { origin, target, direction, distance: travel + overshoot, possibleContact, fromRoot: chain.anchor, projectedRange, reason, normal,
-      adjusting: adjust, region: targetPanel, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
+      adjusting: adjust, region: targetPanel, assist, tier: this.geometryOnly ? actionProfile(id, direction, intent.charge ?? intent.force).tier : undefined };
   }
 
   execute(intent: PlayerIntent, transition?: number): boolean {
     const id = intent.limb;
     const state = this.limbs[id];
+    if (intent.dynamic && !isHand(id)) { this.say(HAND_POWER_HINT, 'warn'); return false; }
     if (this.paused || this.staticControl || this.staticDock) { this.say('请结束静态操作后再执行动态动作。', 'warn'); return false; }
     if (this.dynamic && intent.dynamic) {
       const started = this.canOperate && !this.motion && this.dynamic.start(intent);
       if (started) this.chargeBase = null;
       return started;
+    }
+    if (intent.mode === 'ChargedStaticMove' && (this.bodyState === 'Airborne' || this.bodyState === 'Falling'
+      || !this.supports().some(({ limb }) => limb !== id))) {
+      this.say('静态蓄力需要其余肢体提供支撑。', 'warn');
+      return false;
     }
     const plan = this.preview(intent, true);
     if (!plan.pose) {
@@ -670,6 +694,11 @@ export class Simulation {
     }
     if (!this.geometryOnly && !intent.adjust && state.contact && this.supports().length <= 1) { this.say('静态换点需要保留其他支撑。可先移动自由肢体。', 'warn'); return false; }
     this.startMotion(plan.pose, [[intent, plan]], transition);
+    if (intent.mode === 'ChargedStaticMove') {
+      if (plan.assist) this.contactAssist = plan.assist;
+      this.say(`${LIMB_LABELS[id]}静态蓄力移动。`);
+      return true;
+    }
     this.say(intent.adjust ? `${LIMB_LABELS[id]}微调中，支撑暂时降低。` : `${LIMB_LABELS[id]}${plan.tier === 'burst' ? (isHand(id) ? '爆发出手' : '蹬伸出脚') : '出手'}，${plan.possibleContact ? `可能接触 ${plan.possibleContact.hold.id}` : '目标在岩点外'}。`);
     return true;
   }
@@ -724,8 +753,10 @@ export class Simulation {
     const reachTime = profile?.tier === 'burst'
       ? profile.drive === 'hand' ? Math.max(.26, duration * .8) : Math.max(duration, .31 + plan.distance * .20)
       : profile?.tier === 'wide' ? duration * .92 : duration;
-    this.motion = { start: this.pose, end: pose, elapsed: 0, transition, stage: this.geometryOnly ? 'Preparing' : undefined,
-      duration: reachTime / speed, profile, ready,
+    const charged = intent.mode === 'ChargedStaticMove' ? clamp01(intent.charge ?? intent.force) : undefined;
+    this.motion = { start: this.pose, charge: charged, assist: plan.assist, end: pose, elapsed: 0, transition, stage: this.geometryOnly ? 'Preparing' : undefined,
+      duration: charged === undefined ? reachTime / speed
+        : Math.max(reachTime / (speed * (1 + .12 * charged)), .16 + plan.distance / (isHand(intent.limb) ? 1.45 : 1.26)), profile, ready,
       freeStart: profile?.tier === 'burst' ? Object.fromEntries(LIMBS.filter((id) => id !== intent.limb && !this.limbs[id].contact)
         .map((id) => [id, this.rig.limbs[id].end])) : undefined,
       trajectories: prepared.map(({ trajectory }) => trajectory) };
@@ -741,7 +772,8 @@ export class Simulation {
     const impulsive = clamp01((force - MOVE.impulseStart) / (1 - MOVE.impulseStart));
     const duration = intent.adjust ? MOVE.adjustmentDuration : mix(MOVE.maxDuration, MOVE.minDuration, force) * mix(MOVE.durationPower[0], MOVE.durationPower[1], this.abilities.Power / 100);
     if (this.geometryOnly) return { duration, trajectory: { id, from: plan.origin, to: plan.target, contact: plan.possibleContact, before,
-      adjusting: intent.adjust, impulse: 0, normal: plan.normal, lipClearance: plan.lipClearance } };
+      adjusting: intent.adjust, impulse: 0, normal: plan.normal, lipClearance: plan.lipClearance,
+      goal: intent.mode === 'ChargedStaticMove' && (intent.target || plan.possibleContact) ? 'grip' : undefined } };
     spend(state, intent.adjust ? MOVE.adjustmentCost * (0.75 + force / 2) : (hand ? MOVE.handCost : MOVE.footCost) * (MOVE.costBase + force ** MOVE.costExponent) * coordination);
     state.resting = false;
     state.phase = intent.adjust ? 'Adjusting' : 'Moving';
@@ -1055,6 +1087,9 @@ export class Simulation {
     if (motion && limb && beforeEnd && this.lastAction) {
       const endpoint = this.rig.limbs[limb].end;
       this.lastAction.limbVelocity = scale(sub(endpoint, beforeEnd), 1 / dt);
+      if (motion.charge !== undefined && (motion.stage === 'Moving' || motion.stage === 'Following')) {
+        motion.speed = mix(motion.speed ?? length(this.lastAction.limbVelocity), length(this.lastAction.limbVelocity), .48);
+      }
       const speed = length(this.centerVelocity);
       this.lastAction.peakSpeed = Math.max(this.lastAction.peakSpeed, speed);
       if (motion.stage === 'Moving' && speed > length(this.lastAction.launchVelocity)) this.lastAction.launchVelocity = this.centerVelocity;
@@ -1071,12 +1106,32 @@ export class Simulation {
 
   get actionState(): ClimbInputState {
     if (this.dynamic?.busy) return 'DynamicExecuting';
+    if (this.motion?.charge !== undefined && this.motion.stage !== 'Contact' && this.motion.stage !== 'Settling') return 'ChargedStaticExecuting';
     if (this.motion) return this.motion.stage === 'Contact' ? 'Contacting'
       : this.motion.stage === 'Settling' ? 'Recovering' : 'DynamicExecuting';
     if (this.staticDock) return 'Contacting';
     if (this.staticControl?.moved) return this.limbs[this.staticControl.id].phase === 'Adjusting' ? 'StaticAdjusting' : 'StaticMoving';
     if (this.charging) return 'DynamicCharging';
     return this.staticControl ? 'Idle' : this.staticOutcome;
+  }
+
+  get moveMode(): AssistMode | 'DynamicMove' {
+    return this.dynamic?.busy ? 'DynamicMove' : this.motion?.charge !== undefined ? 'ChargedStaticMove' : 'DirectMove';
+  }
+
+  beginDirect(id: Limb): boolean {
+    if (this.staticDock?.id === id) this.cancelDirectDock();
+    if (!this.beginStatic(id)) return false;
+    this.contactAssist = null;
+    this.staticControl!.assist = { speed: 0, next: 0, heading: v() };
+    return true;
+  }
+
+  cancelDirectDock(): void {
+    if (!this.staticDock?.assist) return;
+    this.limbs[this.staticDock.id].phase = 'Free';
+    this.staticDock = null;
+    this.staticOutcome = 'FreeLimb';
   }
 
   get staticLimb(): Limb | null { return this.staticControl?.id ?? this.staticDock?.id ?? null; }
@@ -1097,22 +1152,91 @@ export class Simulation {
     if (this.staticControl) this.staticControl.direction = direction;
   }
 
+  private assistStability(id: Limb): number {
+    const cached = this.assistSupport;
+    const contacts = this.supports().filter(({ limb }) => limb !== id);
+    if (cached?.id === id && cached.profile === this.profile && cached.contacts.length === contacts.length
+      && contacts.every(({ contact, strength, limb }, index) => {
+        const old = cached.contacts[index];
+        return old.contact === contact && old.strength === strength && old.limb === limb;
+      }) && (cached.rig === this.rig || this.time - cached.time < SNAP.stepInterval)) return cached.stability;
+    const load = evaluateSupport({ rig: this.rig, body: this.body, profile: this.profile, fatigue: this.fatigue, contacts });
+    const stability = remainingStability(load, contacts);
+    this.assistSupport = { id, rig: this.rig, time: this.time, stability, contacts, profile: this.profile };
+    return stability;
+  }
+
+  private readContactAssist(id: Limb, mode: AssistMode, origin: Vec3, direction: Vec3, speed: number,
+    manual: Contact | null, onlyHold?: string, retain?: string, disabled = false, verify = false): AssistReading {
+    const { root, maxReach, end } = this.rig.limbs[id];
+    const unstableMotion = this.bodyState === 'Airborne' || this.bodyState === 'Falling'
+      || (this.bodyState === 'Swinging' && length(this.dynamic?.velocity ?? this.velocity) > SNAP.swingLimit);
+    return snapContact({ mode, limb: id, origin, direction, speed, onlyHold, retain, manual,
+      volumes: this.volumes, control: this.profile.body.Coordination, stability: this.assistStability(id),
+      disabled: disabled || unstableMotion, accepts: (contact) => {
+        if (this.contactDecision(id, contact, true).kind === 'blocked' || distance(root, contact.point) > maxReach + (mode === 'DirectMove' ? .054 : .27)) return false;
+        if (mode === 'DirectMove') {
+          if (tracePanels(this.panels, end, contact.point) || traceHoldPath(this.volumes, end, contact.point)) return false;
+          if (!verify || distance(end, contact.point) > .115) return true;
+          const prior = this.lastContactConflict;
+          const panel = this.panelAt(contact.point, contact.hold.wallRegion);
+          const fit = this.fitContact(id, contact, (anchors, goals) => this.staticPose(id, contact.point, panel, anchors, goals, false), !onlyHold);
+          this.lastContactConflict = prior;
+          return !!fit;
+        }
+        const targetPanel = this.panelAt(contact.point, contact.hold.wallRegion);
+        const normal = unit(add(this.inputPanel(id)?.normal ?? v(0, 0, 1), targetPanel?.normal ?? v(0, 0, 1)));
+        const fromHold = this.limbs[id].contact?.hold;
+        const rise = (hold: Readonly<Hold> | undefined) => hold?.sculpted ? hold.position.z - (hold.baseDepth ?? 0) : 0;
+        const lip = fromHold?.sculpted || contact.hold.sculpted ? clamp(Math.max(rise(fromHold), rise(contact.hold)) * .83, .09, .16) : 0;
+        return !reachPathObstacle(this.volumes, end, contact.point, false, normal, this.panels, lip);
+      } });
+  }
+
+  private directAssist(control: StaticControl, attached: Contact | null, verify = false): AssistReading {
+    const { id, assist } = control;
+    const point = this.rig.limbs[id].end;
+    const manual = attached ?? this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap, undefined, true);
+    return this.readContactAssist(id, 'DirectMove', point, assist!.heading, assist!.speed, manual,
+      attached?.hold.id, assist!.reading?.candidate?.hold.id, false, verify);
+  }
+
+  inspectContactAssist(id: Limb): AssistReading {
+    if (this.contactAssist?.limb === id) return this.contactAssist;
+    return this.readContactAssist(id, 'DirectMove', this.rig.limbs[id].end, v(), 0, null);
+  }
+
+  private confirmAssist(reading?: AssistReading): void {
+    if (reading) this.contactAssist = { ...reading, applied: reading.correction };
+  }
+
   endStatic(acquire = true): void {
     const control = this.staticControl;
     if (!control) return;
     this.staticControl = null;
     const { id } = control;
     const state = this.limbs[id];
+    const reading = acquire && control.assist && control.moved ? this.directAssist(control, state.contact, true) : undefined;
+    if (reading) this.contactAssist = reading;
     if (state.contact) {
       state.phase = 'Attached';
       this.staticOutcome = 'Idle';
+      if (reading?.kind === 'best' && reading.candidate) {
+        const sample = reading.candidate;
+        const panel = this.panelAt(sample.point, sample.hold.wallRegion);
+        const fit = this.fitContact(id, sample, (anchors, goals) => this.staticPose(id, sample.point, panel, anchors, goals), false);
+        if (fit && this.commitContact(fit, 0, control.before ?? state.contact)) {
+          this.confirmAssist(reading);
+          return;
+        }
+      }
       if (control.moved && acquire) this.contactFeedback(id, state.contact, true, control.before);
       return;
     }
     const point = this.rig.limbs[id].end;
-    const contact = acquire ? this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap, undefined, true) : null;
+    const contact = reading?.candidate ?? (acquire && !control.assist ? this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap, undefined, true) : null);
     if (contact && distance(point, contact.point) <= STATIC_MOVE.dockGap) {
-      this.staticDock = { id, contact };
+      this.staticDock = { id, contact, assist: reading };
       return;
     }
     state.phase = 'Free';
@@ -1126,12 +1250,13 @@ export class Simulation {
     const id = this.staticLimb;
     if (!id) return null;
     const { root, end, maxReach } = this.rig.limbs[id];
-    const candidate = this.staticDock?.contact ?? this.findContact(id, end, false, undefined, STATIC_MOVE.dockGap, undefined, true);
+    const assist = this.staticDock?.assist ?? this.staticControl?.assist?.reading;
+    const candidate = this.staticDock?.contact ?? (assist ? assist.candidate : this.findContact(id, end, false, undefined, STATIC_MOVE.dockGap, undefined, true));
     const panel = this.panelAt(end, this.staticControl?.region);
     const reachNormal = panel?.normal ?? v(0,0,1);
     const depthDelta = dot(sub(root, end), reachNormal);
     const range = Math.sqrt(Math.max(0, maxReach ** 2 - depthDelta ** 2));
-    return { origin: end, target: candidate?.point ?? end, direction: v(), distance: 0, possibleContact: candidate,
+    return { origin: end, target: candidate?.point ?? end, direction: v(), distance: 0, possibleContact: candidate, assist,
       pose: this.pose, fromRoot: root, projectedRange: range, reason: '', adjusting: true, normal: reachNormal,
       region: panel, stationary: true };
   }
@@ -1149,11 +1274,11 @@ export class Simulation {
     const panel = this.inputPanel(id);
     const tangent = panel ? panel.vector(delta) : delta;
     const flat = add(from, tangent);
-    const candidate = state.contact && distance(control.from, flat) <= STATIC_MOVE.adjustment
+    const candidate = state.contact && (control.assist || distance(control.from, flat) <= STATIC_MOVE.adjustment)
       ? this.findContact(id, flat, true) : null;
     const { minX, maxX, minY, maxY } = this.wall.bounds;
     const local = panel?.local(from);
-    const depth = local ? local.z + clamp(STATIC_MOVE.freeDepth - local.z, -STATIC_MOVE.lowerStep, STATIC_MOVE.liftStep) : 0;
+    const depth = local ? local.z + clamp((control.assist ? STATIC_MOVE.directDepth : STATIC_MOVE.freeDepth) - local.z, -STATIC_MOVE.lowerStep, STATIC_MOVE.liftStep) : 0;
     const free = panel && local && control.along !== undefined ? followStrip(this.panels, control.along, from,
       clamp(local.x + delta.x, -panel.segment.width / 2, panel.segment.width / 2), delta.y, depth,
       Math.hypot(distanceStep, STATIC_MOVE.liftStep)) : { panel: undefined,
@@ -1191,6 +1316,15 @@ export class Simulation {
       control.region = adjusted?.hold.wallRegion ?? (at === undefined ? undefined :
         (this.panels.find((part) => at <= part.end) ?? free.panel)?.segment.id);
       control.moved = true;
+      if (control.assist) {
+        control.assist.speed = distance(from, this.rig.limbs[id].end) / dt;
+        control.assist.heading = tangent;
+        if (this.time >= control.assist.next) {
+          control.assist.next = this.time + SNAP.stepInterval - 1e-8;
+          control.assist.reading = this.directAssist(control, state.contact);
+          this.contactAssist = control.assist.reading;
+        }
+      }
       if (this.notice.level === 'warn') this.say('静态移动中。');
       return;
     }
@@ -1209,11 +1343,11 @@ export class Simulation {
   }
 
   private staticPose(id: Limb, goal: Vec3, panel: SegmentFrame | undefined,
-    anchors = this.anchors(id), goals: Targets = { [id]: goal }): PoseResult | null {
+    anchors = this.anchors(id), goals: Targets = { [id]: goal }, record = true): PoseResult | null {
     const from = this.rig.limbs[id].end;
     const obstacle = tracePanels(this.panels, from, goal) ?? traceHoldPath(this.volumes, from, goal)?.holdId;
     if (obstacle) {
-      this.poseReport = { ...this.checkCurrentPose(), pose: this.pose, feasible: false, reason: 'hold-obstacle',
+      if (record) this.poseReport = { ...this.checkCurrentPose(), pose: this.pose, feasible: false, reason: 'hold-obstacle',
         obstacleId: obstacle, displacement: 0, candidates: 0, milliseconds: 0 };
       return null;
     }
@@ -1226,26 +1360,27 @@ export class Simulation {
       pitch: mix(this.pose.pitch, pitch, .12),
     };
     const result = solvePoseTick({ ...this.poseContext(anchors, goals), requested, candidateLimit: 10 });
-    this.poseReport = result;
+    if (record) this.poseReport = result;
     if (!result.feasible) return null;
-    if (this.numericSupport) {
-      const coordination = this.profile.body.Coordination;
-      const effort = (rig: Skeleton) => {
-        const { muscle, jointFactor } = postureEffort(rig, id, false, coordination, this.body.weightKg);
-        return muscle / jointFactor;
-      };
-      const proposed = effort(result.rig);
-      const capacity = strengthCapacity(id, this.profile) * this.fatigue[id];
-      if (proposed > capacity && proposed > effort(this.rig) + .01) {
-        this.staticMuscleLimited = true;
-        return null;
-      }
+    if (!this.canDrive(id, result.rig)) {
+      if (record) this.staticMuscleLimited = true;
+      return null;
     }
     return result;
   }
 
+  private canDrive(id: Limb, next: Skeleton, charge = 0): boolean {
+    if (!this.numericSupport) return true;
+    const effort = (rig: Skeleton) => {
+      const { muscle, jointFactor } = postureEffort(rig, id, false, this.profile.body.Coordination, this.body.weightKg);
+      return muscle / jointFactor;
+    };
+    const proposed = effort(next);
+    return proposed <= strengthCapacity(id, this.profile) * this.fatigue[id] * (1 + .24 * charge) || proposed <= effort(this.rig) + .01;
+  }
+
   private stepDock(): void {
-    const { id, contact } = this.staticDock!;
+    const { id, contact, assist } = this.staticDock!;
     const from = this.rig.limbs[id].end;
     const span = distance(from, contact.point);
     const panel = this.panels.find((part) => part.segment.id === contact.hold.wallRegion);
@@ -1255,6 +1390,7 @@ export class Simulation {
       if (span <= step + STATIC_MOVE.dockTolerance) {
         const fit = this.fitContact(id, contact, (anchors, goals) => this.staticPose(id, contact.point, panel, anchors, goals));
         if (!fit || !this.commitContact(fit)) continue;
+        this.confirmAssist(assist);
         this.staticDock = null;
         this.staticOutcome = 'Idle';
         this.lastReach = 'attached';
@@ -1319,7 +1455,7 @@ export class Simulation {
       this.chargeBase ??= this.pose;
       const profile = actionProfile(charge.limb, charge.direction, charge.amount);
       const amount = ease(clamp01((charge.amount - CHARGE_ACTIONS.normal) / (1 - CHARGE_ACTIONS.normal)));
-      this.bodySubstep(coilPose(this.chargeBase, charge.limb, profile, amount), 1 - Math.exp(-18 * dt));
+      this.bodySubstep(coilPose(this.chargeBase, charge.limb, profile, amount * (charge.mode === 'ChargedStaticMove' ? .53 : 1)), 1 - Math.exp(-18 * dt));
     } else if (this.chargeBase) {
       const settled = distance(this.pose.pelvis, this.chargeBase.pelvis) < .001
         && Math.abs(this.pose.pitch - this.chargeBase.pitch) + Math.abs(this.pose.lean - this.chargeBase.lean) < .002;
@@ -1333,6 +1469,8 @@ export class Simulation {
     const { id, from, to, adjusting, contact } = trajectory;
     const profile = motion.profile;
     const burst = profile?.tier === 'burst';
+    const charged = motion.charge !== undefined;
+    const burstEvent = burst && !charged;
     const state = this.limbs[id];
     motion.elapsed += dt;
     if (motion.stage === 'Preparing') {
@@ -1342,7 +1480,7 @@ export class Simulation {
         motion.stage = 'Detaching';
         state.phase = adjusting ? 'Adjusting' : 'Moving';
         if (!adjusting) state.contact = null;
-        if (burst) this.events.emit({ type: isHand(id) ? 'burst' : 'push', point: this.rig.limbs[id].end, limb: id });
+        if (burstEvent) this.events.emit({ type: isHand(id) ? 'burst' : 'push', point: this.rig.limbs[id].end, limb: id });
         motion.elapsed = 0;
       }
       return;
@@ -1370,20 +1508,25 @@ export class Simulation {
     motion.stage = progress < 0.5 ? 'Moving' : 'Following';
     const target = reachPathPoint(from, to, t, adjusting, trajectory.normal, trajectory.lipClearance);
     const follow = blendPose(motion.start, motion.end, rhythm?.body ?? t);
-    const requested = burst && rhythm ? burstFollow(follow, profile, rhythm.extension) : follow;
+    const requested = burst && rhythm ? burstFollow(follow, profile, rhythm.extension, charged ? .65 : 1) : follow;
     const sample = adjusting && contact ? this.contactOn(this.volumes.find((volume) => volume.id === contact.hold.id)!, target, id) : null;
     const adjusted = sample && this.contactDecision(id, sample).kind !== 'blocked' ? sample : null;
     if (progress >= 1 && contact && !adjusting) {
-      const fit = this.fitContact(id, contact, (anchors, goals) => {
+      const reading = motion.assist && this.readContactAssist(id, 'ChargedStaticMove', motion.assist.origin,
+        profile?.direction ?? v(), motion.speed ?? 0, motion.assist.manual, contact.hold.id);
+      if (reading) this.contactAssist = reading;
+      const landing = reading ? reading.candidate : contact;
+      const fit = landing && this.fitContact(id, landing, (anchors, goals) => {
         const solved = solvePoseTick({ ...this.poseContext(anchors, goals), requested });
         this.poseReport = solved;
-        return solved.feasible ? solved : null;
+        return solved.feasible && (!charged || this.canDrive(id, solved.rig, motion.charge)) ? solved : null;
       });
       if (fit && this.commitContact(fit)) {
+        this.confirmAssist(reading);
         this.lastReach = 'attached';
         this.staticOutcome = 'Idle';
-        this.say(`${LIMB_LABELS[id]}接触 ${contact.hold.id}。`, 'ok');
-        if (burst) this.events.emit({ type: 'impact', point: contact.point, limb: id, holdId: contact.hold.id,
+        this.say(`${LIMB_LABELS[id]}接触 ${fit.contact.hold.id}。`, 'ok');
+        if (burstEvent) this.events.emit({ type: 'impact', point: fit.contact.point, limb: id, holdId: fit.contact.hold.id,
           intensity: length(this.lastAction?.limbVelocity ?? v()) });
         motion.cushion = this.pose;
         motion.stage = 'Contact';
@@ -1399,7 +1542,7 @@ export class Simulation {
     }
     const result = solvePoseTick({ ...context, requested });
     this.poseReport = result;
-    if (result.feasible) {
+    if (result.feasible && (!charged || this.canDrive(id, result.rig, motion.charge))) {
       const held = adjusted && this.adjustedContact(id, adjusted, result.rig);
       if (held) state.contact = held;
       if (!adjusting || held) this.acceptPose(result);
@@ -1417,10 +1560,10 @@ export class Simulation {
       miss: `${LIMB_LABELS[id]}未碰到所瞄准的岩点，保留自由姿态。`,
       limited: `${LIMB_LABELS[id]}${result.obstacleId ? `受 ${result.obstacleId} 阻挡` : '动作受限'}，停在最后可行位置。`,
     };
-    this.say(messages[this.lastReach], this.lastReach === 'attached' ? 'ok' : this.lastReach === 'free' ? 'info' : 'warn');
+    this.say(charged && !reached && result.feasible ? '静态发力受限，已停在可维持的姿态。' : messages[this.lastReach], this.lastReach === 'attached' ? 'ok' : this.lastReach === 'free' ? 'info' : 'warn');
     if (state.contact && reached) {
       this.contactFeedback(id, state.contact, adjusting, trajectory.before);
-      if (burst) this.events.emit({ type: 'impact', point: state.contact.point, limb: id, holdId: state.contact.hold.id,
+      if (burstEvent) this.events.emit({ type: 'impact', point: state.contact.point, limb: id, holdId: state.contact.hold.id,
         intensity: length(this.lastAction?.limbVelocity ?? v()) });
     }
     motion.cushion = this.pose;

@@ -1,5 +1,5 @@
 import { CLIMB_INPUT } from './config.ts';
-import { LimbGestures } from './limb-gestures.ts';
+import { PlayControls } from './play-controls.ts';
 import { scale, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
@@ -11,13 +11,12 @@ const keys: Record<string, Vec2> = { ArrowUp: v(0, 1), ArrowDown: v(0, -1), Arro
 type Nodes = { stick: HTMLDivElement; canvas: HTMLCanvasElement; buttons: readonly HTMLButtonElement[]; power: HTMLButtonElement };
 type Hooks = { enabled: () => boolean; changed: () => void };
 type Source = string | number;
-type LimbPress = { limb: Limb; source: Source; mode: 'static' | 'dynamic' | 'select'; node?: HTMLButtonElement };
-export type PowerScheme = 'hold' | 'toggle';
+type LimbPress = { limb: Limb; source: Source; node?: HTMLButtonElement };
 
 export class InputController {
-  private readonly gestures = new LimbGestures(true);
+  private readonly controls: PlayControls;
   direction: Vec2 = v();
-  heading: Vec2 = v(.56, .83);
+  heading: Vec2 = v(0, 1);
   private sim: Simulation;
   private renderer: Renderer;
   private nodes: Nodes;
@@ -27,8 +26,6 @@ export class InputController {
   private dragging: { id: number; start: Vec2 } | null = null;
   private limbPress: LimbPress | null = null;
   private powerSource: Source | null = null;
-  private scheme: PowerScheme = 'hold';
-  private armed = false;
   private target: WorldTarget | null = null;
 
   constructor(sim: Simulation, renderer: Renderer, nodes: Nodes, hooks: Hooks) {
@@ -36,6 +33,13 @@ export class InputController {
     this.nodes = nodes;
     this.renderer = renderer;
     this.hooks = hooks;
+    this.controls = new PlayControls(sim, () => this.hooks.changed());
+    sim.events.subscribe(({ type }) => {
+      if (type === 'HandSwap' || type === 'FootSwap') {
+        this.clearTarget();
+        this.releaseLimbPointer();
+      }
+    });
     this.mountStick();
     this.mountCanvas();
     for (const button of nodes.buttons) this.mountLimb(button);
@@ -45,30 +49,27 @@ export class InputController {
     window.addEventListener('blur', () => this.clearGestures());
   }
 
-  get selected(): Limb { return this.gestures.selected; }
-  get activeLimb(): Limb | null { return this.gestures.active?.limb ?? this.sim.staticLimb ?? this.sim.actionLimb; }
-  get pendingLimb(): Limb | null { return this.gestures.pendingLimb; }
-  get powerArmed(): boolean { return this.armed; }
-  get charging(): boolean { return this.gestures.active !== null; }
+  get selected(): Limb { return this.controls.selected; }
+  get activeLimb(): Limb | null { return this.controls.activeLimb; }
+  get pendingLimb(): Limb | null { return this.controls.pendingLimb; }
+  get powerArmed(): boolean { return this.controls.armed; }
+  get charging(): boolean { return this.controls.isCharging(performance.now()); }
+  get mode() { return this.controls.mode(performance.now()); }
+  get waitNeutral(): boolean { return this.controls.waitNeutral; }
+  get lastSwap() { return this.controls.lastSwap; }
   get selectedTarget(): WorldTarget | null { return this.target; }
-
-  setPowerScheme(scheme: PowerScheme): void {
-    this.clearGestures();
-    this.scheme = scheme;
-  }
-
-  chargeProgress(now: number): number { return this.gestures.progress(now); }
+  chargeProgress(now: number): number { return this.controls.progress(now); }
 
   private directionFor(limb: Limb, screen: Vec2): Vec2 {
     return this.renderer.toWallDirection(screen, this.sim.rig.limbs[limb].end, this.sim.inputPanel(limb));
   }
 
   preview(now: number) {
-    const limb = this.gestures.active?.limb;
-    return limb ? this.gestures.preview(this.sim, this.dynamicDirection(limb), now, this.target ?? undefined) : this.sim.staticPreview();
+    const limb = this.controls.press?.limb ?? this.selected;
+    return this.controls.preview(now, this.aimDirection(limb), this.target ?? undefined);
   }
 
-  private dynamicDirection(limb: Limb): Vec2 {
+  private aimDirection(limb: Limb): Vec2 {
     return this.target ? this.sim.directionToTarget(limb, this.target) : this.directionFor(limb, this.heading);
   }
 
@@ -87,38 +88,38 @@ export class InputController {
   clearTarget(): void { this.setTarget(null); }
 
   prepare(now: number): void {
-    const limb = this.gestures.active?.limb;
-    if (limb) {
-      const direction = this.dynamicDirection(limb);
-      const panel = this.sim.inputPanel(limb);
-      this.sim.setCharge({ limb, direction: panel?.vector(v(direction.x, direction.y)) ?? v(direction.x, direction.y), amount: this.chargeProgress(now) });
-    } else this.sim.setCharge(null);
-    if (this.limbPress?.mode === 'static') {
-      const magnitude = Math.hypot(this.direction.x, this.direction.y);
-      const direction = this.directionFor(this.limbPress.limb, this.direction);
-      this.sim.aimStatic(v(direction.x * magnitude, direction.y * magnitude));
-    }
+    const magnitude = Math.hypot(this.direction.x, this.direction.y);
+    const wall = this.directionFor(this.selected, this.direction);
+    this.controls.prepare(now, scale(v(wall.x, wall.y), magnitude), this.aimDirection(this.controls.press?.limb ?? this.selected));
   }
 
-  step(): void { this.gestures.step(this.sim); }
+  step(): void { this.controls.next(); }
+
+  reset(): void {
+    this.clearGestures();
+    this.clearTarget();
+    this.controls.reset();
+  }
+
+  private releaseLimbPointer(): void {
+    const limb = this.limbPress;
+    this.limbPress = null;
+    if (typeof limb?.source === 'number' && limb.node?.hasPointerCapture(limb.source)) limb.node.releasePointerCapture(limb.source);
+  }
 
   clearGestures(): void {
     const { stick, canvas, power } = this.nodes;
-    const limb = this.limbPress, aim = this.aiming, drag = this.dragging, charge = this.powerSource;
+    const aim = this.aiming, drag = this.dragging, powerSource = this.powerSource;
     this.aiming = null;
     this.dragging = null;
-    this.limbPress = null;
     this.powerSource = null;
-    this.armed = false;
     this.arrows.clear();
     this.direction = v();
-    this.gestures.clear();
-    this.sim.setCharge(null);
-    this.sim.endStatic(false);
-    if (typeof limb?.source === 'number' && limb.node?.hasPointerCapture(limb.source)) limb.node.releasePointerCapture(limb.source);
+    this.controls.clear();
+    this.releaseLimbPointer();
     if (aim !== null && stick.hasPointerCapture(aim)) stick.releasePointerCapture(aim);
     if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
-    if (typeof charge === 'number' && power.hasPointerCapture(charge)) power.releasePointerCapture(charge);
+    if (typeof powerSource === 'number' && power.hasPointerCapture(powerSource)) power.releasePointerCapture(powerSource);
     this.hooks.changed();
   }
 
@@ -140,6 +141,7 @@ export class InputController {
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) stick.addEventListener(name, (event) => {
       if (event.pointerId !== this.aiming) return;
       this.aiming = null;
+      if (name !== 'pointerup') this.controls.stopDirect(false);
       this.keyboardAim();
     });
   }
@@ -154,14 +156,14 @@ export class InputController {
     });
     canvas.addEventListener('pointermove', (event) => {
       if (this.dragging?.id !== event.pointerId) return;
-      this.aim((event.clientX - this.dragging.start.x) / 38, (this.dragging.start.y - event.clientY) / 38);
+      if (this.aiming === null) this.aim((event.clientX - this.dragging.start.x) / 38, (this.dragging.start.y - event.clientY) / 38, false);
     });
     const end = (event: PointerEvent, released: boolean) => {
       if (this.dragging?.id !== event.pointerId) return;
       const { start } = this.dragging;
       this.dragging = null;
       if (released && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) {
-        const limb = this.gestures.active?.limb ?? this.selected;
+        const limb = this.controls.press?.limb ?? this.selected;
         const pick = this.renderer.pickAt(event.clientX, event.clientY);
         this.setTarget(pick && this.supportsTarget(limb, pick) ? pick : null);
         if (!this.target) {
@@ -216,72 +218,51 @@ export class InputController {
   }
 
   private select(limb: Limb): void {
-    this.gestures.select(limb);
+    this.controls.select(limb);
     if (this.target && !this.supportsTarget(limb, this.target)) this.clearTarget();
-    this.hooks.changed();
   }
 
   private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement): boolean {
-    if (!this.hooks.enabled() || this.limbPress || !this.sim.canOperate) return false;
-    let mode: LimbPress['mode'];
-    if (this.scheme === 'hold' && this.gestures.active && this.powerSource !== null) mode = 'select';
-    else if (this.scheme === 'toggle' && this.armed) {
-      if (!this.gestures.begin(limb, source, performance.now())) return false;
-      this.armed = false;
-      mode = 'dynamic';
-    } else if (this.sim.bodyState === 'Airborne' || this.sim.bodyState === 'Falling' || this.sim.actionBusy) mode = 'select';
-    else {
-      if (!this.sim.beginStatic(limb)) return false;
-      mode = 'static';
-    }
-    this.limbPress = { limb, source, mode, node };
-    this.select(limb);
+    if (!this.hooks.enabled() || this.limbPress || this.powerSource !== null) return false;
+    if (!this.controls.begin(limb, source, performance.now())) return false;
+    this.limbPress = { limb, source, node };
     return true;
   }
 
   private endLimb(source: Source, released: boolean): void {
     const press = this.limbPress;
     if (press?.source !== source) return;
-    this.limbPress = null;
-    if (press.mode === 'static') this.sim.endStatic(released && this.hooks.enabled());
-    if (press.mode === 'dynamic') this.finishDynamic(source, released);
-    if (typeof source === 'number' && press.node?.hasPointerCapture(source)) press.node.releasePointerCapture(source);
+    const target = this.target && this.supportsTarget(press.limb, this.target) ? this.target : undefined;
+    this.controls.finish(source, released && this.hooks.enabled(), performance.now(),
+      target ? this.sim.directionToTarget(press.limb, target) : this.directionFor(press.limb, this.heading), target);
+    if (released && this.target && !this.supportsTarget(this.selected, this.target)) this.clearTarget();
+    this.releaseLimbPointer();
     this.hooks.changed();
   }
 
   private beginPower(source: Source): boolean {
-    if (!this.hooks.enabled() || !this.sim.canOperate || this.powerSource !== null || this.limbPress || this.sim.staticLimb) return false;
-    if (this.scheme === 'hold' && !this.gestures.begin(this.selected, source, performance.now())) return false;
+    if (!this.hooks.enabled() || !this.sim.canOperate || this.powerSource !== null || this.limbPress) return false;
     this.powerSource = source;
-    this.hooks.changed();
     return true;
   }
 
   private endPower(source: Source, released: boolean): void {
     if (source !== this.powerSource) return;
     this.powerSource = null;
-    if (this.scheme === 'hold') this.finishDynamic(source, released);
-    else if (released && this.hooks.enabled()) this.armed = !this.armed;
+    if (released && this.hooks.enabled()) this.controls.togglePower();
     if (typeof source === 'number' && this.nodes.power.hasPointerCapture(source)) this.nodes.power.releasePointerCapture(source);
     this.hooks.changed();
   }
 
-  private finishDynamic(source: Source, released: boolean): void {
-    const limb = this.gestures.active?.limb;
-    if (limb && released && this.hooks.enabled()) {
-      this.gestures.finish(this.sim, source, this.dynamicDirection(limb), performance.now(), this.target ?? undefined);
-    }
-    else this.gestures.cancel(source);
-    this.sim.setCharge(null);
-  }
-
-  private aim(x: number, y: number): void {
+  private aim(x: number, y: number, drive = true): void {
     const magnitude = Math.hypot(x, y);
-    if (magnitude < .09) this.direction = v();
-    else {
+    if (magnitude > CLIMB_INPUT.neutral) {
       this.clearTarget();
       this.heading = unit(v(x, y));
-      this.direction = scale(v(this.heading.x, this.heading.y), Math.min(1, magnitude));
+    }
+    if (drive) {
+      this.direction = magnitude <= CLIMB_INPUT.neutral ? v() : scale(v(this.heading.x, this.heading.y), Math.min(1, magnitude));
+      this.controls.setMagnitude(Math.hypot(this.direction.x, this.direction.y));
     }
     this.hooks.changed();
   }

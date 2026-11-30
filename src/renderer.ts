@@ -35,7 +35,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -251,7 +251,7 @@ export class Renderer {
     const action = sim.actionTelemetry;
     const heading = action.active ? this.projection.direction(action.direction, rig.centerOfMass) : v();
     this.camera.update(elapsed, center, snap, subject,
-      { referenceHeight: this.referenceHeight, velocity, heading, burst: action.active && action.tier === 'burst' ? 1 : 0,
+      { referenceHeight: this.referenceHeight, velocity, heading, burst: action.active && sim.moveMode === 'DynamicMove' && action.tier === 'burst' ? 1 : 0,
         nearby: nearby ? sub(this.projection.project(nearby.point), center) : undefined });
   }
 
@@ -357,7 +357,7 @@ export class Renderer {
   draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null): void {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
-    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.quality, view.motion, view.ids]
+    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.assist, view.quality, view.motion, view.ids]
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
@@ -396,6 +396,27 @@ export class Renderer {
     }
     this.drawActor(sim, view.bones, !!view.ids, now, moving);
     this.drawFeedback(now, 1 / ratio);
+    if (sim.canOperate) {
+      const selectedPoint = this.project(sim.rig.limbs[selected].end);
+      ctx.strokeStyle = LIMB_COLOR[selected];
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(selectedPoint.x, selectedPoint.y, 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (view.assist && sim.moveMode !== 'DynamicMove') {
+      const read = aim?.assist ?? sim.inspectContactAssist(selected);
+      const panel = sim.panelAt(read.origin);
+      ctx.save();
+      ctx.setLineDash([2, 3]);
+      ctx.lineWidth = 1;
+      const origin = read.candidate?.point ?? read.origin;
+      ctx.strokeStyle = '#72e6d1';
+      if (read.radius > 0) this.rangeRing(origin, origin, read.radius, panel);
+      ctx.strokeStyle = '#ffcf72';
+      if (read.bestRadius > 0) this.rangeRing(origin, origin, read.bestRadius, panel);
+      ctx.restore();
+    }
     if (view.motion) {
       const trace = sim.actionTelemetry.trace;
       for (let i = 1; i < trace.length; i++) {

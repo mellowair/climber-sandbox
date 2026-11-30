@@ -54,7 +54,7 @@
         <button id="power" class="power-button" type="button" aria-pressed="false" disabled>
           <span>爆发 <kbd>P</kbd></span><output id="power-progress" hidden></output>
         </button>
-        <p class="gesture-hint" id="gesture-hint">按住肢体，推摇杆移动</p>
+        <p class="gesture-hint" id="gesture-hint">点选肢体后推摇杆</p>
         <output id="live-move" class="live-move" aria-hidden="true"></output>
         <div class="overview-sheet" id="overview-sheet">
           <strong id="session-title">线路预览</strong><span id="overview-summary">完整测试岩墙</span>
@@ -72,7 +72,7 @@
 
   <dialog id="debug-dialog" class="debug-dialog" aria-labelledby="debug-title">
     <header class="debug-header"><h2 id="debug-title">开发者面板</h2><div><strong id="sim-fps">— FPS</strong><span id="global-state" class="pill">—</span><button id="debug-close">关闭</button></div></header>
-    <p class="keyboard">按住 1–4 + 方向键静态移动 · P 为爆发键</p>
+    <p class="keyboard">点按 1–4 选择 · 方向键移动 · 长按肢体蓄力 · P 切换手部爆发</p>
     <div class="debug-actions">
       <button id="overview" type="button">全墙预览</button><button id="pause" type="button" aria-pressed="false">暂停模拟</button><button id="pose-step" type="button">单步 1/30 秒</button><button id="reset" type="button">重置姿态</button>
       <label for="debug-limb">调试肢体</label><select id="debug-limb"><option value="leftHand">左手</option><option value="rightHand" selected>右手</option><option value="leftFoot">左脚</option><option value="rightFoot">右脚</option></select>
@@ -110,8 +110,6 @@
       </div>
       <details class="profile">
         <summary>正式攀爬镜头与动作</summary>
-        <div class="form-actions developer-camera"><label for="power-scheme">爆发操作</label>
-          <select id="power-scheme"><option value="hold">A · 按住爆发键蓄力</option><option value="toggle">B · 点爆发键，下一次肢体蓄力</option></select></div>
         <div class="fields developer-camera" id="camera-fields"></div>
         <div class="form-actions developer-camera"><button id="camera-defaults" type="button">恢复镜头和动作默认值</button></div>
         <p class="keyboard developer-camera" id="action-reference"></p>
@@ -127,6 +125,11 @@
         </table></div>
         <div id="fatigue-fields" class="fields"></div>
         <p class="keyboard developer-camera" id="load-reference"></p>
+      </details>
+      <details class="profile">
+        <summary>操作与辅助吸附</summary>
+        <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助吸附范围</label></div>
+        <div id="assist-metrics" class="physics-metrics"></div>
       </details>
       <details class="profile">
         <summary>接触反馈</summary>

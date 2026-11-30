@@ -90,7 +90,7 @@ export class DynamicMove {
 
   start(intent: PlayerIntent): boolean {
     const sim = this.sim;
-    if (this.busy || this.state === 'Landed' || this.state === 'Failed'
+    if (!isHand(intent.limb) || this.busy || this.state === 'Landed' || this.state === 'Failed'
       || ![intent.force, intent.charge ?? intent.force, intent.direction.x, intent.direction.y].every(Number.isFinite)
       || !(intent.target ? Number.isFinite(length(intent.target.point)) : Math.hypot(intent.direction.x, intent.direction.y) > .02)) return false;
     const plan = planDynamic(sim, intent);
