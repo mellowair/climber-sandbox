@@ -19,6 +19,7 @@ import type { Limb, LimbPhase } from '../src/model.ts';
 import { chainFor, solveLimb } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
 import { GYM_ROUTE, TEST_WALL } from '../src/test-wall.ts';
+import { trainingLab } from '../src/training-lab.ts';
 import { tracePanels, wallFrames } from '../src/wall-segments.ts';
 import { gravityDirection, wallSide } from '../src/wall-geometry.ts';
 import { fitPerspective, holdSurfaceAt, holdVolume, panelSurfaces, routeLandmarks, routeVertices, traceHoldPath } from '../src/route-geometry.ts';
@@ -1041,6 +1042,23 @@ function steerStatic(sim: Simulation, limb: Limb, holdId: string, onStep = () =>
   assert.fail(`Static reach stalled at ${holdId} · ${sim.poseReport?.reason} ${sim.poseReport?.obstacleId ?? ''}`);
 }
 
+test('the 25° training wall is climbable on the standard profile with broad hand and foot patches', () => {
+  const sim = new Simulation(trainingLab('overhang')!);
+  const moves = [['rightHand','T04',0],['leftHand','T05',0],['leftFoot','T03',-.055],['rightFoot','T07',0],
+    ['leftFoot','T08',0],['leftHand','T06',-.095],['rightHand','T06',.095]] as const;
+  for (const [limb, hold, x] of moves) {
+    assert.ok(sim.beginStatic(limb));
+    const check = () => assert.ok(sim.checkCurrentPose().feasible);
+    steerStatic(sim, limb, hold, check, v(x));
+    sim.endStatic();
+    for (let tick = 0; tick < 15 && sim.staticLimb; tick++) { sim.stepPose(); check(); }
+    assert.equal(sim.limbs[limb].contact?.hold.id, hold, sim.notice.text);
+    assert.ok(sim.limbs[limb].contact!.quality >= .95);
+  }
+  for (let i = 0; i < 35 && !sim.completed; i++) sim.stepPose();
+  assert.equal(sim.completion?.holdId, 'T06', sim.topStatus.reason);
+});
+
 for (const numericSupport of [false, true]) test(numericSupport
   ? 'static analogue with live support completes all five wall segments while overloaded contacts can peel'
   : 'static analogue geometry climbs from slab to roof with all other anchors pinned', () => {
@@ -1083,7 +1101,9 @@ for (const numericSupport of [false, true]) test(numericSupport
   assert.ok(sim.wall.finishHoldIds.includes(sim.limbs.rightHand.contact!.hold.id));
   assert.equal(sim.limbs.leftHand.contact!.hold.wallRegion, 'roof');
   assert.ok(sim.pose.pitch > pitch + .5);
-  assert.ok(sim.completed && sim.completedTime === sim.time);
+  assert.equal(sim.completed, false, 'matching the top starts the control clock');
+  for (let i = 0; i < 35 && !sim.completed; i++) sim.stepPose();
+  assert.ok(sim.completed && sim.completedTime === sim.time, sim.topStatus.reason);
   assert.equal(events.filter((type) => type === 'finish').length, 1);
   if (numericSupport) {
     assert.equal(sim.supportState, 'Stable');

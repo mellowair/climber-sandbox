@@ -254,19 +254,25 @@ export class DynamicMove {
       const momentum = scale(this.limbVelocity[id], C.idleCarry * dt);
       return add(point, add(scale(advance, .84), add(momentum, v(0, -dt * (isHand(id) ? .14 : .26)))));
     });
-    const solved = stepDynamicPose(sim, advance, this.velocity.z * dt * .21, this.angularVelocity * dt,
+    const { solution: solved, collision } = stepDynamicPose(sim, advance, this.velocity.z * dt * .21, this.angularVelocity * dt,
       free, !!action && !controlled, controlled);
+    if (collision) sim.lastDynamicCollision = { ...collision, corrected: !!solved };
+    const bodyHit = collision && (collision.part === 'head' || collision.part === 'torso' || collision.part === 'pelvis');
     if (solved) {
       const ground = supports.length === 0 && this.velocity.y <= 0 ? this.landingPoint(solved.rig) : undefined;
       if (ground) { this.land(ground); return; }
       for (const id of solved.released) this.release(id, 'constraint');
       this.hooks.commit(solved.pose, solved.rig);
       if (solved.fraction < 1) {
-        const normal = sim.panelAt(before.pelvis)?.normal ?? v(0,0,1);
+        const normal = bodyHit ? collision.normal : sim.panelAt(before.pelvis)?.normal ?? v(0,0,1);
         const into = Math.min(0, dot(this.velocity, normal));
         this.velocity = scale(sub(this.velocity, scale(normal, into)), solved.fraction ? .79 : .63);
       }
-    } else this.velocity = scale(this.velocity, .63);
+    } else {
+      const normal = bodyHit ? collision.normal : undefined;
+      if (normal) this.velocity = sub(this.velocity, scale(normal, Math.min(0, dot(this.velocity, normal))));
+      this.velocity = scale(this.velocity, .63);
+    }
 
     for (const id of LIMBS) {
       this.limbVelocity[id] = scale(sub(sim.rig.limbs[id].end, before.limbs[id].end), 1 / dt);

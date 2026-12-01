@@ -42,6 +42,6 @@ export function dynamicLab(name: string | null): RouteData | undefined {
   return {
     ...GYM_ROUTE, label: `动态测试 · ${labels[id]}`,
     segments: cross ? segment.slice(0, 3) : [segment[0], { ...segment[1], length: 2.9 }],
-    holds, finishHoldIds: [],
+    holds, finishHoldIds: [], top: undefined,
   };
 }

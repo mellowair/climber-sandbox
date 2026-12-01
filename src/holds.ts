@@ -5,6 +5,7 @@ import type { Contact, ContactFitGeometry, ContactPatch, ContactRegion, Hold, Li
 import { holdSurfaceAt, pointInHoldFace } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
 import { volumeContacts, volumeFaceOutline, volumeFaces } from './volume-contact.ts';
+import { inGripArea, patchQuality, positionInPatch } from './contact-regions.ts';
 
 export function localPoint(hold: Hold, point: Vec2): Vec2 {
   return rotateZ(v(point.x - hold.position.x, point.y - hold.position.y), -rad(hold.rotationDeg));
@@ -57,7 +58,7 @@ export function contactsAtWorld(volumes: readonly HoldVolume[], limb: Limb, poin
   return candidates.sort((a, b) => distance(a.point, point) - distance(b.point, point));
 }
 
-type ContactSample = { quality: number; region: ContactRegion; style?: ContactPatch['style']; fitGeometry?: ContactFitGeometry };
+type ContactSample = { quality: number; optimalDistance?: number; region: ContactRegion; style?: ContactPatch['style']; fitGeometry?: ContactFitGeometry };
 
 export function positionInContactRegion(contact: Contact, local: Vec2): boolean {
   if (contact.volumeSurface) return volumeFaceOutline(local, contact.volumeSurface.outline);
@@ -75,11 +76,11 @@ function contactQuality(hold: Hold, world: Vec2, limb?: Limb): ContactSample | n
   if (contactPatches) {
     const patches = limb ? (isHand(limb) ? contactPatches.hand : contactPatches.foot) : [...contactPatches.hand, ...contactPatches.foot];
     let best: ContactSample | null = null;
-    for (const { center, radius, style, best: sweet, fit } of patches) {
-      if (Math.hypot((local.x - center.x) / radius.x, (local.y - center.y) / radius.y) > 1 + 1e-8) continue;
-      const spread = Math.min(...(sweet?.length ? sweet : [center]).map((p) => Math.hypot((local.x - p.x) / radius.x, (local.y - p.y) / radius.y)));
-      const quality = Math.max(hold.edgeQuality, clamp01(1 - spread ** hold.positionFalloff));
-      if (best === null || quality > best.quality) best = { quality, style, region: { center, radius, shape: 'ellipse' }, fitGeometry: fit };
+    for (const patch of patches) {
+      if (!inGripArea(local, patch)) continue;
+      const { center, radius, style, fit } = patch;
+      const result = positionInPatch(hold, patch, local);
+      if (best === null || result.quality > best.quality) best = { ...result, style, region: { center, radius, shape: 'ellipse' }, fitGeometry: fit };
     }
     return best;
   }
@@ -109,10 +110,11 @@ export function effectiveOutline(hold: Hold): Vec3[] {
   });
 }
 
-export function contactOutlines(volume: HoldVolume, limb: Limb): Vec3[][] {
+export function contactOutlines(volume: HoldVolume, limb: Limb, optimal = false): Vec3[][] {
   const { hold, panel } = volume;
-  const patches = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'];
-  const volumeOutlines = volumeFaces(volume).filter((face) => isHand(limb) ? face.edge > 0 : face.feet).map(({ geometry }) => [...geometry.points]);
+  const valid = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'];
+  const patches = optimal ? (valid ?? []).flatMap((patch) => patchQuality(hold, patch).optimal) : valid;
+  const volumeOutlines = optimal ? [] : volumeFaces(volume).filter((face) => isHand(limb) ? face.edge > 0 : face.feet).map(({ geometry }) => [...geometry.points]);
   const shapes = patches ? patches.map(({ center, radius }) => Array.from({ length: 24 }, (_, i) => {
     const a = i * Math.PI / 12;
     const at = (t: number) => v(center.x + t * radius.x * Math.cos(a), center.y + t * radius.y * Math.sin(a));

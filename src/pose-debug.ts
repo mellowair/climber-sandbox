@@ -32,7 +32,8 @@ export function mountPoseDebug(sim: Simulation) {
     '力度 / 蓄力', '肢体接触速度 XYZ · m/s', '法向接触速度 · m/s', '动态重心位移 XYZ · m',
     '身体运动状态', '有效质量 · kg', '接触动能 · J', '接触冲击 · N', '分担冲击（左手 / 右手 / 左脚 / 右脚）· N',
     '冲击分担未满足 · N', '动态冲击负荷 · N', '动态冲击失稳',
-    '可达判定', '肩部或髋部世界 XYZ', '候选接触世界 XYZ', '目标距离 / 最大肢体可达 · m'];
+    '可达判定', '肩部或髋部世界 XYZ', '候选接触世界 XYZ', '目标距离 / 最大肢体可达 · m',
+    '碰撞部位 / 对象 / 深度', '碰撞修正结果', '结束点 / 绑定肢体', '完攀进度', '完攀中断原因', '接触距最佳区域及位置质量'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -62,6 +63,13 @@ export function mountPoseDebug(sim: Simulation) {
     const reach = sim.reachDebug;
     const phase = sim.dynamic?.stage ?? sim.motion?.stage;
     const error = Math.max(0, ...Object.values(check.contactErrors));
+    const collision = sim.lastDynamicCollision ?? report?.collision ?? check.collision;
+    const top = sim.topStatus;
+    const qualities = LIMBS.flatMap((id) => {
+      const pin = sim.limbs[id].contact;
+      if (!pin) return [];
+      return [`${LIMB_LABELS[id]} ${pin.optimalDistance === undefined ? '—' : (pin.optimalDistance * 100).toFixed(1) + ' cm'} · ${(pin.quality * 100).toFixed(0)}%`];
+    });
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
       [posture.depths.pelvis, posture.depths.shoulders[0], posture.depths.center].map((n) => n.toFixed(3)).join(' / '),
       [posture.wallAngle, deg(posture.lean), deg(posture.pitch)].map((n) => n.toFixed(1) + '°').join(' / '),
@@ -77,7 +85,12 @@ export function mountPoseDebug(sim: Simulation) {
       ...(sim.dynamic ? [sim.dynamic.impactShares, sim.dynamic.impactResidual, sim.dynamic.loads, sim.dynamic.instability]
         .map((sample) => typeof sample === 'number' ? sample.toFixed(2) : LIMBS.map((id) => sample[id].toFixed(2)).join(' / ')) : ['—', '—', '—', '—']),
       reach ? LIMB_LABELS[reach.limb] + ' · ' + (reach.failure ?? '通过') : '—', reach ? vector(reach.root) : '—',
-      reach ? vector(reach.goal) : '—', reach ? reach.distance.toFixed(3) + ' / ' + reach.maximum.toFixed(3) : '—'];
+      reach ? vector(reach.goal) : '—', reach ? reach.distance.toFixed(3) + ' / ' + reach.maximum.toFixed(3) : '—',
+      collision ? `${collision.part} / ${collision.obstacle} / ${(1000 * collision.depth).toFixed(1)} mm` : '—',
+      collision ? ((sim.lastDynamicCollision?.corrected ?? report?.corrected) ? '已接受合法姿态' : '保留最后合法姿态') : '—',
+      top.holdId ? `${top.holdId} · ${top.hands.map((id) => LIMB_LABELS[id]).join('、') || '无'}` : '—',
+      `${sim.topTime.toFixed(2)} / ${top.seconds.toFixed(2)} s`,
+      sim.completed ? '已完成' : sim.lastTopInterruption || top.reason || '—', qualities.join(' ｜ ') || '—'];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];

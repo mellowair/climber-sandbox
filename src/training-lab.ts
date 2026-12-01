@@ -1,6 +1,6 @@
 import { rad, v } from './math.ts';
 import { BODY_FIT_LAB, CONTACT_LAB, MATCH_HOLDS } from './contact-lab.ts';
-import type { RouteData } from './model.ts';
+import type { Hold, RouteData } from './model.ts';
 import { dynamicLab } from './dynamic-lab.ts';
 
 export const TRAINING_LABS = {
@@ -35,6 +35,29 @@ export function trainingLab(id: string | null): RouteData | undefined {
     segments: [{ ...slab, label, angle }, { ...upper, label, angle }],
     initialPose: { ...base.initialPose, pelvis, pitch: id.startsWith('reach-') ? a : .30 * a } };
   if (id === 'match') return { ...route, holds: [...base.holds.slice(0, 4), ...MATCH_HOLDS] };
+  if (id === 'vertical' || id === 'overhang') {
+    const capacity = { allowMatch: true, maxHandContacts: 2, maxTotalContacts: 2 };
+    const jug = CONTACT_LAB.holds.find(({ id }) => id === 'T02')!;
+    const foot = base.holds.find(({ id }) => id === 'T03')!;
+    const rest = [
+      { ...jug, id: 'T04', position: v(.33,.86,.135), size: v(.175,.073), effective: v(.153,.060), grip: 1.03,
+        contactPatches: { hand: [{ center: v(), radius: v(.145,.054), style: 'jug' }], foot: [] }, contactCapacity: capacity },
+      { ...jug, id: 'T05', position: v(-.35,.97,.142), size: v(.178,.078), effective: v(.153,.060), grip: 1.03,
+        contactPatches: { hand: [{ center: v(), radius: v(.143,.055), style: 'jug' }], foot: [] }, contactCapacity: capacity },
+      { ...jug, id: 'T06', position: v(.02,1.235,.155), size: v(.235,.098), effective: v(.201,.077), grip: 1.18,
+        contactPatches: { hand: [{ center: v(), radius: v(.195,.070), style: 'jug',
+          optimal: [{ center: v(), radius: v(.154,.042) }] }], foot: [] }, contactCapacity: capacity },
+      { ...foot, id: 'T03', position: v(0,.74,.103), size: v(.157,.080), effective: v(.139,.065), step: 1.1,
+        contactPatches: { hand: [], foot: [{ center: v(), radius: v(.133,.063), style: 'toe' }] } },
+      { ...foot, id: 'T07', wallRegion: 'vertical', position: v(.21,.205,.116), size: v(.145,.079), effective: v(.128,.061), step: 1.07,
+        contactPatches: { hand: [], foot: [{ center: v(), radius: v(.124,.057), style: 'toe' }] } },
+      { ...foot, id: 'T08', wallRegion: 'vertical', position: v(-.28,.25,.117), size: v(.137,.074), effective: v(.124,.060), step: 1.05,
+        contactPatches: { hand: [], foot: [{ center: v(), radius: v(.119,.055), style: 'toe' }] } },
+    ] satisfies Hold[];
+    return { ...route, segments: [route.segments![0], { ...route.segments![1], length: 1.50 }],
+      holds: [...base.holds.slice(0, 4), ...rest], finishHoldIds: ['T06'],
+      top: { holdId: 'T06', region: { center: v(), radius: v(.195,.070) }, requiredHands: 2, controlSeconds: 1 } };
+  }
   if (id.startsWith('reach-')) {
     const jug = base.holds.find(({ id }) => id === 'J02')!;
     return { ...route, holds: [...base.holds,

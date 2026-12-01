@@ -95,6 +95,9 @@ let devMode = query.get('dev') === '1';
 const overview = get<HTMLButtonElement>('overview');
 const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
+const returnTraining = get<HTMLButtonElement>('return-training');
+const topPanel = get('top-control');
+const topBar = get<HTMLProgressElement>('top-progress');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
 const refreshPoseDebug = mountPoseDebug(sim);
@@ -125,7 +128,7 @@ trainingSelect.addEventListener('change', () => { if (trainingSelect.value) chan
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
-const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
@@ -259,6 +262,7 @@ function resetView(): void {
   setOverview(true);
 }
 function retry(): void { if (sim.resetAttempt()) resetView(); }
+returnTraining.addEventListener('click', retry);
 reset.addEventListener('click', retry);
 playRetry.addEventListener('click', retry);
 const sessionMode = get<HTMLSelectElement>('session-mode');
@@ -561,8 +565,10 @@ function updateInterface(aim: Preview | null, fps: number): void {
   game.dataset.session = String(overviewMode || ended);
   overviewSheet.hidden = !(overviewMode || ended);
   trainingSelect.hidden = !overviewMode;
-  text(sessionTitle, sim.session.expired ? '比赛测试已结束' : ended ? sim.completed ? '已完攀' : '本次攀爬失败' : '线路预览');
-  text(sessionSummary, sim.session.expired ? '可在开发者面板重置会话。' : ended ? sim.session.mode === 'CompetitionMode'
+  const result = sim.completion;
+  returnTraining.hidden = !ended || !result;
+  text(sessionTitle, result && ended ? 'TOP! 线路完成' : sim.session.expired ? '比赛测试已结束' : ended ? '本次攀爬失败' : '线路预览');
+  text(sessionSummary, result && ended ? `${result.time.toFixed(1)} 秒 · 第 ${result.attempts} 次尝试` : sim.session.expired ? '可在开发者面板重置会话。' : ended ? sim.session.mode === 'CompetitionMode'
     ? '地面休息中。再次尝试会继承体力和累积疲劳。' : '可以重新挑战。' : wallSummary);
   text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
   begin.disabled = sim.session.expired;
@@ -588,7 +594,10 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${modeLabel}`);
   statusValue.dataset.tone = aim && (!aim.pose || aim.obstacle) && !sim.actionBusy ? 'warn' : 'normal';
   statusValue.title = aim?.reason || (input.mode === 'ChargedStaticMove' ? '静态蓄力' : aim?.tier ? ACTION_LABELS[aim.tier] : '');
-  text(notice, sim.completed ? `双手合点完成 · ${sim.completedTime!.toFixed(1)} 秒` : sim.notice.text);
+  text(notice, sim.completed ? `TOP! 线路完成 · ${sim.completedTime!.toFixed(1)} 秒` : sim.notice.text);
+  topPanel.hidden = overviewMode || ended || sim.topTime <= 0;
+  if (!topPanel.hidden) { topBar.max = sim.topStatus.seconds; topBar.value = sim.topTime; }
+  game.dataset.attempt = sim.completed ? 'Completed' : 'Active';
   notice.hidden = !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
   notice.dataset.tone = sim.completed ? 'ok' : sim.notice.level;
   const currentAngle = sim.wallAngle;

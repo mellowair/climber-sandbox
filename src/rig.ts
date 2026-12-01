@@ -29,7 +29,9 @@ export function frame(pose: Pose, body: Body): Frame {
   const up = rotateZ(v(0, Math.cos(pose.pitch), Math.sin(pose.pitch)), pose.lean);
   const right = rotateZ(v(1, 0, 0), pose.lean);
   const chest = add(pose.pelvis, scale(up, RIG.torso * size));
-  return { pelvis: pose.pelvis, chest, head: add(chest, scale(up, RIG.neck * size)), up, right, size };
+  const headPitch = pose.pitch + (pose.headPitch ?? 0);
+  const neck = rotateZ(v(0, Math.cos(headPitch), Math.sin(headPitch)), pose.lean);
+  return { pelvis: pose.pelvis, chest, head: add(chest, scale(neck, RIG.neck * size)), up, right, size };
 }
 
 export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb, bodyFrame = frame(pose, body)): Chain {
@@ -66,7 +68,8 @@ function perpendicular(axis: Vec3, guide: Vec3): Vec3 {
   return unit(sub(other, scale(axis, dot(other, axis))));
 }
 
-export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels: readonly SegmentFrame[] = []): LimbSolution {
+export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels: readonly SegmentFrame[] = [],
+  penalty?: (limb: LimbSolution) => number): LimbSolution {
   const [first, second, tip] = chain.lengths;
   const distal = second + tip;
   const reachAt = (angle: number) => Math.sqrt(first * first + distal * distal + 2 * first * distal * Math.cos(angle));
@@ -83,7 +86,9 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
   const preferred = perpendicular(axis, chain.bend);
   const outward = nearestPanel(panels, chain.anchor)?.normal ?? v(0, 0, 1);
   const wallClear = perpendicular(axis, outward);
-  const guides = [preferred, unit(add(preferred, wallClear)), wallClear].filter((guide) => dot(guide, preferred) >= -0.001);
+  const extra = penalty ? [unit(add(preferred, scale(wallClear, 2.5))), unit(add(scale(preferred, 2.5), wallClear)),
+    unit(sub(scale(preferred, 2), wallClear))] : [];
+  const guides = [preferred, unit(add(preferred, wallClear)), wallClear, ...extra].filter((guide) => dot(guide, preferred) >= -0.001);
   let result: LimbSolution | null = null;
   let resultCost = Infinity;
   for (const bend of guides) {
@@ -106,9 +111,10 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
       : Math.max(0, -Math.min(joint.z, wrist.z, end.z));
     const valid = clearance < RIG.reachTolerance && error < RIG.reachTolerance && baseAngle <= chain.baseLimit + 1e-8;
     const continuity = fromBend ? angleBetween(sub(joint, chain.anchor), fromBend) : 0;
-    const cost = (valid ? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
+    const candidate = { root: chain.anchor, joint, wrist, end, reach: reach / (first + distal), flex, baseAngle: legalBase, valid, error, minReach, maxReach };
+    const cost = (valid ? penalty?.(candidate) ?? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
     if (cost < resultCost) {
-      result = { root: chain.anchor, joint, wrist, end, reach: reach / (first + distal), flex, baseAngle: legalBase, valid, error, minReach, maxReach };
+      result = candidate;
       resultCost = cost;
     }
   }
@@ -128,12 +134,12 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
 }
 
 export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton, mass: MassProfile = MASS,
-  panels: readonly SegmentFrame[] = []): Skeleton {
+  panels: readonly SegmentFrame[] = [], overrides: Partial<LimbMap<LimbSolution>> = {}): Skeleton {
   const current = frame(pose, body);
   const { pelvis, chest, head } = current;
   const limbs = limbMap((id) => {
     const old = previous?.limbs[id];
-    return solveLimb(chainFor(body, abilities, pose, id, current), targets[id], old ? sub(old.joint, old.root) : undefined, panels);
+    return overrides[id] ?? solveLimb(chainFor(body, abilities, pose, id, current), targets[id], old ? sub(old.joint, old.root) : undefined, panels);
   });
   const bones: Record<string, Bone> = {};
   const bone = (name: string, parent: string | null, start: Vec3, end: Vec3) => { bones[name] = { parent, start, end, imageAnchor: v() }; };

@@ -92,6 +92,7 @@ export const GYM_ROUTE: RouteData = {
   initialPose: { ...DEFAULT_VIEW, pelvis: v(0, 1.11, .34) },
   initialContacts: TEST_WALL.initialContacts,
   finishHoldIds: ['R03'],
+  top: { holdId: 'R03', region: { center: v(-.008,.008), radius: v(.195,.056) }, requiredHands: 2, controlSeconds: 1 },
   holds: [
     bossHold('slab','F01','Foothold',-.37,.41,.082,{rotationDeg:-12,step:.98}),
     bossHold('slab','F02','Foothold',.42,.53,.071,{rotationDeg:16,step:.92}),
@@ -108,9 +109,9 @@ export const GYM_ROUTE: RouteData = {
       grip:.80,preferredDirection:v(.83,.18,.14),extensions:{technique:'Gaston'}}),
     bossHold('steep','S02','Sloper',.34,.59,.15,{grip:.62,size:{x:.16,y:.112},rotationDeg:-19,feet:true,
       preferredDirection:v(-.20,1,-.63)}),
-    bossHold('roof','R03','Jug',.10,.23,.165,{rotationDeg:7,grip:.94,match:true,size:{x:.18,y:.088},
+    bossHold('roof','R03','Jug',.10,.23,.186,{rotationDeg:7,grip:1.10,match:true,size:{x:.207,y:.092},
       preferredDirection:v(0,.24,-1),
-      contactPatches:{hand:[{style:'jug',center:{x:-.09,y:.009},radius:{x:.049,y:.038},best:[{x:-.11,y:0}]},
-        {style:'jug',center:{x:.078,y:.006},radius:{x:.052,y:.040},best:[{x:.075,y:0}]}],foot:[]}}),
+      contactPatches:{hand:[{style:'jug',center:v(-.09,.009),radius:v(.067,.043),best:[v(-.11)],optimal:[{center:v(-.102),radius:v(.052,.027)}]},
+        {style:'jug',center:v(.078,.006),radius:v(.065,.044),best:[v(.075)],optimal:[{center:v(.078),radius:v(.050,.028)}]}],foot:[]}}),
   ],
 };

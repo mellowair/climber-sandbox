@@ -2,15 +2,115 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Simulation } from '../src/simulation.ts';
 import { trainingLab } from '../src/training-lab.ts';
-import { wallPoint } from '../src/holds.ts';
+import { panelContact, wallPoint } from '../src/holds.ts';
 import { bodyBlocksTarget, ClimbFade } from '../src/climb-visibility.ts';
 import { soundCue, ClimbSound } from '../src/climb-sound.ts';
 import { footSupportFactor } from '../src/foot-support.ts';
 import { abilityPreset } from '../src/support-profile.ts';
 import { add, distance, v } from '../src/math.ts';
 import type { Limb } from '../src/model.ts';
+import { bodyCollision, sweepBody } from '../src/body-collision.ts';
+import { GYM_ROUTE } from '../src/test-wall.ts';
+import { tracePanels, wallFrames } from '../src/wall-segments.ts';
+import { snapContact } from '../src/contact-assist.ts';
 
 const make = () => new Simulation(trainingLab('technique')!);
+
+test('the roof edge stops a head sphere outside the old centerline and catches a full-body sweep', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  const [roof] = wallFrames({ ...GYM_ROUTE, segments: [{ ...GYM_ROUTE.segments!.at(-1)!, after: undefined, origin: v(0, 4, 1) }], holds: [] });
+  const edge = roof.at(v(0, roof.segment.length + .034, .104));
+  assert.equal(tracePanels([roof], edge, edge, .083), undefined);
+  const near = bodyCollision(sim.body, { ...sim.rig, head: edge }, [roof], []);
+  assert.equal(near?.part, 'head');
+  assert.equal(near?.obstacle, 'roof');
+  assert.ok(near.depth > .017 && near.normal.y < -.6);
+  const from = { ...sim.rig, head: roof.at(v(0, .4, .2)) };
+  const to = { ...sim.rig, head: roof.at(v(0, .4, -.32)) };
+  assert.equal(bodyCollision(sim.body, from, [roof], []), undefined);
+  assert.equal(bodyCollision(sim.body, to, [roof], []), undefined);
+  assert.equal(sweepBody(sim.body, from, to, [roof], [])?.part, 'head');
+});
+
+test('the authored training rail allows TOP on two ordinary grips without foot supports', () => {
+  const base = trainingLab('vertical')!;
+  const jug = base.holds.find(({ id }) => id === 'T06')!;
+  const sim = new Simulation({ ...base, holds: [...base.holds.slice(0, 2), { ...jug, position: v(0,.75,.19), grip: 1.3,
+    contactPatches: { foot: [], hand: [{ ...jug.contactPatches!.hand[0], optimal: [{ center: v(), radius: v(.058,.042) }],
+      falloff: { distance: .14, scale: .4, exponent: 2, minimum: .2 } }] } }],
+    initialContacts: { ...base.initialContacts, leftHand: { holdId: 'T06', local: v(-.125) }, rightHand: { holdId: 'T06', local: v(.125) } } });
+  assert.ok(sim.limbs.leftHand.contact!.quality < .95);
+  const events: string[] = [];
+  sim.events.subscribe(({ type }) => events.push(type));
+  assert.ok(sim.release('leftFoot') && sim.release('rightFoot'));
+  for (let i = 0; i < 15; i++) sim.stepPose();
+  assert.ok(sim.topTime > 0 && sim.topTime < 1 && !sim.completed);
+  assert.ok(sim.release('rightHand'));
+  sim.stepPose();
+  assert.equal(sim.topTime, 0);
+  for (let i = 0; i < 30; i++) sim.stepPose();
+  assert.ok(!sim.completed && !events.includes('finish'));
+  assert.ok(sim.resetAttempt() && sim.release('leftFoot') && sim.release('rightFoot'));
+  for (let i = 0; i < 45; i++) sim.stepPose();
+  assert.equal(sim.completion?.holdId, 'T06');
+  assert.deepEqual(Object.keys(sim.anchors()), ['leftHand', 'rightHand']);
+  const snapshot = sim.completion;
+  for (let i = 0; i < 45; i++) sim.stepPose();
+  assert.equal(sim.time, snapshot.time);
+  assert.equal(sim.canOperate, false);
+  assert.deepEqual(snapshot.stamina, Object.fromEntries(Object.entries(sim.limbs).map(([id, limb]) => [id, limb.stamina])));
+  assert.equal(events.filter((type) => type === 'finish').length, 1);
+  assert.ok(soundCue({ type: 'finish', point: v() }));
+  assert.ok(sim.resetAttempt());
+  assert.equal(sim.completion, null);
+  assert.equal(sim.topTime, 0);
+});
+
+test('wide holds have actual optimal areas, while a precision Crimp still rewards centered placement', () => {
+  const route = new Simulation(trainingLab('overhang')!);
+  const big = route.holdVolumes.find(({ id }) => id === 'T06')!;
+  const foot = route.holdVolumes.find(({ id }) => id === 'T03')!;
+  const sample = panelContact(big, wallPoint(big.hold, v(.105,.012)), 'rightHand')!;
+  assert.equal(sample.quality, 1);
+  assert.equal(sample.optimalDistance, 0);
+  const reading = snapContact({ mode: 'DirectMove', limb: 'rightHand', origin: sample.point, direction: v(1), speed: .1,
+    stability: .9, control: 60, volumes: [big], manual: sample, accepts: () => true });
+  assert.deepEqual(reading.candidate?.point, sample.point);
+  assert.equal(reading.correction, 0);
+  assert.equal(panelContact(foot, wallPoint(foot.hold, v(.080,.016)), 'leftFoot')?.quality, 1);
+  assert.equal(panelContact(big, wallPoint(big.hold, v(.218)), 'rightHand'), null);
+  const match = new Simulation(trainingLab('match')!);
+  const small = match.holdVolumes.find(({ id }) => id === 'M04')!;
+  const edge = panelContact(small, wallPoint(small.hold, v(.031)), 'rightHand')!;
+  assert.ok(edge.quality < .65 && edge.optimalDistance! > .02);
+  assert.ok(reading.radius > snapContact({ mode: 'DirectMove', limb: 'rightHand', origin: edge.point, direction: v(1), speed: .1,
+    stability: .9, control: 60, volumes: [small], manual: edge, accepts: () => true }).radius);
+});
+
+test('preferred and weak zones are quality layers and resizing moves them with the visible solid', () => {
+  const sim = new Simulation(trainingLab('overhang')!);
+  const original = sim.holdVolumes.find(({ id }) => id === 'T06')!;
+  const patch = original.hold.contactPatches!.hand[0];
+  const optimal = patch.optimal![0];
+  const next = { ...patch, optimal: [{ ...optimal, radius: v(.095,.032) }],
+    preferred: [{ center: v(.135,.025), radius: v(.017,.012), quality: .84 }],
+    weak: [{ center: v(-.166), radius: v(.018,.014), maximum: .40 }],
+    falloff: { distance: .049, scale: .42, exponent: 2, minimum: .18 } };
+  assert.ok(sim.editHold('T06', { contactPatches: { hand: [next], foot: [] } }));
+  const get = () => sim.holdVolumes.find(({ id }) => id === 'T06')!;
+  const quality = (x: number, y = 0) => panelContact(get(), wallPoint(get().hold, v(x,y)), 'rightHand')?.quality;
+  assert.equal(quality(.135,.025), .84);
+  assert.ok(quality(-.166)! <= .40);
+  assert.equal(quality(.218), undefined);
+  const before = get();
+  const size = { x: before.hold.size.x * 1.1, y: before.hold.size.y };
+  const effective = { x: before.hold.effective.x * 1.1, y: before.hold.effective.y };
+  assert.ok(sim.editHold('T06', { size, effective }));
+  const rebuilt = get();
+  assert.ok(Math.abs((rebuilt.worldMax.x - rebuilt.worldMin.x) - (original.worldMax.x - original.worldMin.x) * 1.1) < 1e-8);
+  assert.equal(rebuilt.hold.contactPatches!.hand[0].radius.x, next.radius.x * 1.1);
+  assert.equal(quality(.135 * 1.1,.025), .84);
+});
 function reach(sim: Simulation, limb: Limb, holdId: string, x = 0, y = 0) {
   const hold = sim.holdVolumes.find(({ id }) => id === holdId)!;
   const point = hold.panel!.at(wallPoint(hold.hold, v(x, y)));

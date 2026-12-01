@@ -17,7 +17,7 @@ const hand: Hold = {
 };
 
 export const CONTACT_LAB: RouteData = { ...GYM_ROUTE, label: '接触测试 · 并点与换点',
-  holds: [...start, foot, hand], segments: GYM_ROUTE.segments?.slice(0, 2), finishHoldIds: [] };
+  holds: [...start, foot, hand], segments: GYM_ROUTE.segments?.slice(0, 2), finishHoldIds: [], top: undefined };
 
 export const BODY_FIT_LAB: RouteData = { ...CONTACT_LAB, label: '体型测试 · 并脚与宽捏点',
   holds: [...start,

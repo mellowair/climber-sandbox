@@ -11,7 +11,7 @@ import type { LoadSnapshot, Support } from './loads.ts';
 import { add, blend, clamp, clamp01, distance, dot, ease, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
-import type { Abilities, Body, Contact, Hold, Limb, LimbMap, LimbState, PlayerIntent, Pose, RouteData, WorldTarget } from './model.ts';
+import type { Abilities, Body, Contact, GripArea, Hold, Limb, LimbMap, LimbState, PlayerIntent, Pose, RouteData, WorldTarget } from './model.ts';
 import { blendPose, boundedPose, legalPose, limitPose, searchPose } from './pose.ts';
 import type { Targets } from './pose.ts';
 import { checkPose, poseFailureText, solvePose, solvePoseTick } from './pose-solver.ts';
@@ -44,6 +44,9 @@ import { assessSupport, currentSupports, evaluateSupport, postureEffort, strengt
 import type { SupportSnapshot, SupportState } from './support-loads.ts';
 import { abilityProfile, validAbilityProfile } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
+import { topProgress } from './top-control.ts';
+import { bodyCollision } from './body-collision.ts';
+import type { BodyCollision } from './body-collision.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
@@ -94,6 +97,11 @@ export class Simulation {
   private readonly swapExits = new Map<Limb, { direction: Vec3; started: number; progress: number }>();
   completedTime: number | null = null;
   get completed(): boolean { return this.completedTime !== null; }
+  completion: { holdId: string; time: number; attempts: number; stamina: LimbMap<number> } | null = null;
+  topTime = 0;
+  lastTopInterruption = '';
+  get topStatus() { return topProgress(this); }
+  private confirmingHold?: string;
   private swing: { limb: Limb; pose: Pose; elapsed: number } | null = null;
   readonly wall: RouteData;
   private volumes: HoldVolume[];
@@ -134,6 +142,7 @@ export class Simulation {
   readonly geometryOnly: boolean;
   readonly dynamic: DynamicMove | null;
   poseReport: PoseResult | null = null;
+  lastDynamicCollision: (BodyCollision & { corrected: boolean }) | null = null;
   reachDebug: { limb: Limb; root: Vec3; goal: Vec3; distance: number; maximum: number; failure: ReachFailure | null } | null = null;
   lastReach: ReachOutcome | null = null;
   lastContactConflict: ContactConflict | null = null;
@@ -256,8 +265,13 @@ export class Simulation {
     const targets = limbMap((id) => contacts[id].point);
     const fit = (candidate: Pose) => {
       if (!legalPose(candidate, body, abilities, targets, this.panels)) return null;
-      const rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass, this.panels);
-      if (this.geometryOnly && limbObstacle(this.volumes, rig)) return null;
+      let rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass, this.panels);
+      if (this.geometryOnly) {
+        const check = checkPose({ current: candidate, previous: rig, body, abilities, anchors: targets, free: targets, goals: {},
+          mass: this.mass, volumes: this.volumes, bounds: this.wall.bounds, panels: this.panels }, candidate);
+        if (!check.feasible) return null;
+        rig = check.rig;
+      }
       const attached = limbMap((id) => this.place(id, contacts[id], rig, body));
       const pins = occupiedContacts(attached, undefined, body);
       if (pins.some(({ limb, contact }) => decideContact(limb, contact, pins, false, true, body).kind === 'blocked'
@@ -320,6 +334,7 @@ export class Simulation {
     this.qualityFeedback.reset();
     this.swapExits.clear();
     this.poseReport = null;
+    this.lastDynamicCollision = null;
     this.reachDebug = null;
     this.lastReach = null;
     this.lastContactConflict = null;
@@ -332,6 +347,10 @@ export class Simulation {
     this.airTime = 0;
     this.time = 0;
     this.completedTime = null;
+    this.completion = null;
+    this.topTime = 0;
+    this.lastTopInterruption = '';
+    this.confirmingHold = undefined;
     this.swing = null;
     this.rig = rig;
     this.sampledCenter = this.rig.centerOfMass;
@@ -412,7 +431,7 @@ export class Simulation {
 
   shiftBody(delta: Vec3, leanDelta = 0, pitchDelta = 0): boolean {
     if (this.phase !== 'Climbing' || this.actionBusy || this.staticControl || this.staticDock) { this.say('等待当前动作结束后再调整身体。', 'warn'); return false; }
-    const request = { pelvis: add(this.pose.pelvis, delta), lean: this.pose.lean + leanDelta, pitch: this.pose.pitch + pitchDelta };
+    const request = { ...this.pose, pelvis: add(this.pose.pelvis, delta), lean: this.pose.lean + leanDelta, pitch: this.pose.pitch + pitchDelta };
     if (this.geometryOnly) return this.moveBody(request);
     const result = limitPose(this.pose, request, this.body, this.abilities, this.anchors());
     this.pose = result.pose;
@@ -445,13 +464,18 @@ export class Simulation {
       this.say('有效范围、离墙深度或受力方向无效。', 'warn');
       return false;
     }
+    const x = next.size.x / hold.size.x, y = next.size.y / hold.size.y;
+    const rx = next.effective.x === hold.effective.x ? x : next.effective.x / hold.effective.x;
+    const ry = next.effective.y === hold.effective.y ? y : next.effective.y / hold.effective.y;
+    const move = (point: Vec2) => ({ x: point.x * x, y: point.y * y });
+    const resizeArea = <T extends GripArea>(area: T): T => ({ ...area, center: move(area.center),
+      radius: { x: area.radius.x * rx, y: area.radius.y * ry } });
     if (hold.contactPatches && !patch.contactPatches && (patch.effective || patch.size)) {
-      const update = (patches: typeof hold.contactPatches.hand) => patches.map(({ center, radius, best, style, fit }) => {
-        const x = next.size.x / hold.size.x, y = next.size.y / hold.size.y;
-        const move = (point: Vec2) => ({ x: point.x * x, y: point.y * y });
-        return { style, fit, center: move(center), best: best?.map(move),
-          radius: { x: radius.x * x * next.effective.x / hold.effective.x, y: radius.y * y * next.effective.y / hold.effective.y } };
-      });
+      const update = (patches: typeof hold.contactPatches.hand) => patches.map((zone) => ({
+        ...resizeArea(zone), best: zone.best?.map(move), optimal: zone.optimal?.map(resizeArea),
+        preferred: zone.preferred?.map(resizeArea), weak: zone.weak?.map(resizeArea),
+        falloff: zone.falloff && { ...zone.falloff, distance: zone.falloff.distance * Math.sqrt(rx * ry) },
+      }));
       next.contactPatches = { hand: update(hold.contactPatches.hand), foot: update(hold.contactPatches.foot) };
     }
     const fitParameters = [next.fitGeometry, ...[...(next.contactPatches?.hand ?? []), ...(next.contactPatches?.foot ?? [])].map(({ fit }) => fit)];
@@ -468,8 +492,16 @@ export class Simulation {
       this.say('岩点支撑方向或冲击容忍度无效。', 'warn');
       return false;
     }
-    if (next.contactPatches && [...next.contactPatches.hand, ...next.contactPatches.foot].some(({ center, radius, best }) =>
-      radius.x <= 0 || radius.y <= 0 || ![center, radius, ...(best ?? [])].every((point) => Number.isFinite(point.x) && Number.isFinite(point.y)))) {
+    const positiveArea = ({ center, radius }: GripArea) => radius.x > 0 && radius.y > 0
+      && [center.x, center.y, radius.x, radius.y].every(Number.isFinite);
+    const probability = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1;
+    if (next.contactPatches && [...next.contactPatches.hand, ...next.contactPatches.foot].some((zone) => {
+      const { best, optimal, preferred, weak, falloff } = zone;
+      return ![zone, ...(optimal ?? []), ...(preferred ?? []), ...(weak ?? [])].every(positiveArea)
+        || (best ?? []).some((point) => !Number.isFinite(point.x + point.y))
+        || preferred?.some(({ quality }) => !probability(quality)) || weak?.some(({ maximum }) => !probability(maximum))
+        || (falloff && (![falloff.distance, falloff.exponent, falloff.scale].every((n) => Number.isFinite(n) && n > 0) || !probability(falloff.minimum)));
+    })) {
       this.say('岩点接触区域无效。', 'warn');
       return false;
     }
@@ -499,11 +531,12 @@ export class Simulation {
       this.say('起始岩点的位置和可用部位由测试墙配置固定，可现场改变质量及受力方向。', 'warn');
       return false;
     }
-    if (this.geometryOnly && limbObstacle([volume], this.rig)) {
+    if (this.geometryOnly && (limbObstacle([volume], this.rig) || bodyCollision(this.body, this.rig, [], [volume]))) {
       this.say('调整后的岩点会穿过当前肢体，请先移动肢体。', 'warn');
       return false;
     }
     Object.assign(hold, next);
+    if (this.wall.top?.holdId === id && this.wall.top.region) this.wall.top.region = resizeArea(this.wall.top.region);
     this.panels = wallFrames(this.wall);
     this.volumes = this.wall.holds.map((item) => this.volume(item));
     const updated = this.volumes.find((item) => item.id === id)!;
@@ -1252,6 +1285,7 @@ export class Simulation {
       Math.ceil(Math.max(Math.abs(start.lean - limit.pose.lean), Math.abs(start.pitch - limit.pose.pitch)) / rad(3)));
     let accepted = start;
     let check = checkPose(context, start);
+    let collision: BodyCollision | undefined;
     let reason = limit.limited ? checkPose(context, request).reason ?? 'motion-boundary' : null;
     for (let i = 1; i <= span; i++) {
       const next = blendPose(start, limit.pose, i / span);
@@ -1259,13 +1293,14 @@ export class Simulation {
         free: limbMap((id) => check.rig.limbs[id].end) }, next);
       if (!result.feasible || LIMBS.some((id) => distance(result.rig.limbs[id].joint, check.rig.limbs[id].joint) > POSE_STAGE.maxJointStep)) {
         reason = result.reason ?? 'motion-boundary';
+        collision = result.collision;
         break;
       }
       accepted = next;
       check = result;
     }
     this.acceptPose({ pose: accepted, rig: check.rig });
-    this.poseReport = { ...check, feasible: reason === null, reason, pose: accepted, displacement: distance(start.pelvis, accepted.pelvis),
+    this.poseReport = { ...check, collision, feasible: reason === null, reason, pose: accepted, displacement: distance(start.pelvis, accepted.pelvis),
       candidates: span + 1, milliseconds: performance.now() - started };
     this.say(reason ? poseFailureText[reason] + '，已停在最后可行姿态。' : '已调整身体，固定接触保持原位。', reason ? 'warn' : 'ok');
     return !reason;
@@ -1297,7 +1332,7 @@ export class Simulation {
     this.sampledCenter = this.rig.centerOfMass;
     this.stepSupport(dt);
     if (this.phase === 'Ground') this.endAttempt();
-    if (this.numericSupport) this.checkFinish();
+    this.checkFinish(dt);
     if (motion && limb && beforeEnd && this.lastAction) {
       const endpoint = this.rig.limbs[limb].end;
       this.lastAction.limbVelocity = scale(sub(endpoint, beforeEnd), 1 / dt);
@@ -1618,6 +1653,7 @@ export class Simulation {
     const angle = panel?.segment.angle ?? this.wallAngle;
     const pitch = panel ? clamp(rad(angle * .54), -.12, .85) : this.pose.pitch;
     const requested = {
+      headPitch: this.pose.headPitch,
       pelvis: add(this.pose.pelvis, v(delta.x * .34, delta.y * .47, delta.z * .38)),
       lean: clamp(this.pose.lean - delta.x * .17, -.28, .28),
       pitch: mix(this.pose.pitch, pitch, .12),
@@ -1675,18 +1711,30 @@ export class Simulation {
   private contactFeedback(limb: Limb, contact: Contact, adjustment: boolean, before?: Contact): void {
     this.events.emit({ type: adjustment ? 'regrip' : isHand(limb) ? 'grip' : 'step', point: contact.point, limb, holdId: contact.hold.id });
     if (!contact.auxiliary) this.qualityFeedback.confirm(limb, contact, this.time, before);
-    if (!this.numericSupport) this.checkFinish();
   }
 
-  private checkFinish(): void {
-    if (this.completed || !this.wall.segments?.length || (this.numericSupport
-      && (this.supportState !== 'Stable' || this.bodyState === 'Unstable'))) return;
-    const one = this.limbs.leftHand.contact, two = this.limbs.rightHand.contact;
-    if (one && two && one.hold.id === two.hold.id && this.wall.finishHoldIds.includes(one.hold.id)) {
-      this.completedTime = this.time;
-      this.endAttempt();
-      this.events.emit({ type: 'finish', point: blend(one.point, two.point, .5), holdId: one.hold.id });
+  private checkFinish(dt: number): void {
+    if (this.completed || (!this.wall.top && !this.wall.finishHoldIds.length)) return;
+    const { holdId, hands, seconds, reason } = this.topStatus;
+    if (!holdId || reason) {
+      if (this.topTime > 0) this.lastTopInterruption = reason || '结束点接触解除';
+      this.topTime = 0;
+      this.confirmingHold = undefined;
+      return;
     }
+    if (this.confirmingHold !== holdId) { this.topTime = 0; this.confirmingHold = holdId; }
+    this.topTime = Math.min(seconds, this.topTime + dt);
+    if (this.topTime + 1e-9 < seconds) return;
+    this.completedTime = this.time;
+    if (this.staticControl) this.finishDirectEnergy(this.staticControl);
+    if (this.motion) this.finishMotionEnergy(this.motion);
+    this.actionEnergy.flush(this.limbs);
+    this.completion = { holdId, time: this.time, attempts: this.session.attempts, stamina: limbMap((id) => this.limbs[id].stamina) };
+    this.staticControl = this.staticDock = this.motion = this.charging = null;
+    this.endAttempt();
+    this.say('TOP! 已控制结束点。', 'ok');
+    const point = scale(hands.reduce((sum, id) => add(sum, this.limbs[id].contact!.point), v()), 1 / hands.length);
+    this.events.emit({ type: 'finish', point, holdId });
   }
 
   private stepSwing(dt: number): void {

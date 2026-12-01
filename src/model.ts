@@ -54,7 +54,11 @@ export type ContactPlacement = { footprint: ContactFootprint; physicalFootprint?
   footMode?: FootContactMode; fingers?: number; engagement?: number; reason?: 'region' | 'geometry' };
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
-export type ContactPatch = { center: Vec2; radius: Vec2; style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry };
+export type GripArea = { center: Vec2; radius: Vec2 };
+export type QualityFalloff = { distance: number; scale: number; exponent: number; minimum: number };
+export type ContactPatch = GripArea & { style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry;
+  optimal?: readonly GripArea[]; preferred?: readonly (GripArea & { quality: number })[];
+  weak?: readonly (GripArea & { maximum: number })[]; falloff?: QualityFalloff };
 export type VolumeFaceRule = { friction?: number; quality?: number; feet?: boolean;
   hand?: boolean; edgeWidth?: number; directions?: readonly Vec3[] };
 export type ContactCapacity = {
@@ -96,6 +100,7 @@ export type Hold = {
 };
 
 export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; readonly quality: number;
+  readonly optimalDistance?: number;
   readonly surfaceLocal?: Vec3; readonly normal?: Vec3;
   readonly surfaceRight?: Vec3; readonly surfaceUp?: Vec3;
   readonly region?: ContactRegion; readonly fitGeometry?: ContactFitGeometry; readonly placement?: ContactPlacement; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
@@ -104,7 +109,7 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean;
   readonly volumeSurface?: { id: string; outline: readonly Vec2[]; friction: number;
     mode: 'pressure' | 'friction' | 'grip'; quality: number } };
-export type Pose = { pelvis: Vec3; lean: number; pitch: number };
+export type Pose = { pelvis: Vec3; lean: number; pitch: number; headPitch?: number };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {
   phase: LimbPhase;
@@ -132,4 +137,5 @@ export type RouteData = {
   initialPose: Pose;
   initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;
   finishHoldIds: readonly string[];
+  top?: { holdId: string; region?: GripArea; requiredHands?: 1 | 2; controlSeconds?: number };
 };

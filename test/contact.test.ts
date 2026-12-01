@@ -122,7 +122,8 @@ test('static assist ranks a nearby legal match above the occupied perfect grip o
     accepts: (candidate) => priority(candidate) < 3 });
   assert.equal(read.candidate?.hold.id, 'M01');
   assert.equal(priority(read.candidate!), 0);
-  assert.ok(read.candidate!.point.x > manual.point.x && read.candidate!.quality < manual.quality);
+  assert.ok(read.candidate!.point.x > manual.point.x);
+  assert.equal(read.candidate!.quality, 1, 'the neighboring position is inside the same broad optimal area');
   assert.ok(distance(read.candidate!.point, manual.point) <= read.radius);
 });
 

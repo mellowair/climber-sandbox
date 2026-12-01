@@ -8,7 +8,9 @@ import { tracePanels } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 
 export type Targets = Partial<LimbMap<Vec3>>;
-export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t), lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t) });
+export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t),
+  lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t),
+  ...(a.headPitch !== undefined || b.headPitch !== undefined ? { headPitch: mix(a.headPitch ?? 0, b.headPitch ?? 0, t) } : {}) });
 
 export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Pose {
   return {
@@ -16,6 +18,7 @@ export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Po
       clamp(pose.pelvis.z, bounds.minZ ?? POSE.minDepth, bounds.maxZ ?? POSE.maxDepth)),
     lean: clamp(pose.lean, -rad(POSE.maxLean), rad(POSE.maxLean)),
     pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(bounds.maxZ === undefined ? POSE.maxPitch : 65)),
+    ...(pose.headPitch !== undefined ? { headPitch: clamp(pose.headPitch, -rad(36), rad(36)) } : {}),
   };
 }
 

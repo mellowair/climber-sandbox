@@ -46,6 +46,7 @@
         </div>
         <div class="wall-tags"><span id="wall-title">动作测试岩墙</span><span id="sim-state">全墙预览</span></div>
         <div class="wall-message" id="notice" aria-live="polite">查看全墙后开始攀爬。</div>
+        <div class="top-control" id="top-control" hidden><label for="top-progress">控制结束点</label><progress id="top-progress" max="1" value="0"></progress></div>
         <output id="live-pointer-metrics" class="pointer-overlay" hidden></output>
       </section>
 
@@ -65,6 +66,7 @@
           <output class="route-hold-data" id="route-hold-data" aria-live="polite">点按岩点查看尺寸</output>
           <select id="route-training" aria-label="切换测试线路"></select>
           <button id="begin" class="primary" type="button">开始攀爬</button>
+          <button id="return-training" type="button" hidden>返回训练场</button>
           <details class="app-install"><summary>安装到主屏幕</summary>
             <div><p id="install-help">如浏览器支持安装，请在浏览器菜单中选择安装应用。</p><button id="install-app" type="button" hidden>安装游戏</button></div>
           </details>
@@ -148,7 +150,8 @@
       <details class="profile">
         <summary>操作与辅助吸附</summary>
         <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助吸附范围</label>
-          <label class="check"><input id="draw-contact-areas" type="checkbox">显示岩点接触区</label>
+          <label class="check"><input id="draw-contact-areas" type="checkbox">显示合法及最佳接触区</label>
+          <label class="check"><input id="draw-colliders" type="checkbox">显示人物全身碰撞体</label>
           <label class="check"><input id="draw-pointers" type="checkbox">攀爬时显示触控指针</label></div>
         <div id="assist-metrics" class="physics-metrics"></div>
         <p id="browser-metrics" class="keyboard"></p>

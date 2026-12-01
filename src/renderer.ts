@@ -1,5 +1,6 @@
 import { Camera } from './camera.ts';
 import { DEFAULT_BODY } from './config.ts';
+import { bodyColliders } from './body-collision.ts';
 import { pointOnFootprint } from './contact-fit.ts';
 import { ActorComposite } from './actor-composite.ts';
 import type { ActorPart } from './actor-composite.ts';
@@ -35,7 +36,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; colliders?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -177,7 +178,7 @@ export class Renderer {
   feedback(event: ClimbEvent, reduced = false): void {
     const quality = event.type === 'ContactGood' || event.type === 'ContactPerfect';
     if (event.type === 'HandMatch' || event.type === 'FootMatch' || event.type === 'HandSwap' || event.type === 'FootSwap'
-      || (reduced && !quality)) return;
+      || (reduced && !quality && event.type !== 'finish')) return;
     const now = performance.now();
     if (quality) this.impulses = this.impulses.filter(({ event: old, start }) =>
       !(old.limb === event.limb && old.holdId === event.holdId && now - start < 20
@@ -362,7 +363,7 @@ export class Renderer {
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
     const moving = this.visualMotion.update(sim.limbs, sim.rig.limbs, now);
-    this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 630
+    this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 760
       : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
     const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
     if (!this.impulses.length && !this.actor.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
@@ -422,19 +423,38 @@ export class Renderer {
     }
     if (view.areas) {
       ctx.save();
-      ctx.strokeStyle = isHand(selected) ? '#f7cf7d' : '#7cd9ed';
       ctx.lineWidth = 1;
       for (const rock of sim.holdVolumes) {
         if (!(isHand(selected) ? rock.hold.hands : rock.hold.feet)) continue;
-        for (const area of contactOutlines(rock, selected)) {
-          ctx.beginPath();
-          area.forEach((point, i) => {
-            const p = this.project(point);
-            if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
-          });
-          ctx.closePath();
-          ctx.stroke();
+        for (const optimal of [false, true]) {
+          ctx.strokeStyle = optimal ? '#fff8c5' : isHand(selected) ? '#f7cf7d' : '#7cd9ed';
+          ctx.setLineDash(optimal ? [2, 2] : []);
+          for (const area of contactOutlines(rock, selected, optimal)) {
+            ctx.beginPath();
+            area.forEach((point, i) => {
+              const p = this.project(point);
+              if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+            });
+            ctx.closePath();
+            ctx.stroke();
+          }
         }
+      }
+      ctx.restore();
+    }
+    if (view.colliders) {
+      ctx.save();
+      const collision = sim.lastDynamicCollision ?? sim.poseReport?.collision;
+      for (const { part, a, b, r, tip } of bodyColliders(sim.body, sim.rig)) {
+        const start = this.project(a), end = this.project(b);
+        const radius = Math.max(1, ...[v(r), v(0, r), v(0, 0, r)].map((offset) => {
+          const edge = this.project(add(a, offset));
+          return Math.hypot(start.x - edge.x, start.y - edge.y);
+        }));
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = collision?.part === part ? '#fc977085' : '#91e4d563';
+        ctx.lineWidth = tip === undefined ? radius * 2 : radius * (1 + tip / r);
+        ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x + .01, end.y); ctx.stroke();
       }
       ctx.restore();
     }
@@ -530,12 +550,20 @@ export class Renderer {
         continue;
       }
       const finish = event.type === 'finish';
-      const t = (now - start) / (finish ? 630 : 220);
+      const t = (now - start) / (finish ? 760 : 220);
       const p = this.project(event.point);
       const attack = event.type === 'burst' || event.type === 'push' || event.type === 'impact';
       const reach = 3 + t * (finish ? 22 : attack ? 12 : 7);
       ctx.globalAlpha = Math.max(0, 1 - t);
       const color = finish || attack ? '#ffe1a0' : event.limb ? LIMB_COLOR[event.limb] : '#e8b19d';
+      if (finish) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, (reduced ? 11 : 6 + t * 24) * pixel, 0, Math.PI * 2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1, pixel);
+        ctx.stroke();
+        if (reduced) continue;
+      }
       for (let i = 0; i < (finish ? 8 : 4); i++) {
         const angle = i * (finish ? Math.PI / 4 : Math.PI / 2) + Math.PI * .25;
         const x = Math.cos(angle), y = Math.sin(angle);
