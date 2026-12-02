@@ -8,6 +8,8 @@ export const TRAINING_LABS = {
   overhang: '对照训练 · 仰角墙 25°',
   technique: '专项训练 · 边踩、抵墙与高抬脚',
   match: '专项训练 · 完整并手、部分并手与换手',
+  'body-turn': '专项训练 · 侧身、转髋与锁定',
+  avoidance: '专项训练 · 自动绕过岩点与体块',
   'reach-0': '可达对照 · 0°',
   'reach-30': '可达对照 · 30°',
   'reach-45': '可达对照 · 45°',
@@ -17,6 +19,27 @@ export const TRAINING_LABS = {
 export function trainingLab(id: string | null): RouteData | undefined {
   if (!id || !Object.hasOwn(TRAINING_LABS, id)) return;
   const label = TRAINING_LABS[id as keyof typeof TRAINING_LABS];
+  if (id === 'body-turn') {
+    const base = trainingLab('overhang')!;
+    return { ...base, label, initialPose: { ...base.initialPose, pelvis: { ...base.initialPose.pelvis, z: base.initialPose.pelvis.z + .06 } } };
+  }
+  if (id === 'avoidance') {
+    const base = trainingLab('vertical')!;
+    const jug = base.holds.find(({ id }) => id === 'T04')!;
+    const blocker = (id: string, type: Hold['type'], position: Hold['position'], size: Hold['size']): Hold => ({
+      ...jug, id, type, position, size, shape: 'box', feet: false, hands: false, onRoute: false, match: false,
+      contactPatches: { hand: [], foot: [] },
+    });
+    return { ...base, label, top: undefined, finishHoldIds: [],
+      holds: [...base.holds.slice(0, 4),
+        { ...jug, id: 'O01', position: v(.78,.76,.144), size: v(.102,.076), effective: v(.089,.065),
+          contactPatches: { foot: [], hand: [{ center: v(), radius: v(.084,.064), style: 'jug',
+            optimal: [{ center: v(), radius: v(.060,.037) }], falloff: { distance: .07, scale: .45, exponent: 2, minimum: .77 } }] } },
+        { ...jug, id: 'O02', position: v(-.78,.80,.138) },
+        blocker('B01', 'Edge', v(.626,.70,.22), v(.049,.043)),
+        blocker('B02', 'Volume', v(-.653,.665,.246), v(.086,.056)),
+      ] };
+  }
   if (id === 'volume-dyno') {
     const route = dynamicLab('reach')!;
     return { ...route, label, holds: route.holds.map((hold) => hold.id !== 'F01' ? hold : {

@@ -115,6 +115,7 @@ export class DynamicMove {
     if (!contact) return;
     this.slipping.delete(id);
     this.hooks.detach(id);
+    this.sim.recordRelease(id, reason ?? cause);
     if (cause !== 'push') this.sim.lastMotionFailure = contact.hold.id + ' · '
       + (reason ? FAILURE_LABELS[reason] : cause === 'impact' ? '动态冲击超载' : '几何约束超限');
     this.limbVelocity[id] = add(this.velocity, scale(sub(this.sim.rig.limbs[id].end, this.sim.pose.pelvis), .19));
@@ -133,7 +134,15 @@ export class DynamicMove {
     this.updateState(0);
   }
 
-  reactToSupport(load: SupportSnapshot, dt: number, balance: number, core: number): void {
+  loseSupport(): void {
+    if (this.active || this.contacts().length || this.state === 'Landed' || this.state === 'Failed') return;
+    this.velocity = v(this.velocity.x, Math.min(this.velocity.y, -.12), this.velocity.z);
+    this.state = 'Falling';
+    this.supportAcceleration = null;
+    this.updateState(0);
+  }
+
+  reactToSupport(load: SupportSnapshot, dt: number, balance: number, core: number, tension = 0): void {
     const physical = C.gravity / Math.max(1, -load.gravity.y);
     const contacts = this.contacts();
     const resultants = contacts.map((id) => ({ point: this.sim.limbs[id].point, force: Math.max(0, load.forces[id].y) }));
@@ -142,7 +151,8 @@ export class DynamicMove {
     const pin = total > 1 ? scale(resultants.reduce((sum, item) => add(sum, scale(item.point, item.force)), v()), 1 / total) : center;
     const horizontalLever = sub(pin, center);
     const centering = scale(v(horizontalLever.x, 0, horizontalLever.z), 7 * clamp01(load.normalizedMoment / .4));
-    this.supportAcceleration = limitSpeed(add(scale(load.residualForce, physical * SUPPORT.balanceAcceleration), centering), C.gravity);
+    this.supportAcceleration = limitSpeed(add(add(scale(load.residualForce, physical * SUPPORT.balanceAcceleration), centering),
+      v(0, -Math.min(1.8, tension * 2.4))), C.gravity);
     const inertia = this.sim.body.weightKg * LOAD.baseGravity / LOAD.baseWeight * .24;
     this.angularVelocity += clamp(load.residualMoment.z / inertia, -4, 4) * dt * (1.4 - core * .007);
     this.supportAcceleration = scale(this.supportAcceleration, .72 + balance * .004);
@@ -220,6 +230,7 @@ export class DynamicMove {
       if (remaining <= dt) this.release(id, 'impact');
       else this.slipping.set(id, remaining - dt);
     }
+    sim.reconcileSupport();
     const supports = this.contacts();
     const action = this.active;
     const swing = !action && supports.length > 0;
@@ -263,6 +274,7 @@ export class DynamicMove {
       if (ground) { this.land(ground); return; }
       for (const id of solved.released) this.release(id, 'constraint');
       this.hooks.commit(solved.pose, solved.rig);
+      sim.reconcileSupport();
       if (solved.fraction < 1) {
         const normal = bodyHit ? collision.normal : sim.panelAt(before.pelvis)?.normal ?? v(0,0,1);
         const into = Math.min(0, dot(this.velocity, normal));

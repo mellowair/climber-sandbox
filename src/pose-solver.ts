@@ -54,7 +54,8 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
   let jointError = 0;
   let reason: PoseFailure | null = null;
   let goalLimit: PoseCheck['goalLimit'];
-  const validInput = finitePoint(pose.pelvis) && Number.isFinite(pose.lean) && Number.isFinite(pose.pitch) && Number.isFinite(pose.headPitch ?? 0)
+  const validInput = finitePoint(pose.pelvis) && Number.isFinite(pose.lean) && Number.isFinite(pose.pitch)
+    && Number.isFinite(pose.headPitch ?? 0) && Number.isFinite(pose.turn ?? 0)
     && LIMBS.every((id) => finitePoint(anchors[id] ?? goals[id] ?? free[id]));
   if (!validInput) return { rig: previous, feasible: false, reason: 'invalid-input', contactErrors, boneError, jointError };
   const basis = frame(pose, body);
@@ -139,6 +140,7 @@ export function solvePose(input: PoseRequest): PoseResult {
   const follow = stage.follow + clamp(force, 0, 1) * stage.forceFollow;
   const preferred = boundedPose({
     headPitch: current.headPitch,
+    turn: current.turn,
     pelvis: add(current.pelvis, v(movement.x * follow, movement.y * follow, clamp(depth - current.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
     lean: current.lean - movement.x * POSE.leanFollow,
     pitch: current.pitch + movement.y * POSE.pitchFollow * Math.cos(rad(wallAngle)),
@@ -185,6 +187,7 @@ export function solvePose(input: PoseRequest): PoseResult {
   if (!best) for (const variant of [-9, 9, -17, 17]) {
     tryPose(boundedPose({ ...preferred, lean: preferred.lean + rad(variant) }, bounds));
     tryPose(boundedPose({ ...preferred, pitch: preferred.pitch + rad(variant) }, bounds));
+    if (Math.abs(movement.x) > .035 && variant) tryPose(boundedPose({ ...preferred, turn: (preferred.turn ?? 0) + rad(variant) }, bounds));
   }
   const radii = best ? [0, POSE.searchStep[0]] : [0, ...POSE.searchStep];
   for (const variant of stage.angleVariants) {
@@ -221,7 +224,8 @@ export function solvePoseTick(input: TickRequest): PoseResult {
   if (!finitePoint(input.requested.pelvis) || !Number.isFinite(input.requested.lean + input.requested.pitch)
     || Object.values(input.goals).some((target) => !finitePoint(target))) return finish(current, fallback, 'invalid-input');
   const travel = distance(next.pelvis, current.pelvis);
-  const angle = Math.max(Math.abs(next.lean - current.lean), Math.abs(next.pitch - current.pitch), Math.abs((next.headPitch ?? 0) - (current.headPitch ?? 0)));
+  const angle = Math.max(Math.abs(next.lean - current.lean), Math.abs(next.pitch - current.pitch),
+    Math.abs((next.headPitch ?? 0) - (current.headPitch ?? 0)), Math.abs((next.turn ?? 0) - (current.turn ?? 0)));
   const requested = limitPose(current, blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle)), body, abilities, anchors, bounds, input.panels).pose;
   const rough = checkPose(input, requested);
   collision = !rough.feasible ? rough.collision : undefined;

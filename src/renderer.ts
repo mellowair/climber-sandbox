@@ -36,7 +36,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; colliders?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; colliders?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -463,6 +463,15 @@ export class Renderer {
       for (let i = 1; i < trace.length; i++) {
         line(ctx, this.project(trace[i - 1].center), this.project(trace[i].center), 1, '#fdf0a2');
         line(ctx, this.project(trace[i - 1].endpoint), this.project(trace[i].endpoint), 1, '#99ddc9');
+      }
+    }
+    if (view.avoidance && sim.avoidance) {
+      const { original, candidates, path } = sim.avoidance;
+      for (const group of [...candidates.map((points) => ({ points, color: '#eea67b6b', width: 1 })),
+        { points: original, color: '#e6ba8a', width: 1 }, { points: path, color: '#83ffe6', width: 2 }]) {
+        for (let i = 1; i < group.points.length; i++) {
+          line(ctx, this.project(group.points[i - 1]), this.project(group.points[i]), group.width, group.color);
+        }
       }
     }
     if (view.quality) ctx.drawImage(this.qualityLayer, 0, 0);

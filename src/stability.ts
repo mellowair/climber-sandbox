@@ -5,10 +5,11 @@ import type { Support } from './loads.ts';
 import { forceQuality } from './support-cone.ts';
 import type { SupportLimb, SupportSnapshot } from './support-loads.ts';
 
-export type ContactFailure = 'geometry' | 'direction' | 'grip-overload' | 'muscle-overload' | 'body-balance';
+export type ContactFailure = 'geometry' | 'direction' | 'grip-overload' | 'muscle-overload' | 'body-balance' | 'foot-only' | 'tension';
 export const FAILURE_LABELS: Record<ContactFailure, string> = {
   geometry: '几何接触失效', direction: '支撑方向无效', 'grip-overload': '抓握或踩踏超载',
   'muscle-overload': '肌肉超载', 'body-balance': '力或力矩持续失衡',
+  'foot-only': '普通脚点无法独立承重', tension: '核心与脚部张力不足',
 };
 
 export function localInstability(value: number, ratio: number, dt: number): number {

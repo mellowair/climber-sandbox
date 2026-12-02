@@ -109,7 +109,7 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean;
   readonly volumeSurface?: { id: string; outline: readonly Vec2[]; friction: number;
     mode: 'pressure' | 'friction' | 'grip'; quality: number } };
-export type Pose = { pelvis: Vec3; lean: number; pitch: number; headPitch?: number };
+export type Pose = { pelvis: Vec3; lean: number; pitch: number; headPitch?: number; turn?: number };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {
   phase: LimbPhase;

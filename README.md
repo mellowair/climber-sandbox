@@ -1,4 +1,4 @@
-# 攀岩实验场 V0.4.4
+# 攀岩实验场 V0.4.5
 
 在 12 点测试线「折角」出手、换脚和伸腿配重。3D 可看五段墙面的连接，进入 2D 后镜头跟随人物。两种视图共用三维墙体和岩点切面。
 
@@ -45,6 +45,8 @@ iPhone 可在 Safari 打开「分享」菜单，选择「添加到主屏幕」�
 [并手专项训练](https://mellowair.github.io/climber-sandbox/?lab=match&dev=1) 可对照完整并手、部分并手和小点换手。
 
 [25° 仰角训练](https://mellowair.github.io/climber-sandbox/?lab=overhang) 提供宽抓握区和大脚点。在结束点 T06 用双手各抓住一侧并稳定控制 1 秒，即可完攀。
+
+[绕行训练](https://mellowair.github.io/climber-sandbox/?lab=avoidance) 可向 O01 持续推摇杆，或点选后做静态蓄力。角色会尝试绕过前方岩点或体块。[侧身与转髋训练](https://mellowair.github.io/climber-sandbox/?lab=body-turn&dev=1) 可在开发者面板转髋并对照 60、80、100 三档属性。
 
 ## 项目文档
 

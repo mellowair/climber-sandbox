@@ -115,7 +115,7 @@
       <div class="conditions">
         <div class="condition"><label class="field-label" for="angle">墙段角度 <output id="angle-value">0°</output></label><select id="wall-segment" aria-label="选择测试墙段"></select><input id="angle" type="range" min="-45" max="90" step="1" value="0"><div class="range-ends"><span>平衡墙 −45°</span><span>屋檐 90°</span></div></div>
         <div class="condition"><label class="field-label" for="depth">骨盆离墙 Z <output id="depth-value">27.5 cm</output></label><input id="depth" type="range" min="11.5" max="90" step="0.5" value="27.5"><div class="range-ends"><span>贴近岩墙</span><button id="auto-depth" type="button">恢复自动</button></div></div>
-        <div class="condition"><span class="field-label">骨盆与躯干微调</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft">左倾</button><button data-shift="leanRight">右倾</button><button data-shift="pitchIn">前倾</button><button data-shift="pitchOut">后仰</button></div></div>
+        <div class="condition"><span class="field-label">骨盆与躯干微调</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft">左倾</button><button data-shift="leanRight">右倾</button><button data-shift="pitchIn">前倾</button><button data-shift="pitchOut">后仰</button><button data-shift="turnLeft">左转髋</button><button data-shift="turnRight">右转髋</button></div></div>
       </div>
       <details class="profile">
         <summary>正式攀爬镜头与动作</summary>
@@ -152,6 +152,7 @@
         <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助吸附范围</label>
           <label class="check"><input id="draw-contact-areas" type="checkbox">显示合法及最佳接触区</label>
           <label class="check"><input id="draw-colliders" type="checkbox">显示人物全身碰撞体</label>
+          <label class="check"><input id="draw-avoidance" type="checkbox">显示自动绕行路径</label>
           <label class="check"><input id="draw-pointers" type="checkbox">攀爬时显示触控指针</label></div>
         <div id="assist-metrics" class="physics-metrics"></div>
         <p id="browser-metrics" class="keyboard"></p>
@@ -175,7 +176,8 @@
       <details class="profile">
         <summary>角色属性与身体参数</summary>
         <form id="profile-form">
-          <div><h3>全身能力</h3><div class="form-actions"><label for="ability-preset">测试预设</label><select id="ability-preset"></select></div>
+          <div><h3>全身能力</h3><div class="form-actions"><label for="ability-preset">测试预设</label><select id="ability-preset"></select>
+            <button id="apply-ability-preset" type="button">应用到当前姿态</button></div>
             <div id="ability-fields" class="fields"></div></div>
           <div id="limb-ability-fields"></div>
           <div><h3>身体参数</h3>

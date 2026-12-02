@@ -26,10 +26,10 @@ export function patchQuality(hold: Hold, patch: ContactPatch) {
   const broad = style === 'jug' && width >= .105 || ['toe', 'sideEdge', 'sole'].includes(style) && width >= .09;
   const rail = ['edge', 'crimp'].includes(style) && width >= .075 && radius.y < .045;
   const defaults = (broad || rail) && !best?.length
-    ? [{ center, radius: v(width * (broad ? .76 : .65), radius.y * (broad ? .56 : .25)) }] : [];
+    ? [{ center, radius: v(width * (broad ? .80 : .65), radius.y * (broad ? .61 : .25)) }] : [];
   const optimal = patch.optimal ?? defaults;
-  const falloff: QualityFalloff = patch.falloff ?? { distance: Math.max(.012, Math.min(radius.x, radius.y) * (broad ? .90 : .64)),
-    scale: broad ? .64 : .9, exponent: hold.positionFalloff, minimum: hold.edgeQuality };
+  const falloff: QualityFalloff = patch.falloff ?? { distance: Math.max(.012, Math.min(radius.x, radius.y) * (broad ? 1.12 : .64)),
+    scale: broad ? .46 : .9, exponent: hold.positionFalloff, minimum: broad ? Math.max(.75, hold.edgeQuality) : hold.edgeQuality };
   return { optimal, preferred: patch.preferred ?? [], weak: patch.weak ?? [], falloff };
 }
 

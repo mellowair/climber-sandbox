@@ -150,6 +150,24 @@ export function assessSupport(load: SupportSnapshot, contacts: readonly Support[
   return { state, reason };
 }
 
+export function independentFootSupport(load: SupportSnapshot, contacts: readonly Support[], center: Vec3) {
+  if (!contacts.length || contacts.some(({ limb }) => isHand(limb))) return null;
+  // Hooks and other authored retention techniques have their own support contract.
+  const compressive = contacts.every(({ limb }) => ['pressure', 'friction'].includes(load.limbs[limb].cone?.mode ?? ''));
+  const upward = unit(scale(load.gravity, -1));
+  const weight = Math.max(1, length(load.gravity));
+  const lift = contacts.reduce((sum, { limb }) => sum + dot(load.forces[limb], upward), 0) / weight;
+  const opposing = contacts.map(({ limb }) => load.limbs[limb].cone!.wall).find((normal) =>
+    dot(upward, normal) < -1e-6 && contacts.every(({ limb }) =>
+      load.limbs[limb].cone!.rays.every((ray) => dot(ray, normal) >= -1e-6)));
+  const belowFeet = contacts.every(({ contact }) => dot(sub(center, contact.point), upward) < -.045);
+  const cannotBalance = load.normalizedForce > .24 || load.normalizedMoment > .34;
+  const feasible = !compressive || !(lift < .72 && (belowFeet || !!opposing) || cannotBalance && (belowFeet || !!opposing)
+    || !!opposing && -dot(upward, opposing) > SUPPORT.vectors.residualForce);
+  return { feasible, lift, force: load.normalizedForce, moment: load.normalizedMoment,
+    reason: feasible ? '' : opposing ? '压缩脚点无法提供所需的朝墙合力' : '剩余脚点无法抵消重力或力矩' };
+}
+
 export function supportDrive(contacts: readonly Support[], profile: AbilityProfile, acting: Limb, direction: Vec3, fatigue: LimbMap<number>, rig: Skeleton) {
   const ext = SUPPORT.launchContact;
   const shares = limbMap(() => 0);

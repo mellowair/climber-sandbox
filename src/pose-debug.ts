@@ -1,12 +1,14 @@
 import { deg } from './math.ts';
 import type { Vec3 } from './math.ts';
-import { limbMap, LIMBS } from './model.ts';
+import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Limb } from './model.ts';
 import { drawPoseSide } from './pose-side.ts';
 import { poseFailureText } from './pose-solver.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { PoseActionPhase, Simulation } from './simulation.ts';
 import { ACTION_LABELS } from './climb-motion.ts';
+import { FAILURE_LABELS } from './stability.ts';
+import { BODY_ABILITIES, LIMB_ABILITIES } from './support-profile.ts';
 
 const phaseText: Record<PoseActionPhase, string> = {
   Preparing: '准备', Detaching: '解除原接触', Moving: '肢体移动', Following: '身体跟随', Contact: '确认接触', Settling: '稳定姿态',
@@ -33,7 +35,8 @@ export function mountPoseDebug(sim: Simulation) {
     '身体运动状态', '有效质量 · kg', '接触动能 · J', '接触冲击 · N', '分担冲击（左手 / 右手 / 左脚 / 右脚）· N',
     '冲击分担未满足 · N', '动态冲击负荷 · N', '动态冲击失稳',
     '可达判定', '肩部或髋部世界 XYZ', '候选接触世界 XYZ', '目标距离 / 最大肢体可达 · m',
-    '碰撞部位 / 对象 / 深度', '碰撞修正结果', '结束点 / 绑定肢体', '完攀进度', '完攀中断原因', '接触距最佳区域及位置质量'];
+    '碰撞部位 / 对象 / 深度', '碰撞修正结果', '结束点 / 绑定肢体', '完攀进度', '完攀中断原因', '接触距最佳区域及位置质量',
+    '脚点独立支撑', '连续脱落顺序', '绕行路径 / 失败原因', '绕行额外体力', '转髋角度 / 最近限制', '接触承载系数', '当前属性组'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -70,6 +73,15 @@ export function mountPoseDebug(sim: Simulation) {
       if (!pin) return [];
       return [`${LIMB_LABELS[id]} ${pin.optimalDistance === undefined ? '—' : (pin.optimalDistance * 100).toFixed(1) + ' cm'} · ${(pin.quality * 100).toFixed(0)}%`];
     });
+    const checkFeet = sim.footSupportCheck;
+    const detour = sim.avoidance;
+    const active = sim.support?.limbs[input('#debug-limb').value as Limb];
+    const product = (factors: number[]) => factors.map((value) => value.toFixed(2)).join(' × ');
+    const factors = active ? `接触 ${product([active.holdQuality, active.positionQuality, active.directionQuality, active.fitFactor,
+      active.engagement, active.fatigueFactor])} · 肌力 ${product([active.jointFactor, active.fatigueFactor])}` : '—';
+    const level = [60, 80, 100].find((n) => BODY_ABILITIES.every((key) => sim.profile.body[key] === n)
+      && LIMBS.every((id) => LIMB_ABILITIES.every((key) => key === 'Grip' && !isHand(id) || sim.profile.limbs[id][key] === n)));
+    const releaseLabels = { ...FAILURE_LABELS, manual: '主动释放', constraint: '运动约束', impact: '抓点冲击', push: '蹬离', load: '负荷' };
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
       [posture.depths.pelvis, posture.depths.shoulders[0], posture.depths.center].map((n) => n.toFixed(3)).join(' / '),
       [posture.wallAngle, deg(posture.lean), deg(posture.pitch)].map((n) => n.toFixed(1) + '°').join(' / '),
@@ -90,7 +102,12 @@ export function mountPoseDebug(sim: Simulation) {
       collision ? ((sim.lastDynamicCollision?.corrected ?? report?.corrected) ? '已接受合法姿态' : '保留最后合法姿态') : '—',
       top.holdId ? `${top.holdId} · ${top.hands.map((id) => LIMB_LABELS[id]).join('、') || '无'}` : '—',
       `${sim.topTime.toFixed(2)} / ${top.seconds.toFixed(2)} s`,
-      sim.completed ? '已完成' : sim.lastTopInterruption || top.reason || '—', qualities.join(' ｜ ') || '—'];
+      sim.completed ? '已完成' : sim.lastTopInterruption || top.reason || '—', qualities.join(' ｜ ') || '—',
+      checkFeet ? `${checkFeet.feasible ? '可站立' : checkFeet.reason} · 支撑 ${Math.round(100 * checkFeet.lift)}% · 力/力矩残差 ${checkFeet.force.toFixed(2)}/${checkFeet.moment.toFixed(2)}` : '—',
+      sim.supportCascade.map(({ limb, cause }) => LIMB_LABELS[limb] + ' ' + releaseLabels[cause]).join(' → ') || '—',
+      detour ? `${detour.obstacle} · ${detour.candidates.length} 条 · ${detour.reason || '已采用'}` : '—',
+      detour ? detour.extra.toFixed(2) : '—', `${deg(sim.pose.turn ?? 0).toFixed(1)}° · ${report?.reason ? poseFailureText[report.reason] : '—'}`,
+      factors, level === undefined ? '自定义' : String(level)];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];

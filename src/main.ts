@@ -129,6 +129,7 @@ const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+  avoidance: get<HTMLInputElement>('draw-avoidance'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
@@ -319,10 +320,11 @@ angle.addEventListener('input', () => {
 depth.addEventListener('input', () => { sim.setDepth(depth.valueAsNumber / 100); previewDirty = true; });
 autoDepth.addEventListener('click', () => { sim.setDepth(null); previewDirty = true; });
 const halfStep = POSE.manualStep;
-const shifts: Record<string, [Vec3, number, number?]> = {
+const shifts: Record<string, [Vec3, number, number?, number?]> = {
   left: [v(-halfStep), 0], right: [v(halfStep), 0], up: [v(0, halfStep), 0], down: [v(0, -halfStep), 0],
   leanLeft: [v(), rad(POSE.manualLean)], leanRight: [v(), -rad(POSE.manualLean)],
   pitchIn: [v(), 0, -rad(POSE.manualLean)], pitchOut: [v(), 0, rad(POSE.manualLean)],
+  turnLeft: [v(), 0, 0, -rad(5)], turnRight: [v(), 0, 0, rad(5)],
 };
 for (const button of poseButtons) button.addEventListener('click', () => { sim.shiftBody(...shifts[button.dataset.shift!]); previewDirty = true; });
 
@@ -438,6 +440,13 @@ function choosePreset(name: keyof typeof ABILITY_PRESETS) {
   for (const id of LIMBS) for (const key of limbFields[id].keys) limbFields[id].inputs[key].value = String(values.limbs[id][key]);
 }
 preset.addEventListener('change', () => choosePreset(preset.value as keyof typeof ABILITY_PRESETS));
+get('apply-ability-preset').addEventListener('click', () => {
+  const name = preset.value as keyof typeof ABILITY_PRESETS;
+  choosePreset(name);
+  if (sim.setAbilityProfile(abilityPreset(name))) text(debugNote, `已应用${ABILITY_PRESETS[name]}，保留当前姿态和体力。`);
+  else text(debugNote, '当前姿态无法应用此预设。');
+  previewDirty = true;
+});
 get('apply-energy-preset').addEventListener('click', () => {
   const name = get<HTMLSelectElement>('energy-preset').value;
   const next = structuredClone(sim.profile);
@@ -594,7 +603,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${modeLabel}`);
   statusValue.dataset.tone = aim && (!aim.pose || aim.obstacle) && !sim.actionBusy ? 'warn' : 'normal';
   statusValue.title = aim?.reason || (input.mode === 'ChargedStaticMove' ? '静态蓄力' : aim?.tier ? ACTION_LABELS[aim.tier] : '');
-  text(notice, sim.completed ? `TOP! 线路完成 · ${sim.completedTime!.toFixed(1)} 秒` : sim.notice.text);
+  const limited = !devMode && sim.notice.level === 'warn' && sim.reachDebug?.failure && sim.bodyState === 'Supported';
+  text(notice, sim.completed ? `TOP! 线路完成 · ${sim.completedTime!.toFixed(1)} 秒` : limited ? '动作受限，请调整方向或支点。' : sim.notice.text);
   topPanel.hidden = overviewMode || ended || sim.topTime <= 0;
   if (!topPanel.hidden) { topBar.max = sim.topStatus.seconds; topBar.value = sim.topTime; }
   game.dataset.attempt = sim.completed ? 'Completed' : 'Active';

@@ -10,7 +10,8 @@ import type { SegmentFrame } from './wall-segments.ts';
 export type Targets = Partial<LimbMap<Vec3>>;
 export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t),
   lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t),
-  ...(a.headPitch !== undefined || b.headPitch !== undefined ? { headPitch: mix(a.headPitch ?? 0, b.headPitch ?? 0, t) } : {}) });
+  ...(a.headPitch !== undefined || b.headPitch !== undefined ? { headPitch: mix(a.headPitch ?? 0, b.headPitch ?? 0, t) } : {}),
+  ...(a.turn !== undefined || b.turn !== undefined ? { turn: mix(a.turn ?? 0, b.turn ?? 0, t) } : {}) });
 
 export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Pose {
   return {
@@ -19,6 +20,7 @@ export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Po
     lean: clamp(pose.lean, -rad(POSE.maxLean), rad(POSE.maxLean)),
     pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(bounds.maxZ === undefined ? POSE.maxPitch : 65)),
     ...(pose.headPitch !== undefined ? { headPitch: clamp(pose.headPitch, -rad(36), rad(36)) } : {}),
+    ...(pose.turn !== undefined ? { turn: clamp(pose.turn, -rad(35), rad(35)) } : {}),
   };
 }
 
@@ -39,7 +41,8 @@ export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities
   panels?: readonly SegmentFrame[]): { pose: Pose; limited: boolean } {
   if (!finitePoint(to.pelvis) || !Number.isFinite(to.lean) || !Number.isFinite(to.pitch)) return { pose: from, limited: true };
   const target = boundedPose(to, bounds);
-  const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)), Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)));
+  const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)),
+    Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)), Math.ceil(Math.abs((from.turn ?? 0) - (target.turn ?? 0)) / rad(3)));
   for (let i = 1; i <= slices; i++) {
     if (legalPose(blendPose(from, target, i / slices), body, abilities, targets, panels)) continue;
     let lo = (i - 1) / slices;
@@ -51,7 +54,7 @@ export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities
     }
     return { pose: blendPose(from, target, lo), limited: true };
   }
-  const limited = distance(target.pelvis, to.pelvis) > POSE.positionTolerance || target.lean !== to.lean || target.pitch !== to.pitch;
+  const limited = distance(target.pelvis, to.pelvis) > POSE.positionTolerance || target.lean !== to.lean || target.pitch !== to.pitch || target.turn !== to.turn;
   return { pose: target, limited };
 }
 

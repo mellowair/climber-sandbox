@@ -30,7 +30,7 @@ export function coilPose(base: Pose, limb: Limb, profile: ActionProfile, amount:
   const hand = profile.drive === 'hand';
   const dip = hand ? CHARGE_ACTIONS.handDip : CHARGE_ACTIONS.footDip;
   const x = -profile.direction.x * (hand ? .027 : .016) - (hand ? 0 : .032 * side(limb));
-  return { pelvis: add(base.pelvis, scale(v(x, -dip, hand ? .024 : .036), amount)),
+  return { ...base, pelvis: add(base.pelvis, scale(v(x, -dip, hand ? .024 : .036), amount)),
     lean: base.lean + (hand ? profile.direction.x * .035 : side(limb) * .05) * amount,
     pitch: base.pitch - (hand ? .095 : .058) * amount };
 }
@@ -49,7 +49,7 @@ export function burstFollow(pose: Pose, profile: ActionProfile, extension: numbe
   const impulse = hand
     ? v(x * .038, CHARGE_ACTIONS.handLift * mix(.38, 1, Math.max(0, y)), -.016)
     : v(x * CHARGE_ACTIONS.footDrive, y * .037 + .016, .024);
-  return { pelvis: add(pose.pelvis, scale(impulse, extension * bias)),
+  return { ...pose, pelvis: add(pose.pelvis, scale(impulse, extension * bias)),
     lean: pose.lean - x * extension * (hand ? .034 : .075) * bias,
     pitch: pose.pitch + extension * (hand ? .11 : .055) * bias };
 }

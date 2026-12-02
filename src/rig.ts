@@ -26,11 +26,16 @@ type Frame = { pelvis: Vec3; chest: Vec3; head: Vec3; up: Vec3; right: Vec3; siz
 
 export function frame(pose: Pose, body: Body): Frame {
   const size = body.heightCm / DEFAULT_BODY.heightCm;
-  const up = rotateZ(v(0, Math.cos(pose.pitch), Math.sin(pose.pitch)), pose.lean);
-  const right = rotateZ(v(1, 0, 0), pose.lean);
+  const yaw = pose.turn ?? 0;
+  const transform = (axis: Vec3) => {
+    const p = rotateZ(axis, pose.lean), c = Math.cos(yaw), s = Math.sin(yaw);
+    return v(p.x * c + p.z * s, p.y, p.z * c - p.x * s);
+  };
+  const up = transform(v(0, Math.cos(pose.pitch), Math.sin(pose.pitch)));
+  const right = transform(v(1, 0, 0));
   const chest = add(pose.pelvis, scale(up, RIG.torso * size));
   const headPitch = pose.pitch + (pose.headPitch ?? 0);
-  const neck = rotateZ(v(0, Math.cos(headPitch), Math.sin(headPitch)), pose.lean);
+  const neck = transform(v(0, Math.cos(headPitch), Math.sin(headPitch)));
   return { pelvis: pose.pelvis, chest, head: add(chest, scale(neck, RIG.neck * size)), up, right, size };
 }
 
