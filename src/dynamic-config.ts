@@ -9,6 +9,12 @@ export const DYNAMIC = {
   maxArc: .48, idleCarry: .29, brakeTime: .17, overloadTime: .13, landingTime: .26, floor: 0,
 };
 
+export const DYNO = {
+  swingDamping: 1, swingVisualGain: 1, settleSpeed: .24, settleTurn: .44, hangStep: .12,
+  matchWindowScale: 1, matchWindowMin: .30, matchWindowMax: .60, matchSearch: .19,
+  matchReach: 4.5, matchGap: .055, matchCheck: 1 / 24,
+};
+
 export const IMPACT_TOLERANCE: Record<HoldType, number> = {
   Jug: 1.20, Crimp: .43, Sloper: .62, Pinch: .78, Pocket: .72, Edge: .67,
   Foothold: .78, Macro: .94, Volume: .66,

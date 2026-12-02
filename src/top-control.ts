@@ -30,7 +30,7 @@ export function topProgress(sim: Simulation) {
       || (top?.region && !inGripArea(localPoint(contact.hold, panel?.local(contact.point) ?? contact.point), top.region))
       || decideContact(limb, contact, contacts, false, true, sim.body).kind === 'blocked';
   })) return { ...result, reason: '结束点接触无效或抓区被占用' };
-  if (sim.phase !== 'Climbing' || !['Supported', 'Swinging'].includes(sim.bodyState)
+  if (sim.phase !== 'Climbing' || !['Supported', 'Swinging', 'RelaxedHang'].includes(sim.bodyState)
     || length(sim.centerVelocity) > TOP_CONTROL.speed || Math.abs(sim.angularVelocity) > TOP_CONTROL.angularSpeed) {
     return { ...result, reason: '等待身体稳定' };
   }

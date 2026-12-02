@@ -112,6 +112,7 @@ export class InputController {
   }
 
   clearGestures(): void {
+    this.sim.dynamic?.cancelMatch();
     const { stick, canvas } = this.nodes;
     const aim = this.aiming, drag = this.dragging;
     this.aiming = null;

@@ -46,7 +46,7 @@ export function dynamicPose(sim: Simulation, pose: Pose, anchors: Targets, free:
 }
 
 export function stepDynamicPose(sim: Simulation, advance: Vec3, pitch: number, lean: number,
-  free: LimbMap<Vec3>, prune: boolean, preserve?: Limb) {
+  free: LimbMap<Vec3>, prune: boolean, preserve?: Limb, turn = 0) {
   const fixed = sim.anchors();
   if (preserve && !fixed[preserve]) fixed[preserve] = sim.rig.limbs[preserve].end;
   const out = sim.panelAt(sim.pose.pelvis)?.normal ?? v(0,0,1);
@@ -59,7 +59,8 @@ export function stepDynamicPose(sim: Simulation, advance: Vec3, pitch: number, l
     const sideways = Math.min(glide, maxGlide);
     const pelvis = add(add(sim.pose.pelvis, scale(advance, fraction)), scale(fault?.normal ?? out, sideways));
     const pose: Pose = { ...sim.pose, pelvis, lean: clamp(sim.pose.lean + lean * fraction, -.8, .8),
-      pitch: clamp(sim.pose.pitch + pitch * fraction, -.9, 1.08) };
+      pitch: clamp(sim.pose.pitch + pitch * fraction, -.9, 1.08),
+      turn: clamp((sim.pose.turn ?? 0) + turn * fraction, -rad(35), rad(35)) };
     if (pelvis.y < .14 || pelvis.y > sim.wall.bounds.maxY + 2.1) continue;
     const anchors: Targets = { ...fixed };
     const released: Limb[] = [];

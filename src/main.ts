@@ -1,7 +1,8 @@
 import './styles.css';
 import { FixedClock } from './clock.ts';
 import { ClimbSound } from './climb-sound.ts';
-import { TRAINING_LABS, trainingLab } from './training-lab.ts';
+import { DYNO } from './dynamic-config.ts';
+import { STRAIN_FEEDBACK, StrainFeedback } from './strain-feedback.ts';
 import { DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
 import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
 import { WALL_DISTANCE_LIMITS, WALL_VIEW_LIMITS } from './wall-projection.ts';
@@ -30,8 +31,6 @@ import type { ContactFeedbackMode } from './contact-feedback.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { GYM_ROUTE } from './test-wall.ts';
-import { dynamicLab, DYNAMIC_LABS } from './dynamic-lab.ts';
-import { BODY_FIT_LAB, CONTACT_LAB } from './contact-lab.ts';
 import { BODY_PRESETS, bodyPreset, createBody } from './body-profile.ts';
 import { fatigueLevel } from './energy.ts';
 import type { ChallengeMode } from './energy.ts';
@@ -42,13 +41,36 @@ const pct = (value: number) => `${Math.round(value * 100)}%`;
 const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自由', Moving: '出手', Adjusting: '微调', Slipping: '脱落中' };
 
 const query = new URLSearchParams(location.search);
-const lab = query.get('lab');
-const labRoute = lab === 'contacts' ? CONTACT_LAB : lab === 'fit' ? BODY_FIT_LAB : trainingLab(lab) ?? dynamicLab(lab);
-const sim = new Simulation(labRoute ?? GYM_ROUTE, { geometryOnly: true });
+const sim = new Simulation(GYM_ROUTE, { geometryOnly: true });
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
 const sound = new ClimbSound();
+const strain = new StrainFeedback();
+const vignette = get('strain-vignette');
+const strainIntensity = get<HTMLInputElement>('strain-intensity');
+const breathingToggle = get<HTMLInputElement>('breathing-toggle');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+renderer.strain = strain;
+const audioSettingsKey = 'climber.strain-feedback';
+try {
+  const value = JSON.parse(localStorage.getItem(audioSettingsKey) ?? 'null');
+  if (typeof value?.visual === 'number' && Number.isFinite(value.visual)) strainIntensity.value = String(value.visual);
+  if (typeof value?.breathing === 'boolean') breathingToggle.checked = value.breathing;
+} catch { /* Storage can be unavailable in private browsing. */ }
+const saveFeedback = () => {
+  sound.breathingEnabled = breathingToggle.checked;
+  try { localStorage.setItem(audioSettingsKey, JSON.stringify({ visual: strainIntensity.valueAsNumber, breathing: breathingToggle.checked })); }
+  catch { /* The current settings still apply. */ }
+};
+saveFeedback();
+strainIntensity.addEventListener('input', saveFeedback);
+breathingToggle.addEventListener('change', saveFeedback);
+const dynoMetrics = get('dyno-metrics');
+get<HTMLInputElement>('swing-damping').addEventListener('input', (e) => { DYNO.swingDamping = (e.target as HTMLInputElement).valueAsNumber; });
+get<HTMLInputElement>('swing-visual').addEventListener('input', (e) => { DYNO.swingVisualGain = (e.target as HTMLInputElement).valueAsNumber; });
+get<HTMLInputElement>('match-window').addEventListener('input', (e) => { DYNO.matchWindowScale = (e.target as HTMLInputElement).valueAsNumber; });
+get<HTMLInputElement>('strain-start').addEventListener('input', (e) => { STRAIN_FEEDBACK.coreLight = (e.target as HTMLInputElement).valueAsNumber; });
 const mute = get<HTMLButtonElement>('sound-toggle');
 const volume = get<HTMLInputElement>('master-volume');
 sound.setVolume(volume.valueAsNumber / 100);
@@ -77,6 +99,20 @@ let overviewMode = true;
 let portraitBlocked = false;
 let hasStarted = false;
 const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused && !sim.session.expired;
+const matchButton = get<HTMLButtonElement>('air-match');
+const useMatch = () => {
+  if (gameplayAllowed() && sim.dynamic?.queueMatch()) matchButton.hidden = true;
+};
+matchButton.addEventListener('click', useMatch);
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !dialog.open) sim.dynamic?.cancelMatch();
+  const target = event.target;
+  if (!event.repeat && event.code === 'KeyM' && !matchButton.hidden &&
+    !(target instanceof HTMLElement && (target.matches('input,textarea,select') || target.isContentEditable))) {
+    event.preventDefault();
+    useMatch();
+  }
+});
 const input = new InputController(sim, renderer, { stick, canvas, buttons: limbButtons }, {
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
@@ -105,26 +141,6 @@ const refreshAssistDebug = mountAssistDebug(sim, input, () => renderer.transpare
 const refreshSupportDebug = mountSupportDebug(sim);
 const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
-const labSelect = get<HTMLSelectElement>('motion-lab');
-for (const candidate of DYNAMIC_LABS) labSelect.add(new Option(dynamicLab(candidate)!.label.replace('动态测试 · ', ''), candidate));
-labSelect.add(new Option('并点与换点', 'contacts'));
-labSelect.add(new Option('体型与岩点适配', 'fit'));
-for (const [id, label] of Object.entries(TRAINING_LABS)) labSelect.add(new Option(label, id));
-labSelect.value = labRoute && lab ? lab : '';
-const trainingSelect = get<HTMLSelectElement>('route-training');
-trainingSelect.add(new Option('切换测试线路', '', false, false));
-trainingSelect.add(new Option('折角测试线', 'main'));
-for (const [id, label] of Object.entries(TRAINING_LABS)) trainingSelect.add(new Option(label, id));
-trainingSelect.value = lab && Object.hasOwn(TRAINING_LABS, lab) ? lab : '';
-function changeLab(next: string, developer: boolean): void {
-  const url = new URL(location.href);
-  if (next && next !== 'main') url.searchParams.set('lab', next);
-  else url.searchParams.delete('lab');
-  if (developer) url.searchParams.set('dev', '1');
-  location.assign(url.href);
-}
-labSelect.addEventListener('change', () => changeLab(labSelect.value, true));
-trainingSelect.addEventListener('change', () => { if (trainingSelect.value) changeLab(trainingSelect.value, false); });
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
 const bones = get<HTMLInputElement>('bones');
@@ -573,7 +589,6 @@ function updateInterface(aim: Preview | null, fps: number): void {
   overview.disabled = overviewMode;
   game.dataset.session = String(overviewMode || ended);
   overviewSheet.hidden = !(overviewMode || ended);
-  trainingSelect.hidden = !overviewMode;
   const result = sim.completion;
   returnTraining.hidden = !ended || !result;
   text(sessionTitle, result && ended ? 'TOP! 线路完成' : sim.session.expired ? '比赛测试已结束' : ended ? '本次攀爬失败' : '线路预览');
@@ -619,7 +634,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(depthValue, `${(clearance * 100).toFixed(1)} cm`);
   const count = LIMBS.filter((id) => sim.limbs[id].contact).length;
   const movement = { Supported: `${count} 点支撑`, DynamicExecuting: '爆发出手', Airborne: '腾空 · 可补抓',
-    Swinging: '摆荡', Unstable: '支撑失稳', Falling: '下坠 · 可补抓', Landed: '已落地', Failed: '挑战失败' };
+    Swinging: '摆荡', RelaxedHang: '自然悬挂', Unstable: '支撑失稳', Falling: '下坠 · 可补抓', Landed: '已落地', Failed: '挑战失败' };
   game.dataset.bodyMotion = sim.bodyState;
   text(simState, overviewMode ? '全墙预览' : sim.paused ? '已暂停' : sim.bodyState === 'Failed' ? movement.Failed
     : sim.completed ? '已完攀' : movement[sim.bodyState]);
@@ -648,6 +663,18 @@ function updateInterface(aim: Preview | null, fps: number): void {
     text(debugNote, sim.notice.text);
     refreshPoseDebug(fps);
     refreshSupportDebug();
+    const swing = sim.dynamic?.swingStatus;
+    const match = sim.dynamic?.matchStatus;
+    const capture = swing?.capture;
+    const coords = (p?: Vec3) => p ? [p.x, p.y, p.z].map((value) => value.toFixed(2)).join(', ') : '—';
+    text(dynoMetrics, [
+      `重心速度 抓前 ${coords(capture?.before)} · 抓后 ${coords(capture?.after)} m/s · 末端 ${coords(capture?.endpointVelocity)} m/s`,
+      `抓点 ${coords(capture?.point)} m · 力臂 ${coords(capture?.lever)} m · 冲击 ${capture?.impact.toFixed(1) ?? '—'} / 缓冲能力 ${capture?.capacity.toFixed(1) ?? '—'} N`,
+      `摆角 ${deg(swing?.angle ?? 0).toFixed(1)}° · 抓前/后角速度 ${capture?.angularBefore.toFixed(2) ?? '—'} / ${capture?.angularAfter.toFixed(2) ?? '—'} · 当前 ${sim.angularVelocity.toFixed(2)} / 侧转 ${swing?.yawSpeed.toFixed(2) ?? '—'} rad/s`,
+      `支撑 ${swing?.supports.map((id) => LIMB_LABELS[id]).join('、') || '—'} · 自然悬挂 ${swing?.relaxing ? '执行中' : '—'} · 累计负荷目标变化 ${swing?.loadDelta?.toFixed(3) ?? '—'}`,
+      `MATCH ${match?.pending ? '已缓存' : match?.available ? '可用' : '关闭'} · 剩余 ${(match?.remaining ?? 0).toFixed(2)} s · 候选 ${coords(match?.candidate)} m · ${match?.reason || '—'}`,
+      `核心 ${pct(strain.core)} · 暗角 ${pct(strain.vignette)} · 呼吸 ${sound.breathingEnabled && !sound.muted ? strain.breathing : '关闭'}`,
+    ].join('\n'));
     refreshAssistDebug(aim);
     refreshHoldOccupancy();
   }
@@ -664,6 +691,8 @@ function suspendTiming(): void {
   last = undefined;
   clock.clear();
   input.clearGestures();
+  sound.updateBreathing(0, false);
+  matchButton.hidden = true;
   preview = null;
   previewDirty = true;
   updateCharge(performance.now());
@@ -690,8 +719,19 @@ function frame(now: number): void {
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
   if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { input.prepare(now); sim.step(seconds); input.step(); });
+  const playing = gameplayAllowed() && sim.canOperate && sim.phase !== 'Ground' && sim.bodyState !== 'Landed';
+  const match = sim.dynamic?.matchStatus;
+  matchButton.hidden = !playing || !match?.available;
+  if (!matchButton.hidden) matchButton.style.setProperty('--match-progress', String(Math.min(1, (match?.remaining ?? 0) / .60)));
+  strain.step(sim, elapsed, playing || dialog.open && sim.phase === 'Climbing');
+  const visual = strainIntensity.valueAsNumber / 100;
+  vignette.hidden = !playing || visual === 0;
+  const amplitude = reducedMotion.matches ? visual * .65 : visual;
+  vignette.style.opacity = String(strain.vignette * amplitude);
+  renderer.strainVisual = reducedMotion.matches ? 0 : visual;
   previewTime += elapsed;
   uiTime += elapsed;
+  if (uiTime > .055) sound.updateBreathing(strain.breath, playing);
   if (!input.activeLimb) preview = null;
   else if (!input.charging || previewDirty || previewTime > 0.036) {
     preview = input.preview(now);

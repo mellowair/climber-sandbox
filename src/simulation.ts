@@ -1174,6 +1174,7 @@ export class Simulation {
     return this.dynamic?.state ?? (this.phase === 'Falling' ? 'Falling' : this.phase === 'Ground' ? 'Failed' : 'Supported');
   }
 
+  get playerAdjusting(): boolean { return !!(this.motion || this.charging || this.staticControl || this.staticDock); }
   get actionBusy(): boolean { return !!this.motion || !!this.dynamic?.busy; }
   get actionLimb(): Limb | null { return this.dynamic?.limb ?? this.motion?.trajectories[0]?.id ?? null; }
   get actionTarget(): Vec3 | undefined { return this.dynamic?.goal ?? this.motion?.trajectories[0]?.to; }
@@ -2033,7 +2034,8 @@ export class Simulation {
     const dynamic = this.dynamic;
     if (!this.numericSupport || !dynamic) return;
     this.reconcileSupport();
-    const moving = dynamic.stage === 'Moving' || ['Swinging', 'Airborne', 'Falling'].includes(this.bodyState);
+    const moving = dynamic.stage === 'Moving' || ['Swinging', 'Airborne', 'Falling'].includes(this.bodyState)
+      || this.bodyState === 'Unstable' && dynamic.caughtDyno && length(dynamic.velocity) > .22;
     const contacts = this.supports();
     const airborne = !contacts.length && moving;
     const change = scale(sub(dynamic.velocity, this.previousBodyVelocity), 1 / dt);
@@ -2147,7 +2149,8 @@ export class Simulation {
   private computeLoads(previous = this.loads?.warm ?? {}, acceleration?: Vec3, angularAcceleration?: number): LoadSnapshot {
     if (this.numericSupport) {
       const contacts = this.supports();
-      const load = evaluateSupport({ rig: this.rig, body: this.body, profile: this.profile, fatigue: this.fatigue, contacts, previous, acceleration, angularAcceleration });
+      const load = evaluateSupport({ rig: this.rig, body: this.body, profile: this.profile, fatigue: this.fatigue, contacts, previous, acceleration, angularAcceleration,
+        brakingEffort: acceleration ? this.dynamic?.brakingEffort : undefined });
       this.support = load;
       for (const id of LIMBS) this.limbs[id].loadRatio = load.limbs[id].ratio;
       const result = assessSupport(load, contacts);

@@ -42,6 +42,7 @@ type Frame = {
   rig: Skeleton; body: Body; profile: AbilityProfile; contacts: readonly Support[]; fatigue: LimbMap<number>;
   previous?: Wrench['warm']; acceleration?: Vec3; angularAcceleration?: number;
   impact?: { force: Vec3; limb: Limb };
+  brakingEffort?: LimbMap<number>;
 };
 
 export function postureEffort(rig: Skeleton, id: Limb, attached: boolean, coordination: number, weightKg: number) {
@@ -82,7 +83,9 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const fatigueFactor = clamp01(frame.fatigue[id]);
     const baseStrength = strengthCapacity(id, profile);
     const baseGrip = hand ? abilityScale(properties.Grip ?? ABILITY_CURVE.neutral) * ABILITY_CURVE.handGrip : baseStrength;
-    const { muscle, jointFactor } = postureEffort(rig, id, !!contact, profile.body.Coordination, body.weightKg);
+    const posture = postureEffort(rig, id, !!contact, profile.body.Coordination, body.weightKg);
+    const { jointFactor } = posture;
+    const muscle = posture.muscle + (contact ? frame.brakingEffort?.[id] ?? 0 : 0);
     const quality = contact?.quality ?? 0;
     const muscleCapacity = baseStrength * jointFactor * fatigueFactor;
     const fitFactor = contact?.placement?.fit ?? (contact ? 1 : 0);

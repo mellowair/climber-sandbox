@@ -1,3 +1,4 @@
+import { DYNO } from './dynamic-config.ts';
 import { Camera } from './camera.ts';
 import { DEFAULT_BODY } from './config.ts';
 import { bodyColliders } from './body-collision.ts';
@@ -92,6 +93,8 @@ function lit(color: string, light: number): string {
 }
 
 export class Renderer {
+  strainVisual = 1;
+  strain?: import('./strain-feedback.ts').StrainFeedback;
   readonly camera: Camera;
   readonly projection = new WallProjection();
   view: Required<WallView>;
@@ -872,6 +875,13 @@ export class Renderer {
     for (const volume of volumes) this.hold(ctx, volume, names);
     this.actor.draw(ctx, this.parts.items, (ctx, id) => {
       const bone = rig.bones[id];
+      const segmentLimb = LIMBS.find((idPart) => id.startsWith(idPart));
+      const detail = this.strainVisual * (this.strain?.tremor[segmentLimb!] ?? 0);
+      const jitter = Math.round(Math.sin(now * .058 + LIMBS.indexOf(segmentLimb!) * 2) * detail * 1.6);
+      const turn = sim.dynamic?.swingYaw ?? 0;
+      const legFollow = segmentLimb && !isHand(segmentLimb) && !sim.limbs[segmentLimb].contact
+        ? Math.round(Math.min(3, Math.max(-3, turn * 2 * DYNO.swingVisualGain * Math.min(1, this.strainVisual)))) : 0;
+      const jointOffset = jitter + legFollow;
       const sprite = this.skin[id];
       const limb = id.endsWith('End') ? id.slice(0, -3) as Limb : undefined;
       const strain = limb ? loadAlerts[LIMBS.indexOf(limb)] : 0;
@@ -884,7 +894,8 @@ export class Renderer {
         const width = body.shoulderWidthCm / DEFAULT_BODY.shoulderWidthCm;
         line(ctx, pelvis, chest, 31 * width, OUTLINE);
         line(ctx, { x: pelvis.x, y: pelvis.y - 1 }, { x: chest.x, y: chest.y + 2 }, 26 * width, '#a85e43');
-        line(ctx, { x: pelvis.x, y: pelvis.y - 8 }, { x: chest.x - 1, y: chest.y + 3 }, 19 * width, '#c7875d');
+        const bunch = Math.round(Math.sin(now * .034) * (this.strain?.torso ?? 0) * this.strainVisual * 1.8);
+        line(ctx, { x: pelvis.x, y: pelvis.y - 8 }, { x: chest.x - 1 + bunch, y: chest.y + 3 }, 19 * width, '#c7875d');
         line(ctx, { x: pelvis.x - 8, y: pelvis.y - 3 }, { x: chest.x - 9, y: chest.y - 2 }, 3, '#475849');
         line(ctx, { x: pelvis.x + 8, y: pelvis.y - 3 }, { x: chest.x + 9, y: chest.y - 2 }, 3, '#475849');
       } else if (id === 'pelvis') {
@@ -912,6 +923,8 @@ export class Renderer {
         const [width, color] = attire[id];
         const a = this.project(bone.start);
         const b = this.project(bone.end);
+        if (id.endsWith('Upper')) b.x += jointOffset;
+        if (id.endsWith('Lower')) a.x += jointOffset;
         line(ctx, a, b, width, OUTLINE);
         line(ctx, a, b, width - 3, color);
         if (limb) {

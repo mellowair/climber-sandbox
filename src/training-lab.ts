@@ -2,6 +2,7 @@ import { rad, v } from './math.ts';
 import { BODY_FIT_LAB, CONTACT_LAB, MATCH_HOLDS } from './contact-lab.ts';
 import type { Hold, RouteData } from './model.ts';
 import { dynamicLab } from './dynamic-lab.ts';
+import { abilityPreset } from './support-profile.ts';
 
 export const TRAINING_LABS = {
   vertical: '对照训练 · 垂直墙 0°',
@@ -14,7 +15,19 @@ export const TRAINING_LABS = {
   'reach-30': '可达对照 · 30°',
   'reach-45': '可达对照 · 45°',
   'volume-dyno': '体块蹬伸 · 动态抓 Jug',
+  'dyno-short': '短距 Dyno · Jug',
+  'dyno-match': '远距 Dyno · 宽 Jug 空中并手',
+  'dyno-single': '远距 Dyno · 单手目标',
+  'dyno-hang': '45° Dyno · 单手摆荡与省力悬挂',
+  'core-lock': '45° 核心训练 · 高负荷与恢复',
 } as const;
+
+export function trainingProfile(id: string | null) {
+  if (id !== 'core-lock') return;
+  const profile = abilityPreset('normal');
+  profile.body.Core = 6;
+  return profile;
+}
 
 export function trainingLab(id: string | null): RouteData | undefined {
   if (!id || !Object.hasOwn(TRAINING_LABS, id)) return;
@@ -39,6 +52,36 @@ export function trainingLab(id: string | null): RouteData | undefined {
         blocker('B01', 'Edge', v(.626,.70,.22), v(.049,.043)),
         blocker('B02', 'Volume', v(-.653,.665,.246), v(.086,.056)),
       ] };
+  }
+  if (id === 'core-lock') {
+    const route = trainingLab('reach-45')!;
+    const pose = route.initialPose;
+    return { ...route, label, initialPose: { ...pose, pelvis: v(pose.pelvis.x - .055, pose.pelvis.y - .08, pose.pelvis.z) } };
+  }
+  if (id.startsWith('dyno-')) {
+    const route = dynamicLab('reach')!;
+    const short = id === 'dyno-short';
+    const hang = id === 'dyno-hang';
+    const single = id === 'dyno-single';
+    const angle = hang ? 45 : 0;
+    const theta = rad(angle);
+    const start = route.initialPose;
+    const baseZ = route.segments![0].origin!.z;
+    const { x, y, z } = start.pelvis;
+    const initialPose = hang ? { ...start, pelvis: v(x, y * Math.cos(theta) - (z - baseZ) * Math.sin(theta),
+      baseZ + y * Math.sin(theta) + (z - baseZ) * Math.cos(theta)), pitch: theta } : start;
+    const segments = hang ? route.segments!.map((panel) => ({ ...panel, angle: panel.angle + angle,
+      label: panel.id === 'vertical' ? '45° 仰角墙' : '33° 起步墙' })) : route.segments;
+    return { ...route, label, wallAngle: angle, segments, initialPose, holds: route.holds.map((hold) => {
+      if (hold.id !== 'D01') return hold;
+      const width = single ? .105 : .29;
+      const y = short ? 1.045 : hang ? 1.18 : 1.24;
+      return { ...hold, position: v(hang ? .33 : id === 'dyno-match' ? .44 : .35, y, .125), size: v(width, .107), effective: v(width * .87, .088),
+        match: !single, contactCapacity: { maxHandContacts: single ? 1 : 2, maxTotalContacts: single ? 1 : 2, allowMatch: !single },
+        contactPatches: { foot: [], hand: [{ center: v(), radius: v(width * .86, .084), style: 'jug',
+          optimal: [{ center: v(), radius: v(width * .60, .055) }],
+          falloff: { distance: .10, scale: .36, exponent: 2, minimum: .78 } }] } };
+    }) };
   }
   if (id === 'volume-dyno') {
     const route = dynamicLab('reach')!;
