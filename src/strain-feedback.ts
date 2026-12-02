@@ -21,6 +21,11 @@ export class StrainFeedback {
   torso = 0;
   get breathing() { return this.breath > .72 ? '喘息' : this.breath > .32 ? '持续发力' : this.breath > .07 ? '平稳' : '休息'; }
 
+  reset(): void {
+    this.core = this.fatigue = this.tension = this.vignette = this.breath = this.torso = 0;
+    this.tremor = limbMap(() => 0);
+  }
+
   step(sim: Simulation, seconds: number, active: boolean): void {
     const C = STRAIN_FEEDBACK;
     const support = active ? sim.support : null;

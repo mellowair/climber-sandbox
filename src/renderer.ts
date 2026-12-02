@@ -693,12 +693,17 @@ export class Renderer {
     poly(ctx, [floor(minX - 2,-1.8),floor(maxX + 2,-1.8),floor(maxX + 2,3.8),floor(minX - 2,3.8)], '#324b43');
     for (let x = minX - 2; x < maxX + 2; x += .45) line(ctx, floor(x,-1.7), floor(x,3.7), 1, '#496559');
     for (let z = -1.7; z < 3.7; z += .45) line(ctx, floor(minX - 2,z), floor(maxX + 2,z), 1, '#496559');
-    const skin = this.panels.flatMap((panel, i) => panelSurfaces(panel).map((face) =>
-      ({ face, color: face.kind === 'top' ? colors[i % colors.length] : '#826d58' })));
-    for (const { face, color } of skin.filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
+    const skin = this.panels.flatMap((panel, i) => {
+      const material = panel.segment.material?.color;
+      const authored = material === undefined ? null : '#' + material.toString(16).padStart(6, '0');
+      return panelSurfaces(panel).map((face) => ({ face,
+        color: authored ?? (face.kind === 'top' ? colors[i % colors.length] : '#826d58'),
+        shade: authored && face.kind !== 'top' ? .72 : 1 }));
+    });
+    for (const { face, color, shade } of skin.filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
       .sort((a,b) => this.surfaceDepth(a.face) - this.surfaceDepth(b.face))) {
       const strength = .72 + .33 * Math.max(0, dot(face.normal, LIGHT));
-      poly(ctx, face.points.map((point) => this.project(point)), lit(color, strength));
+      poly(ctx, face.points.map((point) => this.project(point)), lit(color, strength * shade));
     }
     for (const panel of this.panels) {
       if (!this.projection.facing(panel.normal, panel.origin)) continue;

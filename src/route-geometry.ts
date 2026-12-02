@@ -146,7 +146,8 @@ export function pointInHoldFace(hold: Hold, local: Vec2): boolean {
 
 export function routeLandmarks(route: RouteData): Map<string, RouteLandmark> {
   const landmarks = new Map<string, RouteLandmark>();
-  for (const { holdId } of Object.values(route.initialContacts)) landmarks.set(holdId, 'start');
+  const start = route.startHoldIds ?? Object.values(route.initialContacts).map(({ holdId }) => holdId);
+  for (const holdId of start) landmarks.set(holdId, 'start');
   for (const holdId of route.top ? [route.top.holdId] : route.finishHoldIds) landmarks.set(holdId, 'finish');
   return landmarks;
 }

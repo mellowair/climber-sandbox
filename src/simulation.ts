@@ -49,6 +49,7 @@ import { bodyCollision } from './body-collision.ts';
 import type { BodyCollision } from './body-collision.ts';
 import { AVOIDANCE, avoidancePaths, detourEnergy, pathLength, queuedGoal } from './static-avoidance.ts';
 import type { AvoidanceReport } from './static-avoidance.ts';
+import { routeRules } from './route-data.ts';
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
@@ -118,6 +119,8 @@ export class Simulation {
   get fatigue() { return limbMap((id) => this.limbs[id].fatigueMultiplier); }
   readonly session = new ChallengeSession();
   readonly actionEnergy = new ActionEnergy();
+  private sustainedEnergySpent = 0;
+  routeDynos = 0;
   private attemptRunning = false;
   readonly numericSupport: boolean;
   support: SupportSnapshot | null = null;
@@ -234,6 +237,37 @@ export class Simulation {
     return true;
   }
 
+  get energyConsumed(): number { return this.sustainedEnergySpent + this.actionEnergy.totalSpent; }
+  rulesAt(holdId?: string) { return routeRules(this.wall, holdId); }
+
+  private meetsRouteAbility(id: Limb): boolean {
+    const { minimumStrength, minimumCore } = this.rulesAt();
+    if (this.profile.limbs[id].Strength >= minimumStrength && this.profile.body.Core >= minimumCore) return true;
+    this.say(`线路要求受控肢体力量至少 ${minimumStrength}、核心至少 ${minimumCore}。`, 'warn');
+    return false;
+  }
+
+  ceaseRouteInput(): void {
+    this.endStatic(false);
+    if (this.motion) this.finishMotionEnergy(this.motion);
+    this.staticDock = this.motion = this.charging = this.chargeBase = this.swing = null;
+    this.swapExits.clear();
+    this.lastDynamicCollision = null;
+    this.avoidance = null;
+    this.dynamic?.cancelMatch();
+    this.actionEnergy.flush(this.limbs);
+  }
+
+  forceRouteFall(reason: string): void {
+    this.lastMotionFailure = reason;
+    this.ceaseRouteInput();
+    if (!this.dynamic) { this.drop(); return; }
+    for (const id of LIMBS) this.detach(id);
+    this.dynamic.stopForRouteFall();
+    this.reconcileSupport();
+    this.say(reason, 'warn');
+  }
+
   advanceCompetitionTime(dt: number): void {
     const wasResting = this.session.resting;
     this.session.advance(dt, this.limbs, limbMap((id) => this.profile.limbs[id].Recovery));
@@ -322,6 +356,9 @@ export class Simulation {
       return state;
     });
     this.actionEnergy.reset();
+    this.actionEnergy.multiplier = this.rulesAt().staminaCostMultiplier;
+    this.sustainedEnergySpent = 0;
+    this.routeDynos = 0;
     this.attemptRunning = false;
     this.lastSupportRelease = null;
     this.previousBodyVelocity = v();
@@ -586,6 +623,10 @@ export class Simulation {
   }
 
   contactDecision(id: Limb, contact: Contact, swap = false, leaving: ReadonlySet<Limb> = new Set()): ContactDecision {
+    const floor = this.rulesAt(contact.hold.id).minimumContactQuality[isHand(id) ? 'hand' : 'foot'];
+    if (contact.quality + 1e-9 < floor || (!contact.auxiliary && this.wall.routeHoldIds && contact.hold.onRoute === false)) {
+      return { kind: 'blocked', reason: 'route' };
+    }
     const placed = contact.placement ? contact : this.place(id, contact);
     return decideContact(id, placed, this.occupiedContacts(contact.hold.id).filter(({ limb }) => !leaving.has(limb)), swap, false, this.body);
   }
@@ -688,7 +729,7 @@ export class Simulation {
     const peers = this.occupiedContacts(sample.hold.id);
     const fit = solve ?? ((anchors, goals) => dynamicPose(this, this.pose, anchors, limbMap((limb) => current.limbs[limb].end), goals));
     const initial = this.contactDecision(id, sample, swap);
-    if (initial.kind === 'blocked' && (initial.reason === 'invalid' || initial.reason === 'capacity')) {
+    if (initial.kind === 'blocked' && (initial.reason === 'invalid' || initial.reason === 'capacity' || initial.reason === 'route')) {
       this.lastContactConflict = initial.reason;
       return null;
     }
@@ -747,10 +788,11 @@ export class Simulation {
     this.loads = this.computeLoads({});
     if (this.numericSupport && decision.kind === 'swap') {
       const [min, max] = ENERGY.action.swap;
-      this.actionEnergy.add('swap', mix(min, max, 1 - contact.quality), { [id]: .8, [decision.replaced]: .2 });
+      this.actionEnergy.add('swap', mix(min, max, 1 - contact.quality), { [id]: .8, [decision.replaced]: .2 },
+        this.rulesAt(contact.hold.id).staminaCostMultiplier);
     } else if (this.numericSupport && decision.kind === 'match' && !before) {
       const [min, max] = ENERGY.action.match;
-      this.actionEnergy.limb('match', id, mix(min, max, 1 - contact.quality));
+      this.actionEnergy.limb('match', id, mix(min, max, 1 - contact.quality), this.rulesAt(contact.hold.id).staminaCostMultiplier);
     }
     if (decision.kind === 'swap') this.events.emit({ type: isHand(id) ? 'HandSwap' : 'FootSwap', limb: id, otherLimb: decision.replaced,
       point: contact.point, holdId: contact.hold.id, quality: contact.quality });
@@ -880,6 +922,7 @@ export class Simulation {
     const dynamic = intent.mode === 'DynamicMove' || intent.dynamic;
     if (dynamic && !isHand(id)) { this.say(HAND_POWER_HINT, 'warn'); return false; }
     if (this.session.expired || this.completed) return false;
+    if (!this.meetsRouteAbility(id)) return false;
     if (this.paused || this.staticControl || this.staticDock) { this.say('请结束静态操作后再执行动态动作。', 'warn'); return false; }
     if (this.dynamic && dynamic) {
       const started = this.canOperate && !this.motion && this.dynamic.start(intent);
@@ -896,7 +939,7 @@ export class Simulation {
     const plan = this.preview(intent, true);
     if (!plan.pose) {
       if (this.geometryOnly) this.lastReach = 'limited';
-      else if (intent.adjust && state.contact && plan.reason.startsWith('微调目标')) spend(state, MOVE.adjustmentMissCost);
+      else if (intent.adjust && state.contact && plan.reason.startsWith('微调目标')) this.spendEnergy(state, MOVE.adjustmentMissCost);
       this.say(plan.reason, 'warn');
       return false;
     }
@@ -980,19 +1023,21 @@ export class Simulation {
     if (!price) return;
     const extra = bypass > 0 ? this.avoidanceEnergy(control.id, price.points, control.travel, control.travel - bypass) : 0;
     if (extra && this.avoidance) this.avoidance.extra = extra;
-    this.actionEnergy.limb(price.kind, control.id, price.points + extra);
+    this.actionEnergy.limb(price.kind, control.id, price.points + extra,
+      this.rulesAt(this.limbs[control.id].contact?.hold.id ?? control.before?.hold.id).staminaCostMultiplier);
   }
 
   private finishMotionEnergy(motion: Motion): void {
     if (!this.numericSupport || motion.energySettled) return;
     motion.energySettled = true;
-    for (const { id, from, adjusting } of motion.trajectories) {
+    for (const { id, from, contact, before, adjusting } of motion.trajectories) {
       const price = staticCost(id, distance(from, this.rig.limbs[id].end), motion.charge, adjusting);
       if (!price) continue;
       const direct = distance(from, this.rig.limbs[id].end);
       const extra = motion.avoidance ? this.avoidanceEnergy(id, price.points, motion.travel ?? direct, direct) : 0;
       if (motion.avoidance) motion.avoidance.extra = extra;
-      this.actionEnergy.limb(price.kind, id, price.points + extra);
+      this.actionEnergy.limb(price.kind, id, price.points + extra,
+        this.rulesAt(this.limbs[id].contact?.hold.id ?? contact?.hold.id ?? before?.hold.id).staminaCostMultiplier);
     }
   }
 
@@ -1012,7 +1057,7 @@ export class Simulation {
     if (this.geometryOnly) return { duration, trajectory: { id, from: plan.origin, to: plan.target, contact: plan.possibleContact, before,
       adjusting: intent.adjust, impulse: 0, normal: plan.normal, lipClearance: plan.lipClearance, via: plan.via,
       goal: intent.mode === 'ChargedStaticMove' && (intent.target || plan.possibleContact) ? 'grip' : undefined } };
-    spend(state, intent.adjust ? MOVE.adjustmentCost * (0.75 + force / 2) : (hand ? MOVE.handCost : MOVE.footCost) * (MOVE.costBase + force ** MOVE.costExponent) * coordination);
+    this.spendEnergy(state, intent.adjust ? MOVE.adjustmentCost * (0.75 + force / 2) : (hand ? MOVE.handCost : MOVE.footCost) * (MOVE.costBase + force ** MOVE.costExponent) * coordination);
     state.resting = false;
     state.phase = intent.adjust ? 'Adjusting' : 'Moving';
     state.strain = 0;
@@ -1091,7 +1136,7 @@ export class Simulation {
     for (const id of LIMBS) {
       const state = this.limbs[id];
       state.impulse *= Math.exp(-MOVE.impulseDamping * dt);
-      spend(state, -staminaRate(id, this.loads.limbs[id].ratio, this.abilities.Endurance, this.abilities.Recovery) * dt);
+      this.spendEnergy(state, -staminaRate(id, this.loads.limbs[id].ratio, this.abilities.Endurance, this.abilities.Recovery) * dt);
       if (state.phase !== 'Attached' && state.phase !== 'Adjusting') continue;
       const risk = Math.max(0, this.loads.limbs[id].ratio - 1);
       state.strain = clamp(state.strain + (risk > 0 ? risk * LOAD.instabilityMax : -LOAD.limbRecovery) * dt, 0, LOAD.instabilityMax);
@@ -1476,6 +1521,7 @@ export class Simulation {
   beginStatic(id: Limb): boolean {
     if (!this.geometryOnly || !this.canOperate || this.paused || this.actionBusy || this.charging || this.staticControl || this.staticDock || this.phase !== 'Climbing'
       || this.dynamic && !LIMBS.some((limb) => this.limbs[limb].contact)) return false;
+    if (!this.meetsRouteAbility(id)) return false;
     this.chargeBase = null;
     const from = this.rig.limbs[id].end;
     const panel = this.inputPanel(id);
@@ -2030,6 +2076,13 @@ export class Simulation {
     return currentSupports(this.limbs);
   }
 
+  private spendEnergy(state: LimbState, amount: number): number {
+    const multiplier = amount > 0 ? this.rulesAt(state.contact?.hold.id).staminaCostMultiplier : 1;
+    const paid = spend(state, amount * multiplier);
+    this.sustainedEnergySpent += paid;
+    return paid;
+  }
+
   private stepSupport(dt: number): void {
     const dynamic = this.dynamic;
     if (!this.numericSupport || !dynamic) return;
@@ -2053,7 +2106,7 @@ export class Simulation {
       const item = load.limbs[id];
       const { Endurance, Recovery } = this.profile.limbs[id];
       state.staminaChangeRate = this.phase === 'Ground' || this.bodyState === 'Landed' ? 0 : staminaRate(id, item.ratio, Endurance, Recovery);
-      spend(state, -state.staminaChangeRate * dt);
+      this.spendEnergy(state, -state.staminaChangeRate * dt);
       const prior = state.instability;
       state.instability = localInstability(prior, item.ratio, dt);
       const point = this.rig.limbs[id].end;

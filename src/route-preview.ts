@@ -218,7 +218,7 @@ export class RoutePreview3D {
     this.slabs.clear();
     this.rayTargets.length = 0;
     for (const [i, panel] of panels.entries()) {
-      const color = new Color(panelColors[i % panelColors.length]);
+      const color = new Color(panel.segment.material?.color ?? panelColors[i % panelColors.length]);
       const slab = new Mesh(surfaceMeshGeometry(panelSurfaces(panel)), [
         new MeshStandardMaterial({ color, roughness: .9 }),
         new MeshStandardMaterial({ color: color.clone().multiplyScalar(.68), roughness: .95 }),

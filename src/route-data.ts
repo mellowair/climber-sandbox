@@ -1,0 +1,165 @@
+import { finitePoint } from './math.ts';
+import { LIMBS } from './model.ts';
+import type { AuthoredRoute, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
+import { GYM_ROUTE } from './test-wall.ts';
+
+export type { AuthoredRoute, RouteLocalRules, RouteMilestone, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
+
+const mixed: RouteRules = {
+  minimumContactQuality: { hand: 0, foot: 0 },
+  minimumStrength: 0, minimumCore: 0, allowDyno: true, minimumDynos: 0,
+  staminaCostMultiplier: 1, timeLimitSeconds: null, matchWindowMultiplier: 1,
+};
+
+export const ROUTE_STYLES: Readonly<Record<RouteStyle, { label: string; defaults: RouteRules }>> = {
+  Power: { label: '力量', defaults: { ...mixed, minimumContactQuality: { hand: .12, foot: .12 },
+    minimumStrength: 55, minimumCore: 55, staminaCostMultiplier: 1.16 } },
+  Balance: { label: '平衡', defaults: { ...mixed, minimumContactQuality: { hand: .18, foot: .45 },
+    staminaCostMultiplier: .90 } },
+  DynamicCoordination: { label: '动态协调', defaults: { ...mixed, minimumContactQuality: { hand: .20, foot: .16 },
+    minimumDynos: 1, staminaCostMultiplier: 1.06, matchWindowMultiplier: .88 } },
+  Mixed: { label: '综合', defaults: mixed },
+};
+
+/** Rules depend on the authored style and optional overrides. Wall angle remains a physics input. */
+export function routeRules(route: RouteData, holdId?: string): RouteRules {
+  const base = ROUTE_STYLES[route.style ?? 'Mixed'].defaults;
+  const wallRegion = holdId?.startsWith('@wall:') ? holdId.slice('@wall:'.length)
+    : holdId && route.holds.find(({ id }) => id === holdId)?.wallRegion;
+  const section = wallRegion ? route.segments?.find(({ id }) => id === wallRegion)?.routeRules : undefined;
+  const hold = holdId ? route.holdRules?.[holdId] : undefined;
+  const effective = { ...base, ...route.rules, ...section, ...hold };
+  return {
+    ...effective,
+    minimumContactQuality: { ...base.minimumContactQuality, ...route.rules?.minimumContactQuality,
+      ...section?.minimumContactQuality, ...hold?.minimumContactQuality },
+    ...(effective.slowMotion ? { slowMotion: { ...effective.slowMotion } } : {}),
+  };
+}
+
+const inRange = (value: number | undefined, min: number, max: number) =>
+  value !== undefined && Number.isFinite(value) && value >= min && value <= max;
+const validId = (id: string) => /^[A-Za-z0-9][\w-]*$/.test(id);
+const finitePair = ({ x, y }: { x: number; y: number }) => Number.isFinite(x) && Number.isFinite(y);
+const positivePair = (point: { x: number; y: number }) => finitePair(point) && point.x > 0 && point.y > 0;
+
+function invalidRules(rules?: RouteRuleOverrides): string[] {
+  if (!rules) return [];
+  const { minimumContactQuality, minimumStrength, minimumCore, allowDyno, minimumDynos, staminaCostMultiplier,
+    timeLimitSeconds, matchWindowMultiplier, slowMotion } = rules;
+  const bad: string[] = [];
+  if (minimumContactQuality && Object.values(minimumContactQuality).some((value) => !inRange(value, 0, 1))) bad.push('minimumContactQuality');
+  if (minimumStrength !== undefined && !inRange(minimumStrength, 0, 100)) bad.push('minimumStrength');
+  if (minimumCore !== undefined && !inRange(minimumCore, 0, 100)) bad.push('minimumCore');
+  if (allowDyno !== undefined && typeof allowDyno !== 'boolean') bad.push('allowDyno');
+  if (minimumDynos !== undefined && (!Number.isSafeInteger(minimumDynos) || minimumDynos < 0)) bad.push('minimumDynos');
+  if (staminaCostMultiplier !== undefined && !inRange(staminaCostMultiplier, .1, 5)) bad.push('staminaCostMultiplier');
+  if (timeLimitSeconds !== undefined && timeLimitSeconds !== null && !inRange(timeLimitSeconds, .1, 3600)) bad.push('timeLimitSeconds');
+  if (matchWindowMultiplier !== undefined && !inRange(matchWindowMultiplier, .25, 3)) bad.push('matchWindowMultiplier');
+  if (slowMotion && (!inRange(slowMotion.scale, .1, 1) || !inRange(slowMotion.seconds, .01, 3))) bad.push('slowMotion');
+  return bad;
+}
+
+/** Structural checks for authored routes. Simulation still verifies the actual start and contacts. */
+export function validateRoute(route: AuthoredRoute): string[] {
+  const errors: string[] = [];
+  if (!validId(route.id)) errors.push('Invalid route id');
+  if (![route.name, route.label, route.difficulty, route.description].every((value) => value.trim())) errors.push('Missing route display text');
+  if (!Object.hasOwn(ROUTE_STYLES, route.style)) errors.push('Unknown route style');
+  if (!['draft', 'available', 'archived'].includes(route.status)) errors.push('Unknown route status');
+  if (!route.segments.length) errors.push('Missing wall segments');
+  const segmentIds = new Set<string>();
+  for (const segment of route.segments) {
+    const { id, after, origin, width, length, thickness, angle, yaw, collision, material } = segment;
+    if (!validId(id) || segmentIds.has(id)) errors.push(`Invalid or duplicate wall segment ${id}`);
+    if (after && !segmentIds.has(after)) errors.push(`Unknown upstream wall segment ${after}`);
+    if (![width, length, thickness].every((value) => Number.isFinite(value) && value > 0)
+      || !inRange(angle, -90, 90) || (yaw !== undefined && !Number.isFinite(yaw)) || (origin && !finitePoint(origin))) {
+      errors.push(`Invalid wall geometry ${id}`);
+    }
+    if (collision && collision !== 'solidPanel') errors.push(`Invalid wall collision ${id}`);
+    if (material && (!material.name.trim() || (material.color !== undefined && (!Number.isSafeInteger(material.color)
+      || !inRange(material.color, 0, 0xffffff))) || (material.friction !== undefined && !inRange(material.friction, 0, 2)))) {
+      errors.push(`Invalid wall material ${id}`);
+    }
+    errors.push(...invalidRules(segment.routeRules).map((key) => `Invalid wall rule ${id}.${key}`));
+    segmentIds.add(id);
+  }
+  const holds = new Map<string, RouteData['holds'][number]>();
+  for (const hold of route.holds) {
+    if (!validId(hold.id) || holds.has(hold.id)) errors.push(`Invalid or duplicate hold ${hold.id}`);
+    if (!segmentIds.has(hold.wallRegion)) errors.push(`Unknown wall ${hold.wallRegion} for ${hold.id}`);
+    if (!finitePoint(hold.position) || hold.position.z < 0 || !positivePair(hold.size) || !Number.isFinite(hold.rotationDeg)
+      || (hold.baseDepth !== undefined && !inRange(hold.baseDepth, 0, hold.position.z))) errors.push(`Invalid hold geometry ${hold.id}`);
+    holds.set(hold.id, hold);
+  }
+  const listed = (label: string, ids: readonly string[], allowEmpty = false) => {
+    if ((!ids.length && !allowEmpty) || new Set(ids).size !== ids.length || ids.some((id) => !holds.has(id))) errors.push(`Invalid ${label}`);
+  };
+  listed('start holds', route.startHoldIds);
+  listed('route holds', route.routeHoldIds);
+  listed('optional holds', route.optionalHoldIds, true);
+  const primary = new Set(route.routeHoldIds);
+  const playable = new Set([...route.routeHoldIds, ...route.optionalHoldIds]);
+  if (route.optionalHoldIds.some((id) => primary.has(id))) {
+    errors.push('Route and optional hold lists must identify distinct playable holds');
+  }
+  const initial = new Set<string>();
+  for (const limb of LIMBS) {
+    const pin = route.initialContacts[limb];
+    if (!pin || !finitePair(pin.local) || !primary.has(pin.holdId)) errors.push(`Invalid start contact ${limb}`);
+    else initial.add(pin.holdId);
+  }
+  if (route.startHoldIds.length !== initial.size || route.startHoldIds.some((id) => !initial.has(id))) errors.push('Start marks must match start contacts');
+  const { pelvis, lean, pitch, turn, headPitch } = route.initialPose;
+  if (!finitePoint(pelvis) || ![lean, pitch, turn ?? 0, headPitch ?? 0].every(Number.isFinite)) errors.push('Invalid start pose');
+  const top = route.top;
+  if (!primary.has(top.holdId) || !holds.get(top.holdId)?.hands || !route.finishHoldIds.includes(top.holdId)
+    || (top.requiredHands !== undefined && top.requiredHands !== 1 && top.requiredHands !== 2)
+    || (top.region && (!finitePair(top.region.center) || !positivePair(top.region.radius)))
+    || [top.controlSeconds, top.maximumSpeed, top.maximumAngularSpeed, top.maximumLoadRatio]
+      .some((value) => value !== undefined && (!Number.isFinite(value) || value <= 0))) errors.push('Invalid top control rule');
+  listed('finish holds', route.finishHoldIds);
+  if (!route.progress.length || !route.progress.at(-1)?.holdIds.includes(top.holdId)) errors.push('Progress must finish at the top hold');
+  for (const [index, mark] of route.progress.entries()) {
+    listed(`progress milestone ${index + 1}`, mark.holdIds);
+    if (mark.holdIds.some((id) => !playable.has(id)) || (mark.limbs && (!mark.limbs.length || mark.limbs.some((limb) => !LIMBS.includes(limb))))) {
+      errors.push(`Invalid progress condition ${index + 1}`);
+    }
+  }
+  for (const special of route.specialHolds) if (!playable.has(special.holdId)) errors.push(`Unknown special hold ${special.holdId}`);
+  for (const [id, rules] of Object.entries(route.holdRules ?? {})) {
+    if (!playable.has(id)) errors.push(`Unknown hold rule ${id}`);
+    errors.push(...invalidRules(rules).map((key) => `Invalid hold rule ${id}.${key}`));
+  }
+  errors.push(...invalidRules(route.rules).map((key) => `Invalid route rule ${key}`));
+  if (Object.hasOwn(ROUTE_STYLES, route.style)) {
+    const rules = routeRules(route);
+    if (!rules.allowDyno && rules.minimumDynos > 0) errors.push('Required Dynos are disabled');
+  }
+  return errors;
+}
+
+export function defineRoute(route: AuthoredRoute): AuthoredRoute {
+  const errors = validateRoute(route);
+  if (errors.length) throw new Error(`${route.id}: ${errors.join(', ')}`);
+  const playable = new Set([...route.routeHoldIds, ...route.optionalHoldIds]);
+  return { ...route, holds: route.holds.map((hold) => ({ ...hold, onRoute: playable.has(hold.id) })) };
+}
+
+const hands = ['leftHand', 'rightHand'] as const;
+export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
+  ...GYM_ROUTE,
+  id: 'folded', name: '折角', difficulty: '进阶', style: 'Mixed', status: 'available',
+  description: '从平衡起步，越过折面与大体块，在屋檐处双手控制结束点。',
+  segments: GYM_ROUTE.segments!.map((segment) => ({ ...segment, material: { name: '涂层胶合板' }, collision: 'solidPanel' })),
+  startHoldIds: ['F01', 'F02', 'J01', 'J02'],
+  routeHoldIds: ['F01', 'F02', 'J01', 'J02', 'V01', 'E01', 'M01', 'P02', 'S02', 'R03'],
+  optionalHoldIds: ['C02', 'H01'],
+  specialHolds: [{ holdId: 'V01', kind: 'volume' }, { holdId: 'M01', kind: 'matching' }, { holdId: 'R03', kind: 'matching' }],
+  progress: [{ holdIds: ['C02'], limbs: hands }, { holdIds: ['H01', 'E01'], limbs: hands }, { holdIds: ['M01'], limbs: hands },
+    { holdIds: ['P02', 'S02'], limbs: hands }, { holdIds: ['R03'], limbs: hands }],
+  top: GYM_ROUTE.top!,
+});
+
+export const ROUTES: readonly AuthoredRoute[] = [FOLDED_ROUTE];

@@ -156,6 +156,10 @@ export class DynamicMove {
       || ![intent.force, intent.charge ?? intent.force, intent.direction.x, intent.direction.y].every(Number.isFinite)
       || !(intent.target ? Number.isFinite(length(intent.target.point)) : Math.hypot(intent.direction.x, intent.direction.y) > .02)) return false;
     const plan = planDynamic(sim, intent);
+    if (!sim.rulesAt(plan.target?.hold.id ?? intent.target?.holdId ?? sim.limbs[intent.limb].contact?.hold.id).allowDyno) {
+      sim.say('当前线路位置不允许动态爆发。', 'warn');
+      return false;
+    }
     sim.lastContactConflict = plan.conflict ?? null;
     if (plan.conflict) { sim.say(contactConflictText[plan.conflict] + '。', 'warn'); return false; }
     const profile = actionProfile(plan.limb, plan.direction, plan.charge);
@@ -207,6 +211,15 @@ export class DynamicMove {
     this.updateState(0);
   }
 
+  stopForRouteFall(): void {
+    this.active = null;
+    this.slipping.clear();
+    this.hanging = false;
+    this.brakingEffort = limbMap(() => 0);
+    this.cancelMatch('已进入掉落');
+    this.loseSupport();
+  }
+
   reactToSupport(load: SupportSnapshot, dt: number, balance: number, core: number, tension = 0): void {
     const physical = C.gravity / Math.max(1, -load.gravity.y);
     const contacts = this.contacts();
@@ -231,10 +244,12 @@ export class DynamicMove {
     const drive = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, plan.limb, plan.direction, sim.fatigue, sim.rig) : null;
     const remaining = drive ? clamp01(drive.leverage * drive.fatigue / Math.max(1e-8, plan.launchAvailability)) : 1;
     const takeoff = hadSupport ? scale(plan.launch, remaining) : v();
+    const rules = sim.rulesAt(plan.target?.hold.id ?? sim.limbs[plan.limb].contact?.hold.id);
+    if (length(takeoff) > ENERGY.action.motionThreshold) sim.routeDynos++;
     if (drive && length(takeoff) > ENERGY.action.motionThreshold) {
       const [min, max] = ENERGY.action.dynamic;
       const output = .45 * plan.charge + .55 * clamp01(length(takeoff) / ENERGY.action.launchReference);
-      sim.actionEnergy.add('dynamic', mix(min, max, output), drive.shares);
+      sim.actionEnergy.add('dynamic', mix(min, max, output), drive.shares, rules.staminaCostMultiplier);
     }
     this.velocity = limitSpeed(add(this.velocity, takeoff), C.maxSpeed);
     this.angularVelocity += -takeoff.x * .31;
@@ -246,7 +261,7 @@ export class DynamicMove {
     this.metrics!.launch = this.velocity;
     action.launched = true;
     const coordination = clamp01(sim.abilities.Coordination / 100);
-    const window = mix(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale;
+    const window = mix(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale * rules.matchWindowMultiplier;
     this.match = { primary: plan.limb, hand: plan.limb === 'leftHand' ? 'rightHand' : 'leftHand',
       target: plan.target, queued: false, finished: this.matchBlocked, remaining: this.matchBlocked ? 0 : window, window, started: false, nextSearch: 0, reason: this.matchBlocked ? '并手输入取消' : '' };
     sim.events.emit({ type: 'burst', point: sim.rig.centerOfMass, limb: plan.limb, intensity: length(takeoff) });
@@ -649,7 +664,8 @@ export class DynamicMove {
     if (sim.numericSupport) {
       const [min, max] = ENERGY.action.catch;
       const offered = LIMBS.reduce((sum, id) => sum + this.impactShares[id], 0);
-      if (offered > 0) sim.actionEnergy.add('catch', mix(min, max, clamp01(offered / ENERGY.action.impactReference)), this.impactShares);
+      if (offered > 0) sim.actionEnergy.add('catch', mix(min, max, clamp01(offered / ENERGY.action.impactReference)),
+        this.impactShares, sim.rulesAt(contact.hold.id).staminaCostMultiplier);
     }
     const impact = { type: 'impact' as const, point: contact.point, limb, holdId: contact.hold.id, intensity: demand };
     if (quality <= (sim.numericSupport ? 0 : .10) || reject || (exit && overloaded) || !sim.commitContact(fit, demand)) {

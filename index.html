@@ -13,11 +13,11 @@
   <title>攀岩实验场 · 抱石核心测试</title>
 </head>
 <body>
-  <main class="shell" id="game" data-overview="true" data-dev="false">
+  <main class="shell" id="game" data-overview="false" data-dev="false" data-gameplay="RouteSelection">
     <header class="hud">
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
       <div class="hud-end">
-        <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
+        <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><span id="route-progress" hidden title="最高线路进度">0%</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
         <div class="hud-buttons"><label class="master-volume"><span>音量</span><input id="master-volume" aria-label="主音量" type="range" min="0" max="100" value="66"></label><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="fullscreen-toggle" type="button" aria-pressed="false" hidden>全屏</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button>
         <details class="feedback-settings"><summary>反馈</summary><div>
           <label>视觉强度 <input id="strain-intensity" aria-label="视觉负荷反馈强度" type="range" min="0" max="100" value="100"></label>
@@ -27,6 +27,10 @@
     </header>
 
     <div class="arena">
+      <section class="route-screen route-selection" id="route-selection" aria-labelledby="route-selection-title">
+        <h2 id="route-selection-title" tabindex="-1">选择线路</h2>
+        <div id="route-list" class="route-list"></div>
+      </section>
       <section class="aim-zone pane" aria-labelledby="aim-title">
         <div class="zone-heading"><h2 id="aim-title">方向</h2><output id="direction-value">34°</output></div>
         <div class="preview-readout" aria-label="动作预览">
@@ -66,16 +70,37 @@
         <button id="air-match" class="air-match" type="button" aria-label="MATCH 空中并手" data-game-surface hidden>MATCH</button>
         <p class="gesture-hint" id="gesture-hint">点选肢体后推摇杆</p>
         <output id="live-move" class="live-move" aria-hidden="true"></output>
-        <div class="overview-sheet" id="overview-sheet">
+        <div class="overview-sheet" id="overview-sheet" hidden>
           <strong id="session-title">线路预览</strong><span id="overview-summary">完整测试岩墙</span>
           <div class="route-legend" aria-label="岩点标记"><span><i></i>起步</span><span><i></i>双手合点结束</span></div>
           <output class="route-hold-data" id="route-hold-data" aria-live="polite">点按岩点查看尺寸</output>
           <button id="begin" class="primary" type="button">开始攀爬</button>
-          <button id="return-training" type="button" hidden>返回线路预览</button>
+          <button id="route-back" type="button">返回线路</button>
           <details class="app-install"><summary>安装到主屏幕</summary>
             <div><p id="install-help">如浏览器支持安装，请在浏览器菜单中选择安装应用。</p><button id="install-app" type="button" hidden>安装游戏</button></div>
           </details>
         </div>
+      </section>
+      <section class="route-screen route-result" id="route-result" aria-labelledby="result-title" hidden>
+        <header><h2 id="result-title" tabindex="-1">挑战结果</h2><span id="result-route"></span><p id="result-summary"></p></header>
+        <div class="result-layout">
+          <div>
+            <dl class="result-metrics">
+              <div><dt>用时</dt><dd id="result-time"></dd></div>
+              <div><dt>最高进度</dt><dd id="result-progress"></dd></div>
+              <div><dt>累计耗能</dt><dd id="result-energy"></dd></div>
+              <div><dt>Dyno</dt><dd id="result-dynos"></dd></div>
+              <div><dt>尝试</dt><dd id="result-attempt"></dd></div>
+              <div><dt>掉落</dt><dd id="result-falls"></dd></div>
+            </dl>
+            <p id="result-stamina" class="result-stamina"></p>
+          </div>
+          <div class="result-records">
+            <h3>线路最好成绩</h3><p id="result-best"></p>
+            <h3>近期记录</h3><ol id="result-history"></ol>
+          </div>
+        </div>
+        <div class="result-actions"><button id="result-retry" class="primary" type="button">重新挑战</button><button id="result-routes" type="button">返回线路</button></div>
       </section>
     </div>
   </main>
@@ -144,10 +169,6 @@
             <th>脚部接触 / 覆盖率</th><th>实体宽 × 长 × 深 · cm</th><th>法向压力 / 摩擦 · U</th></tr></thead>
           <tbody id="support-rows"></tbody>
         </table></div>
-        <div class="form-actions"><label>测试模式 <select id="session-mode">
-          <option value="PracticeMode">自由练习</option><option value="CompetitionMode">五分钟比赛测试</option></select></label>
-          <button id="session-rest" type="button">结束本次尝试并休息</button>
-          <button id="session-reset" type="button">重置测试会话</button></div>
         <div class="form-actions"><label>体力预设 <select id="energy-preset">
           <option value="full">满体力</option><option value="right">右手疲劳</option><option value="hands">双手疲劳</option>
           <option value="endurance">高耐力</option><option value="recovery">高恢复</option></select></label>

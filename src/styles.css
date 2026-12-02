@@ -431,3 +431,35 @@ th { color: #d3d8b5; background: #2a4237; }
 .feedback-settings label { display: block; }
 .dyno-debug { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; min-width: 0; font-size: 12px; }
 .dyno-debug output { grid-column: 1 / -1; white-space: pre-line; overflow-wrap: anywhere; }
+
+.arena { position: relative; }
+.shell[data-gameplay='RouteSelection'] .arena > :not(.route-selection) { display: none; }
+.shell[data-gameplay='Result'] .arena > :not(.route-result) { visibility: hidden; }
+.route-screen { grid-column: 1 / -1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid #587461; border-radius: 8px; background: #20362d; padding: clamp(12px, 3vw, 32px); }
+.route-screen h2 { margin: 0; font-size: clamp(19px, 3vw, 36px); color: #f8e2ad; }
+.route-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; margin-top: 15px; }
+.route-choice { display: grid; align-content: start; gap: 7px; padding: clamp(12px, 2vw, 22px);
+  border: 1px solid #637c66; border-radius: 6px; background: #2b4435; }
+.route-choice h3, .route-choice p { margin: 0; }
+.route-choice h3 { font-size: clamp(16px, 2vw, 23px); }
+.route-meta, .route-result header span { color: #a9d1b2; font-size: 12px; }
+.route-choice .primary { width: max-content; margin-top: 4px; }
+.route-result { position: absolute; inset: 0; z-index: 4; }
+.route-result header p { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
+.result-layout { display: grid; grid-template-columns: 1.5fr 1fr; gap: clamp(12px, 3vw, 26px); }
+.result-metrics { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.result-metrics div { min-width: 0; padding: 5px 7px; border: 1px solid #647859; border-radius: 4px; background: #2b4032; }
+.result-metrics dt { font-size: 11px; color: var(--muted); }
+.result-metrics dd { margin: 2px 0 0; color: #f7d884; font: 700 clamp(12px, 2vw, 18px) var(--mono); }
+.result-stamina { margin: 7px 0; font-size: 12px; }
+.result-records h3 { font-size: 12px; color: #a9d1b2; margin: 0 0 3px; }
+.result-records p { margin: 0 0 7px; }
+.result-records ol { list-style: none; margin: 0; padding: 0; font-size: 11px; line-height: 1.55; }
+.result-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+#route-progress { color: #d3e2ac; }
+@media (max-height: 520px) and (orientation: landscape) {
+  .route-screen { padding: 9px 13px; }
+  .overview-sheet { overflow: auto; overscroll-behavior: contain; }
+  .result-actions button { min-height: 34px; }
+}

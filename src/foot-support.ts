@@ -40,7 +40,7 @@ export function wallSmear(panel: SegmentFrame, point: Vec3, volumes: readonly Ho
   const hold: Hold = { id: '@wall:' + panel.segment.id, type: 'Foothold', position: v(), size: { x: .1, y: .1 },
     shape: 'box', rotationDeg: 0, wallRegion: panel.segment.id, grip: 0, step: 1, sweetSpots: [], effective: { x: .1, y: .1 },
     positionFalloff: 1, edgeQuality: 0, preferredDirection: v(0,0,1), toleranceDeg: 90, directionFalloff: 2,
-    friction: FOOT_SUPPORT.wallFriction, palmPush: false, hands: false, feet: true, match: true,
+    friction: panel.segment.material?.friction ?? FOOT_SUPPORT.wallFriction, palmPush: false, hands: false, feet: true, match: true,
     support: { foot: { mode: 'friction' } }, contactCapacity: { allowMatch: true, allowSwap: false, maxFootContacts: 2 }, extensions: {} };
   return { hold, point: at, quality: .5, normal: panel.normal, supportNormal: panel.normal, wallNormal: panel.normal,
     wallUp: panel.up, surfaceRight: panel.right, surfaceUp: panel.up, surfaceLocal: v(local.x, local.y, FOOT_SUPPORT.wallDepth),

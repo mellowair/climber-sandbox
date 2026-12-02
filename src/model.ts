@@ -122,12 +122,48 @@ export type LimbState = {
 } & LimbEnergy;
 export type WorldTarget = { holdId: string; point: Vec3 };
 export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean; mode?: 'ChargedStaticMove' | 'DynamicMove'; target?: WorldTarget };
+export type RouteStyle = 'Power' | 'Balance' | 'DynamicCoordination' | 'Mixed';
+export type RouteStatus = 'draft' | 'available' | 'archived';
+export type RouteRules = {
+  minimumContactQuality: { hand: number; foot: number };
+  minimumStrength: number;
+  minimumCore: number;
+  allowDyno: boolean;
+  minimumDynos: number;
+  staminaCostMultiplier: number;
+  timeLimitSeconds: number | null;
+  matchWindowMultiplier: number;
+  slowMotion?: { scale: number; seconds: number };
+};
+export type RouteRuleOverrides = Partial<Omit<RouteRules, 'minimumContactQuality'>> & {
+  minimumContactQuality?: Partial<RouteRules['minimumContactQuality']>;
+};
+export type RouteLocalRules = Pick<RouteRuleOverrides, 'minimumContactQuality' | 'allowDyno' | 'staminaCostMultiplier' | 'matchWindowMultiplier'>;
+export type RouteMilestone = { holdIds: readonly string[]; limbs?: readonly Limb[] };
+export type SpecialHold = { holdId: string; kind: 'volume' | 'matching' | 'dyno' | 'custom'; description?: string };
+export type WallMaterial = { name: string; color?: number; friction?: number };
 export type WallSegment = {
   id: string; label: string; width: number; length: number; angle: number; thickness: number;
   after?: string; origin?: Vec3; yaw?: number;
+  material?: WallMaterial;
+  collision?: 'solidPanel';
+  routeRules?: RouteLocalRules;
 };
 export type RouteData = {
   label: string;
+  id?: string;
+  name?: string;
+  difficulty?: string;
+  style?: RouteStyle;
+  description?: string;
+  status?: RouteStatus;
+  startHoldIds?: readonly string[];
+  routeHoldIds?: readonly string[];
+  optionalHoldIds?: readonly string[];
+  specialHolds?: readonly SpecialHold[];
+  progress?: readonly RouteMilestone[];
+  rules?: RouteRuleOverrides;
+  holdRules?: Readonly<Record<string, RouteLocalRules>>;
   camera?: Partial<WallView> & Partial<FollowSettings>;
   regionId?: string;
   wallAngle: number;
@@ -137,5 +173,10 @@ export type RouteData = {
   initialPose: Pose;
   initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;
   finishHoldIds: readonly string[];
-  top?: { holdId: string; region?: GripArea; requiredHands?: 1 | 2; controlSeconds?: number };
+  top?: { holdId: string; region?: GripArea; requiredHands?: 1 | 2; controlSeconds?: number;
+    maximumSpeed?: number; maximumAngularSpeed?: number; maximumLoadRatio?: number };
 };
+
+export type AuthoredRoute = RouteData & Required<Pick<RouteData,
+  'id' | 'name' | 'difficulty' | 'style' | 'description' | 'status' | 'segments' | 'startHoldIds'
+  | 'routeHoldIds' | 'optionalHoldIds' | 'specialHolds' | 'progress' | 'top'>>;

@@ -31,13 +31,16 @@ export function topProgress(sim: Simulation) {
       || decideContact(limb, contact, contacts, false, true, sim.body).kind === 'blocked';
   })) return { ...result, reason: '结束点接触无效或抓区被占用' };
   if (sim.phase !== 'Climbing' || !['Supported', 'Swinging', 'RelaxedHang'].includes(sim.bodyState)
-    || length(sim.centerVelocity) > TOP_CONTROL.speed || Math.abs(sim.angularVelocity) > TOP_CONTROL.angularSpeed) {
+    || length(sim.centerVelocity) > (top?.maximumSpeed ?? TOP_CONTROL.speed)
+    || Math.abs(sim.angularVelocity) > (top?.maximumAngularSpeed ?? TOP_CONTROL.angularSpeed)) {
     return { ...result, reason: '等待身体稳定' };
   }
   const support = sim.support;
   if (support && (sim.supportState === 'Unstable' || sim.unstable >= STABILITY.response
-    || Math.max(support.core.ratio, ...held.map((id) => support.limbs[id].ratio)) > TOP_CONTROL.sustainedRatio)) {
+    || Math.max(support.core.ratio, ...held.map((id) => support.limbs[id].ratio)) > (top?.maximumLoadRatio ?? TOP_CONTROL.sustainedRatio))) {
     return { ...result, reason: sim.supportReason || '结束点支撑失衡' };
   }
+  const minimumDynos = sim.rulesAt(holdId).minimumDynos;
+  if (sim.routeDynos < minimumDynos) return { ...result, reason: `线路要求至少 ${minimumDynos} 次有支撑发力的 Dyno` };
   return result;
 }

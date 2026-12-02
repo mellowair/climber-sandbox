@@ -30,10 +30,12 @@ import { LIMB_LABELS, Simulation } from './simulation.ts';
 import type { ContactFeedbackMode } from './contact-feedback.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
-import { GYM_ROUTE } from './test-wall.ts';
 import { BODY_PRESETS, bodyPreset, createBody } from './body-profile.ts';
 import { fatigueLevel } from './energy.ts';
-import type { ChallengeMode } from './energy.ts';
+import { FOLDED_ROUTE, ROUTES, ROUTE_STYLES } from './route-data.ts';
+import { RouteGameplay } from './route-gameplay.ts';
+import { RouteHistory } from './route-results.ts';
+import type { RouteResult } from './route-results.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
@@ -41,7 +43,12 @@ const pct = (value: number) => `${Math.round(value * 100)}%`;
 const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自由', Moving: '出手', Adjusting: '微调', Slipping: '脱落中' };
 
 const query = new URLSearchParams(location.search);
-const sim = new Simulation(GYM_ROUTE, { geometryOnly: true });
+const availableRoutes = ROUTES.filter((route) => route.status === 'available');
+const requestedRoute = availableRoutes.find((route) => route.id === query.get('route'));
+const route = requestedRoute ?? availableRoutes[0] ?? FOLDED_ROUTE;
+const history = new RouteHistory();
+const sim = new Simulation(route, { geometryOnly: true });
+const gameplay = new RouteGameplay(sim, route, history);
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
@@ -95,10 +102,9 @@ const drawPointers = get<HTMLInputElement>('draw-pointers');
 const browserMetrics = get('browser-metrics');
 let previewDirty = true;
 const dialog = get<HTMLDialogElement>('debug-dialog');
-let overviewMode = true;
+let overviewMode = false;
 let portraitBlocked = false;
-let hasStarted = false;
-const gameplayAllowed = () => !overviewMode && !portraitBlocked && !dialog.open && !sim.paused && !sim.session.expired;
+const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
 const useMatch = () => {
   if (gameplayAllowed() && sim.dynamic?.queueMatch()) matchButton.hidden = true;
@@ -131,7 +137,10 @@ let devMode = query.get('dev') === '1';
 const overview = get<HTMLButtonElement>('overview');
 const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
-const returnTraining = get<HTMLButtonElement>('return-training');
+const routeBack = get<HTMLButtonElement>('route-back');
+const routeSelection = get('route-selection');
+const routeResult = get('route-result');
+const routeProgress = get('route-progress');
 const topPanel = get('top-control');
 const topBar = get<HTMLProgressElement>('top-progress');
 const sessionTitle = get('session-title');
@@ -238,7 +247,7 @@ segmentSelect.addEventListener('change', reflectSegment);
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = sim.wall.label;
-const wallSummary = `${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
+const wallSummary = () => `${route.difficulty} · ${ROUTE_STYLES[route.style].label} · ${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
 function togglePause(): void {
   sim.paused = !sim.paused;
   sim.say(sim.paused ? '已暂停。' : '继续攀爬。');
@@ -247,48 +256,107 @@ function togglePause(): void {
 }
 pause.addEventListener('click', togglePause);
 playPause.addEventListener('click', togglePause);
-function setOverview(show: boolean): void {
-  overviewMode = show;
-  game.dataset.overview = String(show);
-  if (show) renderer.camera.overview();
+function reflectGameplay(): void {
+  const state = gameplay.state;
+  if (game.dataset.gameplay === state) return;
+  game.dataset.gameplay = state;
+  overviewMode = state === 'RoutePreview';
+  game.dataset.overview = String(overviewMode);
+  routeSelection.hidden = state !== 'RouteSelection';
+  routeResult.hidden = state !== 'Result';
+  if (overviewMode) renderer.camera.overview();
   else renderer.camera.follow();
+  if (state === 'Ready') {
+    input.reset();
+    renderer.resetTracking();
+    strain.reset();
+  }
   showRouteSurface();
   renderer.track(sim, 0, true);
   suspendTiming();
+  if (state === 'Result' && gameplay.result) {
+    renderResult(gameplay.result);
+    get('result-title').focus({ preventScroll: true });
+  } else if (overviewMode) begin.focus({ preventScroll: true });
+  else if (state === 'Climbing') stick.focus({ preventScroll: true });
+  else if (state === 'RouteSelection') get('route-selection-title').focus({ preventScroll: true });
 }
+
+const routeList = get('route-list');
+for (const choice of availableRoutes) {
+  const card = document.createElement('article');
+  card.className = 'route-choice';
+  const name = document.createElement('h3');
+  name.textContent = choice.name;
+  const meta = document.createElement('p');
+  meta.className = 'route-meta';
+  const walls = choice.segments?.map(({ label, angle }) => `${label} ${angle}°`).join(' / ') ?? `${choice.wallAngle}°`;
+  meta.textContent = `${choice.difficulty} · ${ROUTE_STYLES[choice.style].label} · ${walls}`;
+  const description = document.createElement('p');
+  description.textContent = choice.description;
+  const select = document.createElement('button');
+  select.type = 'button';
+  select.className = 'primary';
+  select.dataset.routeId = choice.id;
+  select.textContent = '预览线路';
+  select.setAttribute('aria-label', `预览线路 ${choice.name}`);
+  select.addEventListener('click', () => {
+    if (choice.id !== route.id) {
+      const url = new URL(location.href);
+      url.searchParams.set('route', choice.id);
+      location.assign(url);
+    } else if (gameplay.select()) reflectGameplay();
+  });
+  card.append(name, meta, description, select);
+  routeList.append(card);
+}
+
+function renderResult(result: RouteResult): void {
+  const success = result.result === 'Completed';
+  text(get('result-title'), success ? 'TOP! 线路完成' : '本次挑战结束');
+  text(get('result-route'), `${route.name} · ${route.difficulty} · ${ROUTE_STYLES[route.style].label}`);
+  text(get('result-summary'), success ? '已稳定控制结束点，成绩已记录。' : result.failureReason ?? '失去全部有效支撑');
+  text(get('result-time'), `${result.elapsedTime.toFixed(2)} 秒`);
+  text(get('result-progress'), pct(result.highestProgress));
+  text(get('result-energy'), result.energyConsumed.toFixed(1));
+  text(get('result-dynos'), String(result.dynoCount));
+  text(get('result-falls'), String(result.fallCount));
+  text(get('result-attempt'), `第 ${result.attemptNumber} 次`);
+  text(get('result-stamina'), LIMBS.map((id) => `${LIMB_LABELS[id]} ${Math.round(result.remainingEnergy[id])}`).join(' · '));
+  const best = history.best(route.id);
+  text(get('result-best'), best?.completionTime != null ? `${best.completionTime.toFixed(2)} 秒 · 第 ${best.attemptNumber} 次` : '尚未完攀');
+  const recent = history.history(route.id).slice(0, 5).map((entry) => {
+    const item = document.createElement('li');
+    const date = new Date(entry.completedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    item.textContent = `#${entry.attemptNumber} · ${entry.result === 'Completed' ? '完攀' : '失败'} · ${entry.elapsedTime.toFixed(2)} 秒 · ${pct(entry.highestProgress)} · ${date}`;
+    return item;
+  });
+  get('result-history').replaceChildren(...recent);
+}
+
 begin.addEventListener('click', () => {
-  if (sim.phase === 'Ground' || sim.completed) {
-    if (!sim.resetAttempt()) return;
-    renderer.resetTracking();
-    input.reset();
-  }
-  if (!sim.beginAttempt()) return;
-  hasStarted = true;
+  if (!gameplay.start()) return;
   sim.paused = false;
   sound.enable();
-  setOverview(false);
-  stick.focus({ preventScroll: true });
+  reflectGameplay();
 });
-overview.addEventListener('click', () => { dialog.close(); setOverview(true); });
+overview.addEventListener('click', () => { if (gameplay.preview()) { dialog.close(); reflectGameplay(); } });
 function resetView(): void {
   input.reset();
   sim.paused = false;
-  hasStarted = false;
   renderer.resetTracking();
   dialog.close();
-  setOverview(true);
+  gameplay.resetPreview();
+  reflectGameplay();
+  suspendTiming();
 }
-function retry(): void { if (sim.resetAttempt()) resetView(); }
-returnTraining.addEventListener('click', retry);
-reset.addEventListener('click', retry);
+function retry(): void { if (gameplay.retry()) reflectGameplay(); }
+function returnToRoutes(): void { gameplay.toSelection(); reflectGameplay(); }
+routeBack.addEventListener('click', returnToRoutes);
+get('result-routes').addEventListener('click', returnToRoutes);
+get('result-retry').addEventListener('click', retry);
+reset.addEventListener('click', () => { if (sim.resetAttempt()) resetView(); });
 playRetry.addEventListener('click', retry);
-const sessionMode = get<HTMLSelectElement>('session-mode');
-const rest = get<HTMLButtonElement>('session-rest');
-sessionMode.addEventListener('change', () => {
-  if (sim.resetSession(sessionMode.value as ChallengeMode)) resetView();
-});
-get('session-reset').addEventListener('click', () => { if (sim.resetSession()) resetView(); });
-rest.addEventListener('click', retry);
 function openDebug(): void {
   if (!devMode || portraitBlocked || dialog.open) return;
   debugLimb.value = input.selected;
@@ -315,7 +383,14 @@ function closeDebug(): void {
 }
 get<HTMLButtonElement>('debug-close').addEventListener('click', closeDebug);
 dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebug(); });
-get<HTMLButtonElement>('pose-step').addEventListener('click', () => { sim.stepPose(); previewDirty = true; });
+get<HTMLButtonElement>('pose-step').addEventListener('click', () => {
+  const paused = sim.paused;
+  sim.paused = false;
+  gameplay.step(1 / 30);
+  sim.paused = paused;
+  reflectGameplay();
+  previewDirty = true;
+});
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
 releaseAll.addEventListener('click', () => {
   for (const id of LIMBS) if (sim.limbs[id].contact) sim.release(id);
@@ -324,13 +399,14 @@ releaseAll.addEventListener('click', () => {
 angle.addEventListener('input', () => {
   input.clearGestures();
   input.clearTarget();
-  sim.setSegmentAngle(segmentSelect.value, angle.valueAsNumber);
+  if (sim.setSegmentAngle(segmentSelect.value, angle.valueAsNumber)) gameplay.resetPreview();
   reflectSegment();
   routePreview?.syncPanels(sim.wallPanels);
   routePreview?.syncHolds(sim.holdVolumes);
   renderer.syncRoute(sim.holdVolumes, sim.wallPanels);
   renderer.resetTracking();
   renderer.track(sim, 0, true);
+  reflectGameplay();
   previewDirty = true;
 });
 depth.addEventListener('input', () => { sim.setDepth(depth.valueAsNumber / 100); previewDirty = true; });
@@ -505,8 +581,8 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   if (sim.reset(nextBody, nextAbilities)) {
     renderer.resetTracking();
     input.reset();
-    hasStarted = false;
-    setOverview(true);
+    gameplay.resetPreview();
+    reflectGameplay();
     sim.say('已应用角色参数并重置姿态。', 'ok');
   }
   text(get('profile-note'), sim.notice.text);
@@ -520,8 +596,8 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   sim.reset(DEFAULT_BODY, abilityPreset('normal'));
   renderer.resetTracking();
   input.reset();
-  hasStarted = false;
-  setOverview(true);
+  gameplay.resetPreview();
+  reflectGameplay();
   text(get('profile-note'), '已恢复默认角色参数。');
 });
 
@@ -576,27 +652,23 @@ function updateInterface(aim: Preview | null, fps: number): void {
   const debugState = sim.limbs[debugLimb.value as Limb];
   const changing = sim.phase !== 'Climbing' || sim.actionBusy || !!sim.staticLimb;
   const ready = gameplayAllowed() && sim.canOperate;
-  const ended = (sim.phase === 'Ground' || sim.completed || sim.session.expired) && !overviewMode;
+  const stageActive = gameplay.state === 'Climbing' || gameplay.state === 'Falling';
+  const ended = gameplay.state === 'Completed' || gameplay.state === 'Failed' || gameplay.state === 'Result';
   for (const button of limbButtons) button.disabled = !ready;
   pause.setAttribute('aria-pressed', String(sim.paused));
   text(pause, sim.paused ? '继续模拟' : '暂停模拟');
-  playPause.hidden = overviewMode || ended;
-  playRetry.hidden = overviewMode || ended;
+  playPause.hidden = !gameplay.canInput;
+  playRetry.hidden = !gameplay.canInput;
   playPause.setAttribute('aria-pressed', String(sim.paused));
   text(playPause, sim.paused ? '继续' : '暂停');
 
   overview.setAttribute('aria-pressed', String(overviewMode));
-  overview.disabled = overviewMode;
-  game.dataset.session = String(overviewMode || ended);
-  overviewSheet.hidden = !(overviewMode || ended);
-  const result = sim.completion;
-  returnTraining.hidden = !ended || !result;
-  text(sessionTitle, result && ended ? 'TOP! 线路完成' : sim.session.expired ? '比赛测试已结束' : ended ? '本次攀爬失败' : '线路预览');
-  text(sessionSummary, result && ended ? `${result.time.toFixed(1)} 秒 · 第 ${result.attempts} 次尝试` : sim.session.expired ? '可在开发者面板重置会话。' : ended ? sim.session.mode === 'CompetitionMode'
-    ? '地面休息中。再次尝试会继承体力和累积疲劳。' : '可以重新挑战。' : wallSummary);
-  text(begin, ended ? '再试一次' : hasStarted ? '继续攀爬' : '开始攀爬');
-  begin.disabled = sim.session.expired;
-  rest.disabled = !sim.session.attempts || sim.session.resting || sim.session.expired;
+  overview.disabled = !gameplay.canInput;
+  game.dataset.session = String(!gameplay.canInput);
+  overviewSheet.hidden = !overviewMode;
+  text(sessionTitle, route.name);
+  text(sessionSummary, overviewMode && sim.notice.level === 'warn' ? sim.notice.text : wallSummary());
+  text(begin, gameplay.elapsed > 0 ? '继续攀爬' : '开始攀爬');
   release.disabled = changing || !debugState.contact;
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
@@ -620,10 +692,10 @@ function updateInterface(aim: Preview | null, fps: number): void {
   statusValue.title = aim?.reason || (input.mode === 'ChargedStaticMove' ? '静态蓄力' : aim?.tier ? ACTION_LABELS[aim.tier] : '');
   const limited = !devMode && sim.notice.level === 'warn' && sim.reachDebug?.failure && sim.bodyState === 'Supported';
   text(notice, sim.completed ? `TOP! 线路完成 · ${sim.completedTime!.toFixed(1)} 秒` : limited ? '动作受限，请调整方向或支点。' : sim.notice.text);
-  topPanel.hidden = overviewMode || ended || sim.topTime <= 0;
+  topPanel.hidden = !gameplay.canInput || sim.topTime <= 0;
   if (!topPanel.hidden) { topBar.max = sim.topStatus.seconds; topBar.value = sim.topTime; }
-  game.dataset.attempt = sim.completed ? 'Completed' : 'Active';
-  notice.hidden = !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
+  game.dataset.attempt = ended ? gameplay.result?.result ?? gameplay.state : stageActive ? 'Active' : 'Idle';
+  notice.hidden = gameplay.state !== 'Falling' && !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
   notice.dataset.tone = sim.completed ? 'ok' : sim.notice.level;
   const currentAngle = sim.wallAngle;
   text(angleValue, `${angle.value}°`);
@@ -637,8 +709,10 @@ function updateInterface(aim: Preview | null, fps: number): void {
     Swinging: '摆荡', RelaxedHang: '自然悬挂', Unstable: '支撑失稳', Falling: '下坠 · 可补抓', Landed: '已落地', Failed: '挑战失败' };
   game.dataset.bodyMotion = sim.bodyState;
   text(simState, overviewMode ? '全墙预览' : sim.paused ? '已暂停' : sim.bodyState === 'Failed' ? movement.Failed
-    : sim.completed ? '已完攀' : movement[sim.bodyState]);
-  text(simTime, `${(sim.completedTime ?? sim.time).toFixed(1)}s`);
+    : sim.completed ? '已完攀' : gameplay.state === 'Falling' ? '掉落' : movement[sim.bodyState]);
+  text(simTime, `${gameplay.elapsed.toFixed(1)}s`);
+  routeProgress.hidden = !stageActive && !ended;
+  text(routeProgress, `进度 ${pct(gameplay.progress)}`);
   for (const id of LIMBS) {
     const state = sim.limbs[id];
     const panel = cards[id];
@@ -682,7 +756,6 @@ function updateInterface(aim: Preview | null, fps: number): void {
 
 let preview: Preview | null = null;
 let last: number | undefined;
-let lastCompetitionTime = performance.now();
 let fps = 0;
 let uiTime = 0;
 let previewTime = 0;
@@ -698,14 +771,7 @@ function suspendTiming(): void {
   updateCharge(performance.now());
   updateInterface(preview, fps);
 }
-function updateCompetitionTime(now: number): void {
-  if (now <= lastCompetitionTime) return;
-  const expired = sim.session.expired;
-  sim.advanceCompetitionTime((now - lastCompetitionTime) / 1000);
-  lastCompetitionTime = now;
-  if (!expired && sim.session.expired) input.clearGestures();
-}
-document.addEventListener('visibilitychange', () => { updateCompetitionTime(performance.now()); suspendTiming(); });
+document.addEventListener('visibilitychange', suspendTiming);
 new ViewportManager(game, get('rotate-prompt'), (blocked) => {
   portraitBlocked = blocked;
   if (blocked && dialog.open) dialog.close();
@@ -713,12 +779,20 @@ new ViewportManager(game, get('rotate-prompt'), (blocked) => {
 }, () => renderer.resize(), [canvas, routeCanvas]);
 
 function frame(now: number): void {
-  updateCompetitionTime(now);
   const elapsed = (now - (last ?? now)) / 1000;
   last = now;
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
-  if (gameplayAllowed()) clock.advance(elapsed, (seconds) => { input.prepare(now); sim.step(seconds); input.step(); });
+  if (!portraitBlocked && !dialog.open && !['RouteSelection', 'RoutePreview', 'Result'].includes(gameplay.state)) {
+    clock.advance(elapsed, (seconds) => {
+      const inputBefore = gameplayAllowed();
+      if (inputBefore) input.prepare(now);
+      gameplay.step(seconds);
+      if (inputBefore && gameplayAllowed()) input.step();
+      else if (inputBefore) input.clearGestures();
+    });
+    reflectGameplay();
+  }
   const playing = gameplayAllowed() && sim.canOperate && sim.phase !== 'Ground' && sim.bodyState !== 'Landed';
   const match = sim.dynamic?.matchStatus;
   matchButton.hidden = !playing || !match?.available;
@@ -740,11 +814,12 @@ function frame(now: number): void {
   }
   const view = devMode ? { ...Object.fromEntries(Object.entries(overlays).map(([key, node]) => [key, node.checked])), ids: true } as Overlays
     : { bones: false, targets: !!preview, com: false, gravity: false, mass: false, contacts: false, range: false };
-  if (!canvas.hidden) {
+  const showStage = gameplay.state !== 'RouteSelection' && gameplay.state !== 'Result';
+  if (showStage && !canvas.hidden) {
     renderer.track(sim, elapsed, false, input.selectedTarget, preview);
     renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget);
   }
-  else if (!portraitBlocked && !dialog.open) routePreview?.render();
+  else if (overviewMode && !portraitBlocked && !dialog.open) routePreview?.render();
   updateCharge(now);
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
   requestAnimationFrame(frame);
@@ -752,6 +827,7 @@ function frame(now: number): void {
 
 updateInterface(preview, fps);
 reflectDevMode();
+if (requestedRoute && gameplay.select()) reflectGameplay();
 showRouteSurface();
 void mountRoutePreview();
 requestAnimationFrame(frame);

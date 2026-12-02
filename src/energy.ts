@@ -60,11 +60,12 @@ export function configureEnergy(state: LimbEnergy, stamina: number, fatigue: num
 }
 
 // Fatigue accrues from paid effort only. A new ceiling can truncate remaining stamina for free.
-export function spend(state: LimbEnergy, amount: number): void {
-  if (!Number.isFinite(amount)) return;
+export function spend(state: LimbEnergy, amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
   const paid = clamp(amount, 0, state.stamina);
   configureEnergy(state, state.stamina - (amount < 0 ? amount : paid),
     state.accumulatedFatigue + paid * ENERGY.fatigueConversion);
+  return paid;
 }
 
 export class ChallengeSession {
@@ -109,21 +110,25 @@ type ActionCharge = { kind: ActionEnergyCost; points: number; shares: LimbMap<nu
 
 export class ActionEnergy {
   private pending: ActionCharge[] = [];
+  totalSpent = 0;
+  multiplier = 1;
   last: (ActionCharge & { paid: LimbMap<number> }) | null = null;
 
-  add(kind: ActionEnergyCost, points: number, shares: Partial<LimbMap<number>>): void {
+  add(kind: ActionEnergyCost, points: number, shares: Partial<LimbMap<number>>, multiplier = this.multiplier): void {
     const weights = limbMap((id) => Math.max(0, shares[id] ?? 0));
     const total = LIMBS.reduce((sum, id) => sum + weights[id], 0);
     if (!Number.isFinite(points) || points <= 0 || !Number.isFinite(total) || total <= 0) return;
-    this.pending.push({ kind, points, shares: limbMap((id) => weights[id] / total) });
+    this.pending.push({ kind, points: points * multiplier, shares: limbMap((id) => weights[id] / total) });
   }
-  limb(kind: ActionEnergyCost, id: Limb, points: number): void { this.add(kind, points, { [id]: 1 }); }
+  limb(kind: ActionEnergyCost, id: Limb, points: number, multiplier = this.multiplier): void {
+    this.add(kind, points, { [id]: 1 }, multiplier);
+  }
   flush(limbs: LimbMap<LimbEnergy>): boolean {
     if (!this.pending.length) return false;
     for (const action of this.pending) {
       const paid = limbMap((id) => {
         const amount = Math.min(limbs[id].stamina, action.points * action.shares[id]);
-        if (amount > 0) spend(limbs[id], amount);
+        if (amount > 0) this.totalSpent += spend(limbs[id], amount);
         return amount;
       });
       this.last = { ...action, paid };
@@ -131,7 +136,7 @@ export class ActionEnergy {
     this.pending.length = 0;
     return true;
   }
-  reset(): void { this.pending.length = 0; this.last = null; }
+  reset(): void { this.pending.length = 0; this.last = null; this.totalSpent = 0; }
 }
 
 export function staticCost(limb: Limb, distance: number, charge?: number, adjusting = false) {

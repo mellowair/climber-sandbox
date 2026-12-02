@@ -10,10 +10,11 @@ export const CONTACT_MANAGEMENT = {
 export type OccupiedContact = {
   limb: Limb; contact: Contact; footprint: ContactFootprint; fit: number; mode: string;
 };
-export type ContactConflict = 'occupied' | 'capacity' | 'geometry' | 'region' | 'limb' | 'invalid';
+export type ContactConflict = 'occupied' | 'capacity' | 'geometry' | 'region' | 'limb' | 'invalid' | 'route';
 export const contactConflictText: Record<ContactConflict, string> = {
   occupied: '接触占用重叠', capacity: '岩点接触容量已满', geometry: '手脚尺寸与接触面不适配',
   region: '有效接触区放不下当前接触', limb: '肢体末端发生碰撞或无法退让', invalid: '岩点不支持该接触',
+  route: '该接触不符合当前线路规则',
 };
 export type ContactDecision = { kind: 'attach' | 'match'; peer?: Limb; partial?: Contact } | { kind: 'swap'; replaced: Limb; reason: 'occupied' | 'capacity' }
   | { kind: 'blocked'; reason: ContactConflict };

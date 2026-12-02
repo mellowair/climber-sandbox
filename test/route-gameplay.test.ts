@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CLOCK, ENERGY, POSE_STAGE } from '../src/config.ts';
+import { panelContact, wallPoint } from '../src/holds.ts';
+import { distance, length, scale, sub, unit, v } from '../src/math.ts';
+import type { Vec2 } from '../src/math.ts';
+import { LIMBS } from '../src/model.ts';
+import type { Limb, PlayerIntent, RouteStyle } from '../src/model.ts';
+import { defineRoute, FOLDED_ROUTE, routeRules, ROUTES, ROUTE_STYLES } from '../src/route-data.ts';
+import { RouteGameplay } from '../src/route-gameplay.ts';
+import { routeLandmarks, routeVertices } from '../src/route-geometry.ts';
+import { RouteHistory } from '../src/route-results.ts';
+import { Simulation } from '../src/simulation.ts';
+
+const step = 1 / CLOCK.stepsPerSecond;
+type Move = readonly [limb: Limb, holdId: string, spot?: Vec2];
+const approach: readonly Move[] = [['rightHand', 'C02'], ['leftFoot', 'V01'], ['rightFoot', 'J02']];
+const traverse: readonly Move[] = [
+  ['leftHand', 'H01'], ['rightFoot', 'C02'], ['leftHand', 'M01'], ['leftFoot', 'H01'],
+  ['leftHand', 'P02'], ['rightHand', 'S02'], ['rightFoot', 'E01'], ['leftFoot', 'M01'],
+];
+
+function session(route = FOLDED_ROUTE) {
+  const sim = new Simulation(route);
+  const history = new RouteHistory();
+  const gameplay = new RouteGameplay(sim, route, history);
+  return { sim, history, gameplay };
+}
+
+function start(gameplay: RouteGameplay) {
+  assert.equal(gameplay.state, 'RouteSelection');
+  assert.ok(gameplay.select());
+  assert.equal(gameplay.state, 'RoutePreview');
+  assert.ok(gameplay.start());
+  assert.equal(gameplay.state, 'Ready');
+  gameplay.step(step);
+  assert.equal(gameplay.state, 'Climbing');
+}
+
+function tick(gameplay: RouteGameplay) {
+  gameplay.step(step);
+  const pose = gameplay.sim.checkCurrentPose();
+  assert.ok(pose.feasible, pose.reason ?? undefined);
+  assert.ok(pose.boneError <= POSE_STAGE.boneTolerance);
+  assert.ok(Math.max(0, ...Object.values(pose.contactErrors)) <= POSE_STAGE.contactTolerance);
+}
+
+function staticMove(gameplay: RouteGameplay, [limb, holdId, spot]: Move) {
+  const { sim } = gameplay;
+  const volume = sim.holdVolumes.find(({ id }) => id === holdId)!;
+  const patch = volume.hold.contactPatches![limb.endsWith('Hand') ? 'hand' : 'foot'][0];
+  const target = wallPoint(volume.hold, spot ?? patch.center);
+  assert.equal(gameplay.canInput, true);
+  assert.ok(sim.beginStatic(limb));
+  for (let i = 0; i < 90; i++) {
+    const panel = sim.inputPanel(limb)!;
+    const current = panel.local(sim.rig.limbs[limb].end);
+    const delta = v(target.x - current.x, volume.panel!.start + target.y - panel.start - current.y);
+    const error = length(delta);
+    if (sim.staticPreview()?.possibleContact?.hold.id === holdId && error < .021) break;
+    sim.aimStatic(scale(unit(delta, v()), Math.max(.20, Math.min(1, error * 7))));
+    tick(gameplay);
+  }
+  sim.endStatic();
+  for (let i = 0; i < 15 && sim.staticLimb; i++) tick(gameplay);
+  assert.equal(sim.limbs[limb].contact?.hold.id, holdId, sim.notice.text);
+}
+
+function edgeDynoIntent(sim: Simulation): PlayerIntent {
+  const volume = sim.holdVolumes.find(({ id }) => id === 'E01')!;
+  const limb = 'rightHand';
+  const contact = panelContact(volume, wallPoint(volume.hold, volume.hold.contactPatches!.hand[0].center), limb)!;
+  const direction = unit(sub(contact.point, sim.rig.limbs[limb].end));
+  return { limb, mode: 'DynamicMove', force: 1, charge: 1, direction, adjust: false,
+    target: { holdId: volume.id, point: contact.point } };
+}
+
+function dynoToEdge(gameplay: RouteGameplay) {
+  const { sim } = gameplay;
+  assert.ok(sim.execute(edgeDynoIntent(sim)), sim.notice.text);
+  for (let i = 0; i < 75 && sim.dynamic!.busy; i++) tick(gameplay);
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'E01', sim.notice.text);
+}
+
+test('one published route supplies the same wall, hold and landmark geometry to preview and climb', () => {
+  const { sim, history, gameplay } = session();
+  assert.deepEqual(ROUTES.map(({ id }) => id), [FOLDED_ROUTE.id]);
+  assert.deepEqual(sim.wallPanels.map(({ segment }) => segment.angle), [-12, 0, 15, 45, 90]);
+  assert.equal(sim.holdVolumes.length, 12);
+  const volume = sim.holdVolumes.find(({ hold }) => hold.type === 'Volume')!;
+  assert.equal(volume.id, 'V01');
+  assert.ok(volume.worldMax.z > volume.worldMin.z);
+  const marks = routeLandmarks(sim.wall);
+  assert.deepEqual(FOLDED_ROUTE.startHoldIds.map((id) => marks.get(id)), ['start', 'start', 'start', 'start']);
+  assert.equal(marks.get(FOLDED_ROUTE.top.holdId), 'finish');
+  assert.ok(gameplay.select());
+  const previewWall = sim.wallPanels, previewHolds = sim.holdVolumes;
+  const previewFrame = routeVertices(previewWall, previewHolds, sim.wall);
+  for (let i = 0; i < 90; i++) gameplay.step(step);
+  assert.equal(sim.time, 0);
+  assert.equal(sim.energyConsumed, 0);
+  assert.equal(history.attempts(FOLDED_ROUTE.id), 0);
+  assert.ok(gameplay.start());
+  gameplay.step(step);
+  assert.equal(gameplay.state, 'Climbing');
+  assert.equal(sim.wallPanels, previewWall);
+  assert.equal(sim.holdVolumes, previewHolds);
+  assert.deepEqual(routeVertices(sim.wallPanels, sim.holdVolumes, sim.wall), previewFrame);
+  assert.deepEqual(LIMBS.map((limb) => sim.limbs[limb].contact?.hold.id), LIMBS.map((limb) => FOLDED_ROUTE.initialContacts[limb].holdId));
+});
+
+test('live Folded attempt climbs five facets with static moves and a Dyno, then stores one confirmed TOP', () => {
+  const { sim, history, gameplay } = session();
+  const events: string[] = [];
+  sim.events.subscribe(({ type }) => events.push(type));
+  start(gameplay);
+  assert.equal(gameplay.progress, 0);
+  for (const move of approach) staticMove(gameplay, move);
+  assert.ok(gameplay.progress > 0);
+  dynoToEdge(gameplay);
+  for (const move of traverse) staticMove(gameplay, move);
+  staticMove(gameplay, ['rightHand', 'R03', v(.075)]);
+  assert.equal(sim.completed, false);
+  assert.ok(gameplay.progress < 1);
+  staticMove(gameplay, ['leftHand', 'R03', v(-.11)]);
+  assert.ok(distance(sim.limbs.rightHand.point, sim.limbs.leftHand.point) > .12);
+  assert.equal(gameplay.state, 'Climbing', 'stable two-hand control still has to accumulate');
+  for (let i = 0; i < 55 && gameplay.state === 'Climbing'; i++) tick(gameplay);
+  assert.equal(gameplay.state, 'Completed', sim.topStatus.reason);
+  const result = gameplay.result!;
+  assert.equal(result.routeId, FOLDED_ROUTE.id);
+  assert.equal(result.attemptNumber, 1);
+  assert.equal(result.result, 'Completed');
+  assert.equal(result.completionTime, sim.completedTime);
+  assert.equal(result.highestProgress, 1);
+  assert.equal(result.dynoCount, 1);
+  assert.equal(result.fallCount, 0);
+  assert.ok(result.energyConsumed > 0 && Object.values(result.remainingEnergy).some((value) => value < ENERGY.max));
+  for (let i = 0; i < 65; i++) gameplay.step(step);
+  assert.equal(gameplay.state, 'Result');
+  assert.equal(gameplay.canInput, false);
+  assert.equal(sim.time, result.completionTime);
+  assert.equal(sim.energyConsumed, result.energyConsumed);
+  assert.equal(events.filter((type) => type === 'finish').length, 1);
+  assert.deepEqual(history.history(FOLDED_ROUTE.id), [result]);
+  assert.deepEqual(history.best(FOLDED_ROUTE.id), result);
+});
+
+test('five retries rebuild hands, feet, stamina and motion after genuine failed falls', () => {
+  const { sim, history, gameplay } = session();
+  const events: string[] = [];
+  sim.events.subscribe(({ type }) => events.push(type));
+  start(gameplay);
+  const startAnchors = sim.anchors();
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    assert.equal(gameplay.state, 'Climbing');
+    assert.equal(gameplay.elapsed, 0);
+    assert.equal(gameplay.progress, 0);
+    assert.deepEqual(sim.anchors(), startAnchors);
+    assert.ok(LIMBS.every((limb) => sim.limbs[limb].stamina === ENERGY.max && sim.limbs[limb].accumulatedFatigue === 0));
+    assert.equal(sim.dynamic!.matchStatus.pending, false);
+    assert.equal(sim.dynamic!.swingStatus.capture, null);
+    assert.equal(length(sim.dynamic!.velocity), 0);
+    assert.equal(sim.lastDynamicCollision, null);
+    if (attempt === 1) {
+      for (const move of approach) staticMove(gameplay, move);
+      dynoToEdge(gameplay);
+      assert.ok(sim.dynamic!.swingStatus.capture);
+    } else staticMove(gameplay, approach[0]);
+    const progress = gameplay.progress;
+    assert.ok(progress > 0 && progress < 1);
+    sim.setLimbEnergy('rightHand', 63, 12);
+    for (const limb of ['leftFoot', 'rightFoot', 'leftHand', 'rightHand'] as const) {
+      if (sim.limbs[limb].contact) assert.ok(sim.release(limb), sim.notice.text);
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < 140 && gameplay.state !== 'Result'; i++) {
+      gameplay.step(step);
+      if (gameplay.state !== 'Climbing') seen.add(gameplay.state);
+      if (gameplay.state === 'Falling') assert.equal(gameplay.canInput, false);
+    }
+    assert.deepEqual([...seen], ['Falling', 'Failed', 'Result']);
+    assert.equal(gameplay.result?.attemptNumber, attempt);
+    assert.equal(gameplay.result?.result, 'Failed');
+    assert.equal(gameplay.result?.completionTime, null);
+    assert.equal(gameplay.result?.highestProgress, progress);
+    assert.equal(gameplay.result?.fallCount, 1);
+    assert.ok(gameplay.result?.failureReason && gameplay.result.elapsedTime > 0);
+    assert.ok(LIMBS.every((limb) => sim.limbs[limb].contact === null));
+    assert.equal(history.history(FOLDED_ROUTE.id).length, attempt);
+    if (attempt < 6) {
+      assert.ok(gameplay.retry());
+      assert.equal(gameplay.state, 'Retry');
+      gameplay.step(step);
+      assert.equal(gameplay.state, 'Ready');
+      gameplay.step(step);
+    }
+  }
+  assert.equal(events.filter((type) => type === 'fall').length, 6);
+  assert.equal(events.filter((type) => type === 'land').length, 6);
+  assert.equal(events.filter((type) => type === 'finish').length, 0);
+  assert.equal(history.best(FOLDED_ROUTE.id), null);
+});
+
+test('all four styles preserve the same wall and apply their own stamina rules', () => {
+  const spending = new Map<RouteStyle, number>();
+  for (const style of Object.keys(ROUTE_STYLES) as RouteStyle[]) {
+    const route = defineRoute({ ...FOLDED_ROUTE, style });
+    const { sim, gameplay } = session(route);
+    start(gameplay);
+    assert.deepEqual(sim.wallPanels.map(({ segment }) => segment.angle), [-12, 0, 15, 45, 90]);
+    assert.deepEqual(routeRules(sim.wall), ROUTE_STYLES[style].defaults);
+    staticMove(gameplay, approach[0]);
+    spending.set(style, sim.energyConsumed);
+  }
+  assert.ok(spending.get('Power')! > spending.get('Mixed')!);
+  assert.ok(spending.get('Balance')! < spending.get('Mixed')!);
+  assert.equal(routeRules(defineRoute({ ...FOLDED_ROUTE, style: 'DynamicCoordination' })).minimumDynos, 1);
+  assert.equal(routeRules(defineRoute({ ...FOLDED_ROUTE, style: 'Balance', rules: { minimumContactQuality: { foot: .22 } } })).minimumContactQuality.foot, .22);
+});
+
+test('authored strength and per-hold rules affect real route input and contacts', () => {
+  const strongRoute = defineRoute({ ...FOLDED_ROUTE, style: 'Power', rules: { minimumStrength: 75 } });
+  const strong = session(strongRoute);
+  start(strong.gameplay);
+  assert.equal(strong.sim.beginStatic('rightHand'), false);
+  assert.match(strong.sim.notice.text, /75/);
+
+  const narrowRoute = defineRoute({ ...FOLDED_ROUTE, holdRules: { C02: { minimumContactQuality: { hand: 1 } } } });
+  const normal = session();
+  const narrow = session(narrowRoute);
+  start(normal.gameplay);
+  start(narrow.gameplay);
+  const edge = normal.sim.holdVolumes.find(({ id }) => id === 'C02')!;
+  const patch = edge.hold.contactPatches!.hand[0];
+  const ordinary = [.45, .6, .74, .85]
+    .map((fraction) => wallPoint(edge.hold, v(patch.center.x + fraction * patch.radius.x, patch.center.y)))
+    .map((point) => panelContact(edge, point, 'rightHand'))
+    .find((sample) => sample && sample.quality < .999 && normal.sim.contactDecision('rightHand', sample, false).kind !== 'blocked');
+  assert.ok(ordinary, 'selected contact is usable by the unrestricted route');
+  assert.deepEqual(narrow.sim.contactDecision('rightHand', ordinary, false), { kind: 'blocked', reason: 'route' });
+  const noDynos = session(defineRoute({ ...FOLDED_ROUTE, holdRules: { E01: { allowDyno: false } } }));
+  start(noDynos.gameplay);
+  for (const move of approach) staticMove(noDynos.gameplay, move);
+  const anchors = noDynos.sim.anchors();
+  assert.equal(noDynos.sim.execute(edgeDynoIntent(noDynos.sim)), false);
+  assert.match(noDynos.sim.notice.text, /不允许动态爆发/);
+  assert.deepEqual(noDynos.sim.anchors(), anchors);
+});
+
+test('a minimum Dyno requirement prevents static-only TOP even after standing two legal grips', () => {
+  const route = defineRoute({ ...FOLDED_ROUTE, rules: { minimumDynos: 1 } });
+  const { gameplay, sim } = session(route);
+  start(gameplay);
+  for (const move of approach) staticMove(gameplay, move);
+  staticMove(gameplay, ['rightHand', 'E01']);
+  for (const move of traverse) staticMove(gameplay, move);
+  staticMove(gameplay, ['leftHand', 'R03', v(-.11)]);
+  staticMove(gameplay, ['rightHand', 'R03', v(.075)]);
+  for (let i = 0; i < 55; i++) tick(gameplay);
+  assert.equal(sim.limbs.leftHand.contact?.hold.id, 'R03');
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'R03');
+  assert.equal(sim.completed, false);
+  assert.equal(gameplay.state, 'Climbing');
+  assert.match(sim.topStatus.reason, /至少 1 次有支撑发力的 Dyno/);
+});
+
+test('a route time limit stops gameplay input while the real fall continues to settlement', () => {
+  const route = defineRoute({ ...FOLDED_ROUTE, rules: { timeLimitSeconds: .14 } });
+  const { gameplay, sim } = session(route);
+  start(gameplay);
+  const events: string[] = [];
+  sim.events.subscribe(({ type }) => events.push(type));
+  for (let i = 0; i < 9 && gameplay.state === 'Climbing'; i++) gameplay.step(step);
+  assert.equal(gameplay.state, 'Falling');
+  assert.equal(gameplay.canInput, false);
+  const elapsed = gameplay.elapsed;
+  assert.equal(sim.posture.contacts.length, 0);
+  for (let i = 0; i < 140 && gameplay.state !== 'Result'; i++) gameplay.step(step);
+  assert.equal(gameplay.state, 'Result');
+  assert.equal(gameplay.result?.failureReason, '达到线路时间上限');
+  assert.equal(gameplay.result?.elapsedTime, elapsed);
+  assert.equal(gameplay.result?.fallCount, 1);
+  assert.equal(events.filter((type) => type === 'fall').length, 1);
+  assert.equal(events.filter((type) => type === 'land').length, 1);
+});
