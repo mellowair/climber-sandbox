@@ -36,6 +36,7 @@ import { FOLDED_ROUTE, ROUTES, ROUTE_STYLES } from './route-data.ts';
 import { RouteGameplay } from './route-gameplay.ts';
 import { RouteHistory } from './route-results.ts';
 import type { RouteResult } from './route-results.ts';
+import { reachSnapshot } from './reach-inspection.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
@@ -152,6 +153,16 @@ const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
 const debugLimb = get<HTMLSelectElement>('debug-limb');
 const debugNote = get('debug-action-note');
+const reachLevels = get('reach-levels');
+get('reach-export').addEventListener('click', () => {
+  const data = reachSnapshot(sim, input.selected, input.selectedTarget, input.heading, input.direction, renderer.view);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `climber-${data.route}-reach-${new Date().toISOString().replaceAll(':', '-')}.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   avoidance: get<HTMLInputElement>('draw-avoidance'),
@@ -673,7 +684,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
   text(gestureHint, input.waitNeutral ? '摇杆回中后再移动' : input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲`
-    : input.dynamicReady ? '松手爆发' : input.charging ? '松手移动' : '点选肢体后推摇杆');
+    : input.dynamicReady ? '松手爆发' : input.charging ? aim?.cooperation ? '松手协同发力' : '松手移动' : '点选肢体后推摇杆');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
@@ -683,7 +694,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
   text(holdValue, aim?.obstacle?.holdId ?? input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
   const action = sim.actionState;
-  const modeLabel = input.charging ? (input.dynamicReady ? '爆发就绪' : '静态蓄力') : actionNames[action];
+  const modeLabel = input.charging ? (input.dynamicReady ? '爆发就绪' : aim?.cooperation ? '协同发力' : '静态蓄力')
+    : action === 'ChargedStaticExecuting' && sim.reachLevels?.cooperation ? '协同发力' : actionNames[action];
   game.dataset.chargeState = input.dynamicReady ? 'DynamicReady' : input.charging ? 'Charging' : 'Idle';
   text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : modeLabel);
   liveMove.setAttribute('aria-hidden', String(overviewMode || (!input.activeLimb && action !== 'FreeLimb')));
@@ -741,6 +753,18 @@ function updateInterface(aim: Preview | null, fps: number): void {
     const match = sim.dynamic?.matchStatus;
     const capture = swing?.capture;
     const coords = (p?: Vec3) => p ? [p.x, p.y, p.z].map((value) => value.toFixed(2)).join(', ') : '—';
+    const reach = sim.reachDebug;
+    const levels = sim.reachLevels;
+    const drive = aim?.cooperation ?? levels?.cooperation;
+    const roots = LIMBS.map((id) => `${LIMB_LABELS[id]} ${coords(sim.rig.limbs[id].root)}`).join(' · ');
+    text(reachLevels, [
+      `等级 ${levels?.allowed ?? '—'}  ·  固定支撑 ${levels?.fixed ?? '—'}  ·  执行 ${levels?.result ?? (reach ? '可行或待确认' : '—')}`,
+      `肩/髋世界坐标 m  ${roots}`,
+      `目标 ${coords(reach?.goal)} m  ·  实际距离 ${reach?.distance.toFixed(3) ?? '—'} m  ·  实际最大骨长 ${reach?.maximum.toFixed(3) ?? '—'} m`,
+      drive ? `发力脚 ${drive.feet.map(({ limb }) => LIMB_LABELS[limb]).join('、')} · 输出 ${pct(drive.output)} · 主动脱脚 ${levels?.released ? LIMB_LABELS[levels.released] : '—'} · 抓点间隙 ${levels?.captureGap?.toFixed(3) ?? '—'} m`
+        : `协同发力  ${levels?.pushFailure ?? '—'}`,
+      '浅蓝为固定肩髋截面，金色为调整后姿态截面和候选轨迹。',
+    ].join('\n'));
     text(dynoMetrics, [
       `重心速度 抓前 ${coords(capture?.before)} · 抓后 ${coords(capture?.after)} m/s · 末端 ${coords(capture?.endpointVelocity)} m/s`,
       `抓点 ${coords(capture?.point)} m · 力臂 ${coords(capture?.lever)} m · 冲击 ${capture?.impact.toFixed(1) ?? '—'} / 缓冲能力 ${capture?.capacity.toFixed(1) ?? '—'} N`,
@@ -798,6 +822,7 @@ function frame(now: number): void {
   matchButton.hidden = !playing || !match?.available;
   if (!matchButton.hidden) matchButton.style.setProperty('--match-progress', String(Math.min(1, (match?.remaining ?? 0) / .60)));
   strain.step(sim, elapsed, playing || dialog.open && sim.phase === 'Climbing');
+  if (strain.takeRecovery() && playing) sim.events.emit({ type: 'recovery', point: sim.rig.centerOfMass });
   const visual = strainIntensity.valueAsNumber / 100;
   vignette.hidden = !playing || visual === 0;
   const amplitude = reducedMotion.matches ? visual * .65 : visual;

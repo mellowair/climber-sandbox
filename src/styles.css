@@ -431,6 +431,7 @@ th { color: #d3d8b5; background: #2a4237; }
 .feedback-settings label { display: block; }
 .dyno-debug { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; min-width: 0; font-size: 12px; }
 .dyno-debug output { grid-column: 1 / -1; white-space: pre-line; overflow-wrap: anywhere; }
+.reach-levels { white-space: pre-line; overflow-wrap: anywhere; font: 11px/1.55 var(--mono); color: var(--muted); }
 
 .arena { position: relative; }
 .shell[data-gameplay='RouteSelection'] .arena > :not(.route-selection) { display: none; }

@@ -21,7 +21,7 @@ import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
 import { panelSurfaces, reachPathPoint, routeLandmarks, routePad, routeVertices } from './route-geometry.ts';
 import type { HoldVolume, RouteLandmark, Surface } from './route-geometry.ts';
-import { nearestPanel } from './wall-segments.ts';
+import { nearestPanel, reachSectionRadius } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 
 const OUTLINE = '#26383a';
@@ -368,7 +368,9 @@ export class Renderer {
     const moving = this.visualMotion.update(sim.limbs, sim.rig.limbs, now);
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 760
       : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
-    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z].join('|');
+    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview,
+      !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z, view.range && sim.reachLevels?.result,
+      view.range && sim.reachDebug?.goal.x, view.range && sim.reachDebug?.goal.y, view.range && sim.reachDebug?.goal.z].join('|');
     if (!this.impulses.length && !this.actor.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
@@ -526,13 +528,31 @@ export class Renderer {
       pixelRect(ctx, p.x, p.y, 1, 1, '#fff4cc');
     }
     if (aim && this.camera.mode === 'follow' && sim.canOperate) this.drawAim(aim, selected, view);
-    else if (view.bones && view.range) {
+    else if (view.range) {
       const { root, maxReach, end } = sim.rig.limbs[selected];
-      const radius = Math.sqrt(Math.max(0, maxReach ** 2 - (root.z - end.z) ** 2)) * this.scale;
+      const reach = sim.reachDebug?.limb === selected ? sim.reachDebug : null;
+      const targetPoint = reach?.goal ?? end;
+      const marked = reach && sim.lastReachInput?.limb === selected ? sim.lastReachInput.target : undefined;
+      const panel = sim.holdVolumes.find(({ id }) => id === marked?.holdId)?.panel ?? sim.panelAt(targetPoint);
       ctx.save();
       ctx.setLineDash([3, 4]);
-      ctx.strokeStyle = '#41685e';
-      this.rangeRing(root, end, radius / this.scale, sim.panelAt(end));
+      ctx.strokeStyle = '#95c4cf';
+      this.rangeRing(root, targetPoint, reachSectionRadius(root, targetPoint, maxReach, panel), panel);
+      const planned = reach && sim.reachLevels?.root;
+      if (planned) {
+        ctx.strokeStyle = sim.reachLevels?.cooperation ? '#f5c378' : '#b2e4cf';
+        this.rangeRing(planned, targetPoint, reachSectionRadius(planned, targetPoint, maxReach, panel), panel);
+      }
+      if (reach && sim.reachLevels?.path) {
+        ctx.strokeStyle = '#f2bb72';
+        ctx.beginPath();
+        sim.reachLevels.path.forEach((item, i) => {
+          const p = this.project(item);
+          if (i) ctx.lineTo(p.x, p.y);
+          else ctx.moveTo(p.x, p.y);
+        });
+        ctx.stroke();
+      }
       ctx.restore();
     }
     if (view.mass) for (const part of sim.rig.massPoints) {
@@ -782,7 +802,7 @@ export class Renderer {
       ctx.beginPath();
       ctx.moveTo(origin.x, origin.y);
       for (let i = 1; i <= 16; i++) {
-        const point = this.project(aim.path?.[i] ?? reachPathPoint(aim.origin, aim.target, i / 16, aim.adjusting ?? false, aim.normal, aim.lipClearance));
+        const point = this.project(aim.path?.[i] ?? reachPathPoint(aim.origin, aim.target, i / 16, aim.adjusting ?? false, aim.normal, aim.lipClearance, aim.via));
         ctx.lineTo(point.x, point.y);
       }
       ctx.stroke();

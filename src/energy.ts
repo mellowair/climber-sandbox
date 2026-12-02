@@ -105,7 +105,7 @@ export class ChallengeSession {
   }
 }
 
-export type ActionEnergyCost = 'adjust' | 'direct' | 'match' | 'swap' | 'static' | 'wideFoot' | 'dynamic' | 'catch';
+export type ActionEnergyCost = 'adjust' | 'direct' | 'match' | 'swap' | 'static' | 'wideFoot' | 'dynamic' | 'catch' | 'cooperate';
 type ActionCharge = { kind: ActionEnergyCost; points: number; shares: LimbMap<number> };
 
 export class ActionEnergy {

@@ -4,6 +4,11 @@ import type { Hold, RouteData, WallSegment } from './model.ts';
 
 export type SegmentFrame = ReturnType<typeof makeFrame>;
 
+export function reachSectionRadius(root: Vec3, point: Vec3, length: number, panel?: SegmentFrame): number {
+  const depth = dot(sub(root, point), panel?.normal ?? v(0, 0, 1));
+  return Math.sqrt(Math.max(0, length ** 2 - depth ** 2));
+}
+
 function makeFrame(segment: WallSegment, origin: Vec3, start: number, holds: readonly Hold[]) {
   const a = rad(segment.angle);
   const h = rad(segment.yaw ?? 0);

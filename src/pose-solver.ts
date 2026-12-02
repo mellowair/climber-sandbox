@@ -196,8 +196,8 @@ export function solvePose(input: PoseRequest): PoseResult {
       for (const directionOffset of radius ? dirs : [v()]) {
         for (const dz of radius ? offsets(radius * .65) : offsets(POSE.searchDepth)) {
           const pelvis = add(preferred.pelvis, add(scale(directionOffset, radius), v(0, 0, dz)));
-          tryPose(boundedPose({ pelvis, lean: preferred.lean + rad(variant), pitch: preferred.pitch }, bounds));
-          if (variant) tryPose(boundedPose({ pelvis, lean: preferred.lean, pitch: preferred.pitch + rad(variant) }, bounds));
+          tryPose(boundedPose({ ...preferred, pelvis, lean: preferred.lean + rad(variant) }, bounds));
+          if (variant) tryPose(boundedPose({ ...preferred, pelvis, pitch: preferred.pitch + rad(variant) }, bounds));
         }
       }
     }

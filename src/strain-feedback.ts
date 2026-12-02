@@ -19,11 +19,20 @@ export class StrainFeedback {
   breath = 0;
   tremor = limbMap(() => 0);
   torso = 0;
+  private tense = false;
+  private recovered = false;
   get breathing() { return this.breath > .72 ? '喘息' : this.breath > .32 ? '持续发力' : this.breath > .07 ? '平稳' : '休息'; }
 
   reset(): void {
     this.core = this.fatigue = this.tension = this.vignette = this.breath = this.torso = 0;
     this.tremor = limbMap(() => 0);
+    this.tense = this.recovered = false;
+  }
+
+  takeRecovery(): boolean {
+    const result = this.recovered;
+    this.recovered = false;
+    return result;
   }
 
   step(sim: Simulation, seconds: number, active: boolean): void {
@@ -50,6 +59,12 @@ export class StrainFeedback {
     this.tension = tension;
     this.vignette = smooth(this.vignette, C.maxVignette * Math.max(level, .67 * fatigue, .92 * tension));
     this.breath = smooth(this.breath, active ? Math.max(level, .75 * fatigue, .55 * ramp(peak, .48, 1.35), .8 * tension) : 0);
+    if (!active) this.tense = this.recovered = false;
+    else if (this.breath >= .42) this.tense = true;
+    else if (this.tense && this.breath <= .21) {
+      this.tense = false;
+      this.recovered = true;
+    }
     this.torso = smooth(this.torso, Math.max(level, tension));
     for (const id of LIMBS) {
       const load = support?.limbs[id];

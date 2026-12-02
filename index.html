@@ -21,7 +21,7 @@
         <div class="hud-buttons"><label class="master-volume"><span>音量</span><input id="master-volume" aria-label="主音量" type="range" min="0" max="100" value="66"></label><button id="sound-toggle" type="button" aria-pressed="false">静音</button><button id="fullscreen-toggle" type="button" aria-pressed="false" hidden>全屏</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button>
         <details class="feedback-settings"><summary>反馈</summary><div>
           <label>视觉强度 <input id="strain-intensity" aria-label="视觉负荷反馈强度" type="range" min="0" max="100" value="100"></label>
-          <label><input id="breathing-toggle" type="checkbox" checked> 呼吸音效</label>
+          <label><input id="breathing-toggle" type="checkbox" checked> 人物呼吸与发力声</label>
         </div></details></div>
       </div>
     </header>
@@ -199,7 +199,9 @@
         </div>
       </details>
       <details class="profile">
-        <summary>指定三维目标</summary>
+        <summary>可达等级与姿态存档</summary>
+        <p id="reach-levels" class="reach-levels" aria-live="off"></p>
+        <div class="form-actions"><button id="reach-export" type="button">保存当前姿态 JSON</button></div>
         <div class="reach-settings fields">
           <label>X · m<input id="reach-x" type="number" step="0.01" value="-0.28"></label><label>Y · m<input id="reach-y" type="number" step="0.01" value="0.60"></label><label>Z · m<input id="reach-z" type="number" step="0.01" min="0" value="0.19"></label>
           <button type="button" data-debug-reach="free">移至自由点</button><button type="button" data-debug-reach="grip">尝试接触岩点</button>

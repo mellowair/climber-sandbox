@@ -11,6 +11,10 @@ import { RouteGameplay } from '../src/route-gameplay.ts';
 import { routeLandmarks, routeVertices } from '../src/route-geometry.ts';
 import { RouteHistory } from '../src/route-results.ts';
 import { Simulation } from '../src/simulation.ts';
+import { pickVisibleHold, visibleFaces } from '../src/climb-visibility.ts';
+import { WallProjection } from '../src/wall-projection.ts';
+import { reachSnapshot } from '../src/reach-inspection.ts';
+import type { ClimbEvent } from '../src/climb-events.ts';
 
 const step = 1 / CLOCK.stepsPerSecond;
 type Move = readonly [limb: Limb, holdId: string, spot?: Vec2];
@@ -19,6 +23,7 @@ const traverse: readonly Move[] = [
   ['leftHand', 'H01'], ['rightFoot', 'C02'], ['leftHand', 'M01'], ['leftFoot', 'H01'],
   ['leftHand', 'P02'], ['rightHand', 'S02'], ['rightFoot', 'E01'], ['leftFoot', 'M01'],
 ];
+const steepApproach: readonly Move[] = [...approach, ['rightHand', 'E01'], ...traverse.slice(0, 3)];
 
 function session(route = FOLDED_ROUTE) {
   const sim = new Simulation(route);
@@ -81,6 +86,76 @@ function dynoToEdge(gameplay: RouteGameplay) {
   for (let i = 0; i < 75 && sim.dynamic!.busy; i++) tick(gameplay);
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'E01', sim.notice.text);
 }
+
+function markedCommand(sim: Simulation, limb: Limb, id: string, charge: number) {
+  const projection = new WallProjection(0, sim.wall.camera);
+  const faces = visibleFaces(projection, sim.wallPanels, sim.holdVolumes);
+  const rock = sim.holdVolumes.find(({ id: holdId }) => id === holdId)!;
+  const target = pickVisibleHold(projection, faces, sim.holdVolumes, projection.project(rock.point))!;
+  assert.equal(target.holdId, id);
+  return { limb, target, charge, force: .2 + .8 * charge, adjust: false,
+    direction: sim.directionToTarget(limb, target), mode: 'ChargedStaticMove' as const };
+}
+
+test('a high left-hand drive reaches the visible 45 degree P02 by pushing before release', () => {
+  const { sim, gameplay } = session();
+  start(gameplay);
+  for (const entry of steepApproach) staticMove(gameplay, entry);
+  const shallow = markedCommand(sim, 'leftHand', 'P02', .38);
+  assert.equal(sim.execute(shallow), false);
+  assert.equal(sim.reachDebug?.failure, 'SUPPORT_LIMIT');
+  const pins = sim.anchors('leftHand');
+  const command = markedCommand(sim, 'leftHand', 'P02', .90);
+  const events: { event: ClimbEvent; toe: string | undefined }[] = [];
+  let reachAtTick = sim.rig.limbs.leftFoot.reach;
+  let extension = 0;
+  sim.events.subscribe((event) => {
+    events.push({ event, toe: sim.limbs.leftFoot.contact?.hold.id });
+    if (event.type === 'cooperative-drive') extension = sim.rig.limbs.leftFoot.reach - reachAtTick;
+  });
+  assert.ok(sim.execute(command), sim.notice.text);
+  assert.equal(sim.reachLevels?.allowed, 3);
+  assert.equal(sim.reachLevels?.cooperation?.releaseFoot, 'leftFoot');
+  assert.equal(sim.limbs.leftFoot.contact?.hold.id, 'V01');
+  for (let i = 0; i < 95 && sim.actionBusy; i++) {
+    reachAtTick = sim.rig.limbs.leftFoot.reach;
+    tick(gameplay);
+    assert.notEqual(sim.bodyState, 'Airborne');
+    assert.deepEqual(sim.anchors().rightFoot, pins.rightFoot);
+    assert.deepEqual(sim.anchors().rightHand, pins.rightHand);
+  }
+  assert.equal(sim.limbs.leftHand.contact?.hold.id, 'P02');
+  assert.equal(sim.limbs.leftFoot.contact, null);
+  const push = events.findIndex(({ event }) => event.type === 'cooperative-drive');
+  const detach = events.findIndex(({ event }) => event.type === 'push' && event.limb === 'leftFoot');
+  assert.ok(push >= 0 && detach > push);
+  assert.equal(events[push].toe, 'V01');
+  assert.ok(extension > .001);
+  assert.equal(events[detach].toe, undefined);
+  assert.ok(events.some(({ event }) => event.type === 'cooperative-catch'));
+  assert.equal(events.filter(({ event }) => event.type === 'burst').length, 0);
+  const capture = reachSnapshot(sim, 'leftHand', command.target, command.direction, v(), sim.wall.camera);
+  assert.equal(capture.wall?.angle, 45);
+  assert.equal(capture.target?.holdId, 'P02');
+  assert.equal(capture.before?.limbs.leftFoot.contact?.holdId, 'V01');
+  assert.deepEqual(capture.current.limbs.leftHand.contact?.point, sim.limbs.leftHand.point);
+  assert.ok(capture.target?.contactPatches?.hand.length);
+});
+
+test('after a higher foot is established, the 45 degree visible face can be caught without cutting feet', () => {
+  for (const [limb, id] of [['leftHand', 'P02'], ['rightHand', 'S02']] as const) {
+    const { sim, gameplay } = session();
+    start(gameplay);
+    for (const entry of [...steepApproach, ['leftFoot', 'H01'] as const]) staticMove(gameplay, entry);
+    const pins = sim.anchors(limb);
+    const command = markedCommand(sim, limb, id, .90);
+    assert.ok(sim.execute(command), sim.notice.text);
+    for (let i = 0; i < 95 && sim.actionBusy; i++) tick(gameplay);
+    assert.equal(sim.limbs[limb].contact?.hold.id, id, sim.notice.text);
+    assert.deepEqual(sim.anchors(limb), pins);
+    assert.equal(sim.reachLevels?.released, undefined);
+  }
+});
 
 test('one published route supplies the same wall, hold and landmark geometry to preview and climb', () => {
   const { sim, history, gameplay } = session();

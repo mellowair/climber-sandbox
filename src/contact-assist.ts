@@ -25,7 +25,7 @@ type Request = {
   mode: AssistMode; limb: Limb; origin: Vec3; direction: Vec3; speed: number; control: number; stability: number;
   volumes: readonly HoldVolume[]; manual: Contact | null; accepts: (contact: Contact) => boolean;
   occupied?: (holdId: string) => boolean; priority?: (contact: Contact) => number;
-  retain?: string; onlyHold?: string; disabled?: boolean;
+  retain?: string; onlyHold?: string; disabled?: boolean; allowBest?: boolean;
 };
 
 const finite = (value: number) => Number.isFinite(value) ? value : 0;
@@ -96,7 +96,8 @@ export function snapContact(request: Request): AssistReading {
   const { mode, limb, origin, manual, volumes, accepts, onlyHold, retain } = request;
   const stability = clamp01(finite(request.stability));
   const radii = request.disabled ? { radius: 0, bestRadius: 0 } : snapRadii(stability, request.control, request.speed, mode);
-  const { radius, bestRadius } = radii;
+  const { radius } = radii;
+  const bestRadius = request.allowBest === false ? 0 : radii.bestRadius;
   const read: AssistReading = { mode, limb, origin, stability, ...radii, candidate: null, manual,
     correction: 0, applied: 0, before: null, after: null, kind: null };
   if (!finitePoint(origin)) return read;

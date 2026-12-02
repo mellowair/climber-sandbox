@@ -5,7 +5,7 @@ import type { ContactFailure } from './stability.ts';
 export type ClimbEvent = {
   type: 'grip' | 'step' | 'regrip' | 'push' | 'burst' | 'dynamic-ready' | 'impact' | 'foot-slip' | 'hand-slip' | 'foot-friction' | 'fall' | 'finish' | 'land'
     | 'ContactGood' | 'ContactPerfect' | 'HandMatch' | 'FootMatch' | 'HandSwap' | 'FootSwap'
-    | 'FatigueLevel' | 'LimbOverload';
+    | 'FatigueLevel' | 'LimbOverload' | 'cooperative-drive' | 'cooperative-catch' | 'effort-light' | 'recovery';
   point: Vec3;
   limb?: Limb;
   holdId?: string;

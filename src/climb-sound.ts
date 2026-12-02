@@ -15,6 +15,19 @@ const files = {
   burst: 'dyno', impact: 'grip_impact', 'foot-slip': 'slip', 'hand-slip': 'slip', land: 'landing',
 } as const;
 type Sample = typeof files[keyof typeof files];
+const VOICE_FILES = ['effort_light', 'effort_heavy', 'dyno_effort', 'catch_effort', 'recovery', 'fall_effort'] as const;
+type Voice = typeof VOICE_FILES[number];
+export function voiceCue(event: ClimbEvent): Voice | undefined {
+  switch (event.type) {
+    case 'effort-light': return 'effort_light';
+    case 'cooperative-drive': return (event.intensity ?? 0) >= .44 ? 'effort_heavy' : 'effort_light';
+    case 'burst': return (event.intensity ?? 0) > .09 ? 'dyno_effort' : undefined;
+    case 'impact': return (event.intensity ?? 0) >= 28 ? 'catch_effort' : undefined;
+    case 'cooperative-catch': return (event.intensity ?? 0) > .09 ? 'catch_effort' : undefined;
+    case 'fall': return 'fall_effort';
+    case 'recovery': return 'recovery';
+  }
+}
 export function soundCue(event: ClimbEvent): { sample?: Sample; priority: number; level: number; contact: boolean } | null {
   const sample = files[event.type as keyof typeof files];
   if (!sample && !cues[event.type]) return null;
@@ -32,11 +45,12 @@ export class ClimbSound {
   private buffers = new Map<Sample, AudioBuffer>();
   private pending = new Map<string, { event: ClimbEvent; priority: number }>();
   private volume = .66;
-  private breathVoices: { source: AudioBufferSourceNode; gain: GainNode }[] = [];
+  private breathVoices: { source: AudioBufferSourceNode; gain: GainNode; index: number }[] = [];
   private breathSamples: (AudioBuffer | undefined)[] = [];
   private breathNoise?: AudioBuffer;
-  private effortSample?: AudioBuffer;
-  private lastEffort = -1;
+  private voiceBuffers = new Map<Voice, AudioBuffer>();
+  private voiceTime = new Map<Voice, number>();
+  private breathChanged = false;
   muted = false;
   breathingEnabled = true;
   latest = '—';
@@ -55,15 +69,17 @@ export class ClimbSound {
         this.master = audio.createGain();
         this.master.connect(audio.destination);
         this.setVolume(this.volume);
-        void fetch(import.meta.env.BASE_URL + 'audio/effort.wav')
-          .then((result) => result.ok ? result.arrayBuffer() : undefined)
-          .then((bytes) => bytes ? audio.decodeAudioData(bytes) : undefined)
-          .then((buffer) => { this.effortSample = buffer; }).catch(() => undefined);
+        for (const file of VOICE_FILES) {
+          void fetch(import.meta.env.BASE_URL + 'audio/' + file + '.wav')
+            .then((result) => result.ok ? result.arrayBuffer() : undefined)
+            .then((bytes) => bytes ? audio.decodeAudioData(bytes) : undefined)
+            .then((buffer) => { if (buffer) this.voiceBuffers.set(file, buffer); }).catch(() => undefined);
+        }
         BREATH_FILES.forEach((file, i) => {
           void fetch(import.meta.env.BASE_URL + 'audio/' + file + '.wav')
             .then((result) => { if (!result.ok) return; return result.arrayBuffer(); })
             .then((bytes) => bytes ? audio.decodeAudioData(bytes) : undefined)
-            .then((buffer) => { this.breathSamples[i] = buffer; }).catch(() => undefined);
+            .then((buffer) => { if (buffer) { this.breathSamples[i] = buffer; this.breathChanged = true; } }).catch(() => undefined);
         });
         for (const file of new Set(Object.values(files))) {
           void fetch(import.meta.env.BASE_URL + 'audio/' + file + '.wav')
@@ -75,7 +91,7 @@ export class ClimbSound {
     if (this.audio.state !== 'running') void this.audio.resume().catch(() => {});
   }
 
-  private noise(audio: AudioContext, seconds: number, breathing: boolean): AudioBuffer {
+  private noise(audio: AudioContext, seconds: number): AudioBuffer {
     const buffer = audio.createBuffer(1, Math.floor(audio.sampleRate * seconds), audio.sampleRate);
     const samples = buffer.getChannelData(0);
     let seed = 74825;
@@ -86,8 +102,7 @@ export class ClimbSound {
       smooth += ((seed / 0x80000000 - 1) - smooth) * .22;
       low += (smooth - low) * .037;
       const t = i / samples.length;
-      const envelope = breathing ? Math.sin(Math.PI * t) ** 2 * (.56 + .44 * Math.sin(Math.PI * t * 2) ** 2)
-        : Math.sin(Math.PI * t) ** 1.5 * (1 - t * .65);
+      const envelope = Math.sin(Math.PI * t) ** 2 * (.56 + .44 * Math.sin(Math.PI * t * 2) ** 2);
       samples[i] = (smooth - low * .72) * envelope;
     }
     return buffer;
@@ -98,8 +113,19 @@ export class ClimbSound {
     const audio = this.audio;
     if (!audio || audio.state !== 'running' || !this.master) return;
     const t = audio.currentTime;
-    if (ready && !this.breathVoices.length) {
-      this.breathNoise ??= this.noise(audio, 2.15, true);
+    if (!ready || this.breathChanged) {
+      for (const { source, gain } of this.breathVoices) {
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setTargetAtTime(0, t, .07);
+        source.onended = () => { source.disconnect(); gain.disconnect(); };
+        source.stop(t + .34);
+      }
+      this.breathVoices = [];
+      this.breathChanged = false;
+    }
+    if (!ready) return;
+    if (!this.breathVoices.length) {
+      this.breathNoise ??= this.noise(audio, 2.15);
       this.breathVoices = BREATH_FILES.map((_, i) => {
         const source = audio.createBufferSource();
         const gain = audio.createGain();
@@ -108,45 +134,37 @@ export class ClimbSound {
         gain.gain.value = 0;
         source.connect(gain).connect(this.master!);
         source.start(t, .12 * i);
-        return { source, gain };
+        return { source, gain, index: i };
       });
     }
-    if (!ready) {
-      for (const { source, gain } of this.breathVoices) {
-        gain.gain.cancelScheduledValues(t);
-        gain.gain.setTargetAtTime(0, t, .07);
-        source.onended = () => { source.disconnect(); gain.disconnect(); };
-        source.stop(t + .34);
-      }
-      this.breathVoices = [];
-      return;
-    }
     const intensity = clamp01(level);
-    this.breathVoices.forEach(({ source, gain }, i) => {
-      const weight = Math.max(0, 1 - Math.abs(intensity * 2 - i));
-      gain.gain.setTargetAtTime(weight * (.027 + .30 * intensity), t, .14);
-      source.playbackRate.setTargetAtTime(.68 + .68 * intensity + .10 * i, t, .19);
+    this.breathVoices.forEach(({ source, gain, index }) => {
+      const weight = Math.max(0, 1 - Math.abs(intensity * 2 - index));
+      gain.gain.setTargetAtTime(weight * (.06 + .38 * intensity), t, .14);
+      source.playbackRate.setTargetAtTime(.94 + .30 * intensity + .05 * index, t, .19);
     });
   }
 
-  private effort(intensity: number): void {
+  private voice(file: Voice): void {
     const audio = this.audio;
     if (!audio || audio.state !== 'running' || !this.master || !this.breathingEnabled || this.muted) return;
     const t = audio.currentTime;
-    if (t - this.lastEffort < .09) return;
-    this.lastEffort = t;
+    const buffer = this.voiceBuffers.get(file);
+    if (!buffer || t - (this.voiceTime.get(file) ?? -1) < .20) return;
+    this.voiceTime.set(file, t);
+    this.latest = file;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
-    source.buffer = this.effortSample ?? this.noise(audio, .23, false);
-    gain.gain.value = intensity;
+    source.buffer = buffer;
+    gain.gain.value = file === 'recovery' ? .28 : file === 'dyno_effort' || file === 'effort_heavy' ? .65 : .44;
     source.connect(gain).connect(this.master);
     source.onended = () => { source.disconnect(); gain.disconnect(); };
     source.start(t);
   }
 
   play(event: ClimbEvent): void {
-    if (event.type === 'burst' || event.type === 'impact' && (event.intensity ?? 0) > 120)
-      this.effort(event.type === 'burst' ? .40 : .29);
+    const file = voiceCue(event);
+    if (file) this.voice(file);
     const cue = soundCue(event);
     if (!cue) return;
     if (!cue.contact || !event.limb) { this.output(event); return; }

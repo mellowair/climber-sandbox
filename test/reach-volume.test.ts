@@ -9,8 +9,47 @@ import { currentSupports, supportDrive } from '../src/support-loads.ts';
 import { add, blend, distance, scale, v } from '../src/math.ts';
 import { checkPose } from '../src/pose-solver.ts';
 import { LIMBS, limbMap } from '../src/model.ts';
+import { cooperativeDrive } from '../src/cooperative-drive.ts';
+import { reachSectionRadius } from '../src/wall-segments.ts';
+import { voiceCue } from '../src/climb-sound.ts';
 
 const ticks = (sim: Simulation, n = 55) => { for (let i = 0; i < n; i++) sim.stepPose(); };
+
+test('reach section uses wall normal rather than display depth at 0, 30 and 45 degrees', () => {
+  for (const angle of [0, 30, 45]) {
+    const sim = new Simulation(trainingLab('reach-' + angle)!);
+    const panel = sim.wallPanels[0];
+    const root = panel.at(v(.1, .46, .39));
+    const target = panel.at(v(.25, .62, .09));
+    assert.ok(Math.abs(reachSectionRadius(root, target, .65, panel) - Math.sqrt(.65 ** 2 - .30 ** 2)) < 1e-9);
+  }
+});
+
+test('cooperative output requires an effective foot and reacts to coordination and strength', () => {
+  const sim = new Simulation(trainingLab('reach-45')!);
+  const baseline = structuredClone(sim.profile);
+  const stronger = structuredClone(baseline);
+  stronger.body.Coordination = 98;
+  stronger.limbs.rightHand.Strength = 92;
+  for (const limb of ['leftFoot', 'rightFoot'] as const) stronger.limbs[limb].Power = 96;
+  const contacts = currentSupports(sim.limbs);
+  const drive = (profile: typeof baseline, supports = contacts, limbs = 'rightHand' as typeof LIMBS[number], charge = .66) =>
+    cooperativeDrive(limbs, v(0, 1), charge, supports, sim.rig, sim.support!, profile, sim.fatigue);
+  assert.ok(drive(baseline));
+  assert.ok(drive(stronger)!.output > drive(baseline)!.output);
+  assert.equal(drive(stronger, contacts.filter(({ limb }) => limb.endsWith('Hand'))), null);
+  assert.equal(drive(stronger, contacts, 'rightFoot', .90), null);
+  assert.equal(drive(stronger, contacts, 'rightHand', 1), null);
+});
+
+test('character voice events resolve to separate replaceable files', () => {
+  assert.equal(voiceCue({ type: 'effort-light', point: v() }), 'effort_light');
+  assert.equal(voiceCue({ type: 'cooperative-drive', intensity: .7, point: v() }), 'effort_heavy');
+  assert.equal(voiceCue({ type: 'burst', intensity: 3, point: v() }), 'dyno_effort');
+  assert.equal(voiceCue({ type: 'impact', intensity: 70, point: v() }), 'catch_effort');
+  assert.equal(voiceCue({ type: 'recovery', point: v() }), 'recovery');
+  assert.equal(voiceCue({ type: 'grip', point: v() }), undefined);
+});
 function intent(sim: Simulation, holdId: string, limb: 'leftHand' | 'rightHand' = 'rightHand') {
   const rock = sim.holdVolumes.find(({ id }) => id === holdId)!;
   const target = { holdId, point: rock.point };
