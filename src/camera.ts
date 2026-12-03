@@ -12,7 +12,8 @@ export const FOLLOW_CAMERA = {
   targetRange: 1.75, nearbyLead: .14, zoomFactor: 1,
 };
 export type FollowSettings = typeof FOLLOW_CAMERA;
-type Tracking = { referenceHeight: number; velocity: Vec2; heading: Vec2; burst: number; nearby?: Vec2 };
+export type SafeFrame = { left: number; right: number; top: number; bottom: number };
+type Tracking = { referenceHeight: number; velocity: Vec2; heading: Vec2; burst: number; nearby?: Vec2; safe?: SafeFrame };
 
 export class Camera {
   mode: CameraMode = 'overview';
@@ -63,8 +64,10 @@ export class Camera {
     const height = subject ? subject.maxY - subject.minY + 2 * LENS.subjectPadding : 0;
     const baseZoom = LENS.followZoom * this.settings.zoomFactor;
     const followZoom = subject ? Math.min(baseZoom, this.width / (width * this.fit), this.height / (height * this.fit)) : baseZoom;
+    const safe = tracking?.safe;
     const fitSubject = tracking && subject
-      ? Math.min(this.width * this.settings.safeFraction / width, this.height * this.settings.safeFraction / height) : Infinity;
+      ? Math.min(this.width * (safe ? safe.right - safe.left : this.settings.safeFraction) / width,
+        this.height * (safe ? safe.bottom - safe.top : this.settings.safeFraction) / height) : Infinity;
     const trackingZoom = tracking ? Math.min(fitSubject, this.height * this.settings.subjectFraction * this.settings.zoomFactor / Math.max(.35, tracking.referenceHeight))
       * (1 - tracking.burst * this.settings.actionZoomOut) / this.fit : followZoom;
     const zoom = this.mode === 'follow' ? trackingZoom : this.mode === 'inspection' ? this.inspection!.zoom : 1;
@@ -125,6 +128,17 @@ export class Camera {
     };
     const x = dead(desired.x, this.center.x, halfWidth * this.settings.deadZoneX);
     const y = dead(desired.y, this.center.y, halfHeight * this.settings.deadZoneY);
+    const safe = tracking.safe;
+    if (subject && safe) {
+      const minX = subject.maxX - (safe.right - .5) * 2 * halfWidth;
+      const maxX = subject.minX - (safe.left - .5) * 2 * halfWidth;
+      const minY = subject.maxY + (safe.top - .5) * 2 * halfHeight;
+      const maxY = subject.minY + (safe.bottom - .5) * 2 * halfHeight;
+      return this.bounded({
+        x: minX <= maxX ? clamp(x, minX, maxX) : visible(x, subject.minX, subject.maxX, halfWidth),
+        y: minY <= maxY ? clamp(y, minY, maxY) : visible(y, subject.minY, subject.maxY, halfHeight),
+      });
+    }
     return this.bounded({
       x: subject ? visible(x, subject.minX, subject.maxX, halfWidth) : x,
       y: subject ? visible(y, subject.minY, subject.maxY, halfHeight) : y,

@@ -11,7 +11,8 @@ export const DYNAMIC = {
 
 export const DYNO = {
   swingDamping: 1, swingVisualGain: 1, settleSpeed: .24, settleTurn: .44, hangStep: .12,
-  matchWindowScale: 1, matchWindowMin: .30, matchWindowMax: .60, matchSearch: .19,
+  hangExtensionTarget: .90, hangExtensionWeight: .14,
+  matchWindowScale: 1, matchWindowMin: .80, matchWindowMax: 1, matchSearch: .19,
   matchReach: 4.5, matchGap: .055, matchCheck: 1 / 24,
 };
 

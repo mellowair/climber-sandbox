@@ -25,7 +25,7 @@ type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; lau
 type Hand = Extract<Limb, 'leftHand' | 'rightHand'>;
 type MatchAttempt = {
   primary: Limb; hand: Hand; target: Contact | null; remaining: number; queued: boolean; finished: boolean;
-  window: number; started: boolean; nextSearch: number; candidate?: Contact; reason: string;
+  window: number; initial: number; nextSearch: number; candidate?: Contact; reason: string;
 };
 type CatchReading = {
   limb: Limb; before: Vec3; after: Vec3; endpointVelocity: Vec3; angularBefore: number; angularAfter: number;
@@ -63,7 +63,6 @@ export class DynamicMove {
   private landed = 0;
   private fallReported = false;
   private match: MatchAttempt | null = null;
-  private matchBlocked = false;
   private catchReading: CatchReading | null = null;
   private hanging = false;
   private nextRelax = 0;
@@ -80,16 +79,19 @@ export class DynamicMove {
   get busy(): boolean { return this.active !== null; }
   get limb(): Limb | null { return this.active?.plan.limb ?? null; }
   get goal(): Vec3 | undefined { return this.active?.plan.goal; }
-  get moving(): boolean { return this.busy || this.state !== 'Supported' || !this.contacts().length || !!(this.match?.started && !this.match.finished); }
+  get moving(): boolean {
+    const supports = this.contacts();
+    return this.busy || this.state !== 'Supported' || !supports.length || this.matchStatus.visible
+      || this.hanging && supports.every(isHand);
+  }
   get stage(): 'Moving' | 'Preparing' | null { return this.active ? this.active.launched ? 'Moving' : 'Preparing' : null; }
   get stats() { return this.metrics; }
   get matchStatus() {
     const match = this.match;
+    const visible = !!match && !match.finished && match.remaining > 0;
     return {
-      available: !!match && !match.finished && !match.queued && match.remaining > 0
-        && (this.state === 'Airborne' || this.state === 'Falling' || (this.catchReading !== null
-          && this.sim.limbs[this.catchReading.limb].contact?.hold.id === match.target?.hold.id)),
-      pending: !!match?.queued && !match.finished, remaining: match?.remaining ?? 0,
+      visible, available: visible && !match.queued, pending: visible && match.queued,
+      remaining: match?.remaining ?? 0, duration: match?.initial ?? 0,
       candidate: match?.candidate?.point, reason: match?.reason ?? '',
     };
   }
@@ -108,7 +110,6 @@ export class DynamicMove {
     return true;
   }
   cancelMatch(reason = '并手输入取消'): void {
-    if (this.active && !this.active.launched) this.matchBlocked = true;
     if (this.match && !this.match.finished) {
       this.match.finished = true;
       this.match.remaining = 0;
@@ -163,12 +164,16 @@ export class DynamicMove {
     sim.lastContactConflict = plan.conflict ?? null;
     if (plan.conflict) { sim.say(contactConflictText[plan.conflict] + '。', 'warn'); return false; }
     const profile = actionProfile(plan.limb, plan.direction, plan.charge);
-    this.matchBlocked = false;
-    this.match = null;
     this.catchReading = null;
     this.hanging = false;
     this.relaxDelta = null;
     this.active = { plan, age: 0, prepare: this.contacts().length && plan.charge > .50 ? .067 : 0, base: sim.pose, launched: false };
+    const coordination = clamp01(sim.abilities.Coordination / 100);
+    const rules = sim.rulesAt(plan.target?.hold.id ?? sim.limbs[plan.limb].contact?.hold.id);
+    const window = mix(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale * rules.matchWindowMultiplier;
+    const initial = plan.duration + .17;
+    this.match = { primary: plan.limb, hand: plan.limb === 'leftHand' ? 'rightHand' : 'leftHand',
+      target: plan.target, queued: false, finished: false, remaining: initial, initial, window, nextSearch: 0, reason: '' };
     this.metrics = { limb: plan.limb, profile, startCenter: sim.rig.centerOfMass, launch: v(), peakSpeed: 0, contactVelocity: v(),
       landingVelocity: v(), impactSpeed: 0, force: plan.force, charge: plan.charge, trace: [] };
     sim.lastReach = null;
@@ -208,6 +213,13 @@ export class DynamicMove {
     this.velocity = v(this.velocity.x, Math.min(this.velocity.y, -.12), this.velocity.z);
     this.state = 'Falling';
     this.supportAcceleration = null;
+    this.updateState(0);
+  }
+
+  feetReleased(): void {
+    if (this.active || this.contacts().some((id) => !isHand(id)) || !this.contacts().some(isHand)) return;
+    this.hanging = true;
+    this.nextRelax = this.sim.time;
     this.updateState(0);
   }
 
@@ -260,10 +272,6 @@ export class DynamicMove {
     sim.limbs[plan.limb].phase = 'Moving';
     this.metrics!.launch = this.velocity;
     action.launched = true;
-    const coordination = clamp01(sim.abilities.Coordination / 100);
-    const window = mix(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale * rules.matchWindowMultiplier;
-    this.match = { primary: plan.limb, hand: plan.limb === 'leftHand' ? 'rightHand' : 'leftHand',
-      target: plan.target, queued: false, finished: this.matchBlocked, remaining: this.matchBlocked ? 0 : window, window, started: false, nextSearch: 0, reason: this.matchBlocked ? '并手输入取消' : '' };
     sim.events.emit({ type: 'burst', point: sim.rig.centerOfMass, limb: plan.limb, intensity: length(takeoff) });
     // A high hand launch can actively leave one loaded toe. The other pins are resolved independently.
     if (isHand(plan.limb) && plan.charge >= C.legPushCharge && takeoff.y > 1.2) {
@@ -318,8 +326,7 @@ export class DynamicMove {
     const supports = this.contacts();
     const action = this.active;
     const swing = !action && supports.length > 0;
-    if (this.match && !this.match.finished && (this.match.started || !supports.length)) {
-      this.match.started = true;
+    if (this.match && !this.match.finished && !action) {
       this.match.remaining = Math.max(0, this.match.remaining - dt);
       if (!this.match.remaining) this.cancelMatch(this.match.reason === '已缓存并手' ? '并手窗口已结束' : this.match.reason || '并手窗口已结束');
     }
@@ -440,13 +447,15 @@ export class DynamicMove {
     if (action) {
       action.age += dt;
       if (limb && action.plan.target && action.age > action.plan.duration * C.captureFloor) this.catch(action);
-      if (this.active && action.age >= action.plan.duration + .17) {
+      if (this.active && action.age + 1e-9 >= action.plan.duration + .17) {
         sim.limbs[action.plan.limb].phase = 'Free';
         const blocked = action.plan.obstacle?.holdId ?? action.blockedBy;
         sim.lastReach = blocked ? 'limited' : action.plan.target ? 'miss' : 'free';
         sim.say(blocked ? `爆发受 ${blocked} 阻挡。` : '没有建立新接触，可继续补抓。', 'warn');
         this.active = null;
-        if (!this.match?.started) this.cancelMatch('本次爆发没有进入并手窗口');
+        this.cancelMatch(this.match?.reason || '本次爆发已结束');
+      } else if (this.active && this.match && !this.match.finished) {
+        this.match.remaining = Math.max(0, this.match.initial - action.age);
       }
     }
     if (matchAim) this.tryMatch();
@@ -478,6 +487,8 @@ export class DynamicMove {
       return result.core.ratio + .42 * LIMBS.reduce((total, id) => total + result.limbs[id].muscleRatio, 0)
         + 1.4 * (result.normalizedForce + result.normalizedMoment);
     };
+    const postureCost = (candidate: Skeleton) => DYNO.hangExtensionWeight * hands.reduce((sum, id) =>
+      sum + Math.max(0, DYNO.hangExtensionTarget - candidate.limbs[id].reach), 0) / hands.length;
     const baseline = effort(rig);
     const feet = limbMap((id) => {
       const chain = rig.limbs[id];
@@ -488,16 +499,23 @@ export class DynamicMove {
     const follow = clamp(center.x * .16, -.023, .023);
     const stretch = hands.some((id) => rig.limbs[id].reach > .94) ? 0 : -.024;
     const offsets = [v(follow, stretch, clamp(center.z * .12, -.018, .018)), v(follow * .7, 0, 0), v()];
-    let better = baseline - .0004;
+    let better = baseline + postureCost(rig) - .0004;
+    let loadDelta = 0;
     let solution: { pose: Pose; rig: Skeleton; released: Limb[]; fraction: number } | null = null;
     for (const offset of offsets) {
       const lean = clamp(center.x * .07, -.029, .029);
       const result = dynamicPose(sim, { ...sim.pose, pelvis: add(sim.pose.pelvis, offset), lean: clamp(sim.pose.lean + lean, -.8, .8) }, constraints, feet);
       if (!result) continue;
-      const score = effort(result.rig);
-      if (score < better) { better = score; solution = { ...result, released: [], fraction: 1 }; }
+      const load = effort(result.rig);
+      if (load > baseline + .005) continue;
+      const score = load + postureCost(result.rig);
+      if (score < better) {
+        better = score;
+        loadDelta = load - baseline;
+        solution = { ...result, released: [], fraction: 1 };
+      }
     }
-    if (solution) this.relaxDelta = (this.relaxDelta ?? 0) + better - baseline;
+    if (solution) this.relaxDelta = (this.relaxDelta ?? 0) + loadDelta;
     return { solution, collision: undefined };
   }
 
@@ -506,15 +524,20 @@ export class DynamicMove {
     if (!match?.queued || match.finished || controlled === match.hand || this.sim.playerAdjusting) return;
     const sim = this.sim;
     if (!match.target) {
-      const plan = this.active?.plan;
-      if (!plan) return;
+      const action = this.active;
+      if (!action || action.age < action.plan.duration * C.captureFloor) return;
       match.target = sim.findContact(match.primary, sim.rig.limbs[match.primary].end, false, undefined, C.captureGap, undefined, true);
       if (!match.target) return;
+      action.plan.target = match.target;
     }
     const { hand, target } = match;
     const attached = sim.limbs[hand].contact;
     const primaryContact = sim.limbs[match.primary].contact;
-    if (attached && (attached.hold.id === target.hold.id || primaryContact?.hold.id !== target.hold.id)) return;
+    if (attached?.hold.id === target.hold.id && primaryContact?.hold.id === target.hold.id) {
+      this.cancelMatch('双手已经连接目标点');
+      return;
+    }
+    if (attached && primaryContact?.hold.id !== target.hold.id) return;
     const volume = sim.holdVolumes.find(({ hold }) => hold.id === target.hold.id);
     if (!volume) return;
     const limit = contactCapacity(target.hold);
@@ -672,6 +695,7 @@ export class DynamicMove {
       sim.events.emit(impact);
       if (secondary) return false;
       this.active = null;
+      if (!this.match?.queued) this.cancelMatch('首手未能抓住岩点');
       sim.limbs[limb].phase = 'Free';
       sim.lastReach = 'miss';
       sim.lastMotionFailure = contact.hold.id + (reject || overloaded ? ' · 动态冲击超载' : ' · 动态接触未成立');
@@ -701,10 +725,12 @@ export class DynamicMove {
       angularBefore, angularAfter: this.angularVelocity, point: contact.point,
       lever: sub(sim.rig.centerOfMass, contact.point), supports, impact: demand, capacity };
     if (!secondary && this.match && !this.match.finished) {
-      this.match.target = contact;
-      this.match.started = true;
-      this.match.remaining = Math.max(this.match.remaining, this.match.window * .89);
-      this.match.nextSearch = 0;
+      if (sim.limbs[this.match.hand].contact?.hold.id === contact.hold.id) this.cancelMatch('双手已经连接目标点');
+      else {
+        this.match.target = contact;
+        this.match.remaining = this.match.initial = this.match.window;
+        this.match.nextSearch = 0;
+      }
     }
     if (overloaded) {
       this.instability[limb] = ratio;
@@ -721,6 +747,7 @@ export class DynamicMove {
       this.airTime += dt;
       this.state = this.velocity.y < -C.fallSpeed || this.state === 'Falling' && this.velocity.y <= 0 ? 'Falling' : 'Airborne';
       this.sim.phase = this.state === 'Falling' ? 'Falling' : 'Climbing';
+      if (!this.active && this.state === 'Falling') this.cancelMatch('已进入掉落');
       if (this.state === 'Falling' && !this.fallReported) {
         this.fallReported = true;
         if (!this.sim.lastMotionFailure) this.sim.lastMotionFailure = '失去全部有效支撑';

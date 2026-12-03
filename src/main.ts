@@ -107,9 +107,16 @@ let overviewMode = false;
 let portraitBlocked = false;
 const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
-const useMatch = () => {
-  if (gameplayAllowed() && sim.dynamic?.queueMatch()) matchButton.hidden = true;
-};
+const fieldTitle = game.querySelector<HTMLElement>('.identity h1')!;
+function reflectMatch(): void {
+  const match = sim.dynamic?.matchStatus;
+  matchButton.hidden = !gameplayAllowed() || !sim.canOperate || !match?.visible;
+  if (matchButton.hidden || !match) return;
+  matchButton.disabled = !match.available;
+  text(matchButton, match.pending ? '并手中…' : 'MATCH 并手');
+  matchButton.style.setProperty('--match-progress', String(match.remaining / Math.max(.01, match.duration)));
+}
+const useMatch = () => { if (gameplayAllowed() && sim.dynamic?.queueMatch()) reflectMatch(); };
 matchButton.addEventListener('click', useMatch);
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !dialog.open) sim.dynamic?.cancelMatch();
@@ -273,6 +280,9 @@ function reflectGameplay(): void {
   game.dataset.gameplay = state;
   overviewMode = state === 'RoutePreview';
   game.dataset.overview = String(overviewMode);
+  const fullStage = !['RouteSelection', 'RoutePreview', 'Result'].includes(state);
+  game.dataset.fullStage = String(fullStage);
+  text(fieldTitle, fullStage ? route.name : '攀岩实验场');
   routeSelection.hidden = state !== 'RouteSelection';
   routeResult.hidden = state !== 'Result';
   if (overviewMode) renderer.camera.overview();
@@ -818,9 +828,7 @@ function frame(now: number): void {
     reflectGameplay();
   }
   const playing = gameplayAllowed() && sim.canOperate && sim.phase !== 'Ground' && sim.bodyState !== 'Landed';
-  const match = sim.dynamic?.matchStatus;
-  matchButton.hidden = !playing || !match?.available;
-  if (!matchButton.hidden) matchButton.style.setProperty('--match-progress', String(Math.min(1, (match?.remaining ?? 0) / .60)));
+  reflectMatch();
   strain.step(sim, elapsed, playing || dialog.open && sim.phase === 'Climbing');
   if (strain.takeRecovery() && playing) sim.events.emit({ type: 'recovery', point: sim.rig.centerOfMass });
   const visual = strainIntensity.valueAsNumber / 100;

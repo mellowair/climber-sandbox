@@ -58,8 +58,7 @@ test('one airborne MATCH press adds a separate legal contact and retains post-ma
   let pressed = false;
   for (let i = 0; i < 85; i++) {
     checkedStep(sim);
-    if (!pressed && dynamic.matchStatus.available) {
-      assert.ok(['Airborne', 'Falling'].includes(sim.bodyState));
+    if (!pressed && dynamic.matchStatus.available && ['Airborne', 'Falling'].includes(sim.bodyState)) {
       assert.ok(dynamic.queueMatch());
       assert.equal(dynamic.queueMatch(), false);
       pressed = true;
@@ -80,6 +79,33 @@ test('one airborne MATCH press adds a separate legal contact and retains post-ma
   assert.equal(events.some(({ type }) => type === 'HandSwap'), false);
   assert.equal(dynamic.matchStatus.available, false);
   assert.equal(dynamic.matchStatus.pending, false);
+});
+
+test('MATCH can be queued at release with no target and retries remain locked to one request', () => {
+  const sim = new Simulation(trainingLab('dyno-match')!);
+  const dynamic = sim.dynamic!;
+  assert.ok(sim.execute({ mode: 'DynamicMove', limb: 'rightHand', direction: v(0, -1), force: 1, charge: 1, adjust: false }));
+  assert.equal(dynamic.matchStatus.available, true);
+  assert.equal(dynamic.matchStatus.candidate, undefined);
+  assert.ok(dynamic.queueMatch());
+  assert.equal(dynamic.matchStatus.visible, true);
+  assert.equal(dynamic.queueMatch(), false);
+  for (let i = 0; i < 105; i++) checkedStep(sim);
+  assert.equal(dynamic.matchStatus.visible, false);
+});
+
+test('a primary catch opens a fresh MATCH window and accepts input after the old timeout', () => {
+  const { sim, dynamic } = setup('dyno-match');
+  assert.ok(dynamic.matchStatus.available);
+  for (let i = 0; i < 60 && sim.limbs.rightHand.contact?.hold.id !== 'D01'; i++) checkedStep(sim);
+  const primary = sim.limbs.rightHand.contact;
+  assert.equal(primary?.hold.id, 'D01');
+  assert.ok(dynamic.matchStatus.remaining >= .8 && dynamic.matchStatus.remaining <= 1);
+  for (let i = 0; i < 19; i++) checkedStep(sim);
+  assert.ok(dynamic.matchStatus.available);
+  assert.ok(dynamic.queueMatch());
+  for (let i = 0; i < 25; i++) checkedStep(sim);
+  assert.equal(sim.limbs.rightHand.contact, primary);
 });
 
 test('single-hand target and cancelled air MATCH preserve the primary catch', () => {

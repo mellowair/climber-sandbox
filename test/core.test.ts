@@ -1340,6 +1340,24 @@ test('a tapped world target keeps the exact surface contact while camera setting
   }
 });
 
+test('landscape HUD framing keeps actor and target clear without changing projection proportions', () => {
+  const camera = new Camera({ minX: -5, maxX: 5, minY: -2, maxY: 7 });
+  const safe = { left: .18, right: .82, top: .13, bottom: .83 };
+  const subject = { minX: -2.6, maxX: -.5, minY: 2.1, maxY: 4.6 };
+  const tracking = { referenceHeight: 1.5, velocity: v(-1, 2), heading: v(-1, 2), burst: 0, safe };
+  camera.follow();
+  for (const [width, height] of [[932, 430], [667, 375], [640, 300]]) {
+    camera.resize(width, height);
+    camera.update(.16, v(-2, 2.4), true, subject, tracking);
+    const lowerLeft = camera.project(v(subject.minX, subject.minY));
+    const upperRight = camera.project(v(subject.maxX, subject.maxY));
+    assert.ok(lowerLeft.x >= width * safe.left && upperRight.x <= width * safe.right);
+    assert.ok(upperRight.y >= height * safe.top && lowerLeft.y <= height * safe.bottom);
+    const zero = camera.project(v());
+    assert.ok(Math.abs(camera.project(v(1)).x - zero.x - (zero.y - camera.project(v(0, 1)).y)) < 1e-9);
+  }
+});
+
 function dynamicCase(name: string) {
   const route = dynamicLab(name)!;
   const sim = new Simulation(route);

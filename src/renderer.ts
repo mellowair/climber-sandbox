@@ -254,8 +254,10 @@ export class Renderer {
     const velocity = this.projection.direction(sim.centerVelocity, rig.centerOfMass);
     const action = sim.actionTelemetry;
     const heading = action.active ? this.projection.direction(action.direction, rig.centerOfMass) : v();
+    const sideMargin = this.camera.width / this.camera.height < 1.7 ? .20 : .17;
     this.camera.update(elapsed, center, snap, subject,
       { referenceHeight: this.referenceHeight, velocity, heading, burst: action.active && sim.moveMode === 'DynamicMove' && action.tier === 'burst' ? 1 : 0,
+        safe: { left: sideMargin, right: 1 - sideMargin, top: .13, bottom: .83 },
         nearby: nearby ? sub(this.projection.project(nearby.point), center) : undefined });
   }
 

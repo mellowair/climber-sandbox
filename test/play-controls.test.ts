@@ -7,6 +7,7 @@ import { dynamicLab } from '../src/dynamic-lab.ts';
 import { panelContact, wallPoint } from '../src/holds.ts';
 import { add, distance, length, scale, unit, v } from '../src/math.ts';
 import type { Contact, Limb, WorldTarget } from '../src/model.ts';
+import { FOLDED_ROUTE } from '../src/route-data.ts';
 import { HAND_POWER_HINT, Simulation } from '../src/simulation.ts';
 import { PlayControls } from '../src/play-controls.ts';
 import { holdVolume, traceHoldPath } from '../src/route-geometry.ts';
@@ -55,6 +56,27 @@ function directTo(sim: Simulation, controls: PlayControls, limb: Limb, target: C
   }
   assert.fail('did not approach the intended hold');
 }
+
+test('the Folded start releases either foot by stick alone and holds both hand pins after neutral', () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const controls = new PlayControls(sim);
+  const initial = sim.anchors();
+  for (const foot of ['leftFoot', 'rightFoot'] as const) {
+    controls.select(foot);
+    simulate(sim, controls, 1);
+    assert.ok(sim.limbs[foot].contact);
+    for (let step = 0; step < 12 && sim.limbs[foot].contact; step++) simulate(sim, controls, 1, v(0, -1));
+    assert.equal(sim.limbs[foot].contact, null);
+    simulate(sim, controls, 6);
+    assert.equal(sim.limbs[foot].contact, null);
+  }
+  simulate(sim, controls, 60);
+  assert.deepEqual(sim.anchors(), { leftHand: initial.leftHand, rightHand: initial.rightHand });
+  assert.equal(sim.bodyState, 'RelaxedHang');
+  assert.ok(sim.checkCurrentPose().feasible);
+  assert.equal(sim.support!.forces.leftFoot.y, 0);
+  assert.equal(sim.support!.forces.rightFoot.y, 0);
+});
 
 test('tapping selects persistently and steady joystick motion confirms before neutral', () => {
   const { sim, controls } = boot();

@@ -91,9 +91,11 @@ export type ReachOutcome = 'attached' | 'free' | 'miss' | 'limited';
 export const HAND_POWER_HINT = '爆发只能选择左手或右手，脚部请长按肢体键进行静态蓄力。';
 export const LIMB_LABELS: Record<Limb, string> = { leftHand: '左手', rightHand: '右手', leftFoot: '左脚', rightFoot: '右脚' };
 export const STATIC_MOVE = { maxSpeed: 1.08, footSpeed: .90, directDepth: .125, deadZone: .10, responsePower: 1.55, adjustment: .075,
-  freeDepth: .18, dockGap: .16, dockStep: .028, dockTolerance: .0025, liftStep: .024, avoidLift: .038, lowerStep: .011 };
+  freeDepth: .18, dockGap: .16, dockStep: .028, dockTolerance: .0025, liftStep: .024, avoidLift: .038, lowerStep: .011,
+  footExitInput: .60, footExitProbe: .082, footExitTravel: .049, footRegrabDelay: .24 };
 export type ClimbInputState = 'ChargedStaticExecuting' | 'Idle' | 'StaticMoving' | 'StaticAdjusting' | 'StaticCharging' | 'DynamicCharging' | 'DynamicReady' | 'DynamicExecuting' | 'Contacting' | 'FreeLimb' | 'Recovering';
 type StaticControl = { id: Limb; from: Vec3; before?: Contact; direction: Vec2; moved: boolean; travel: number; leftHold: boolean;
+  footExit?: string; exitIntent?: { heading: Vec3; travel: number };
   region?: string; along?: number; auto?: { at: number; ids: Set<string> }; lastFriction?: number;
   assist?: { speed: number; next: number; heading: Vec3; reading?: AssistReading };
   detour?: { waypoints: Vec3[]; heading: Vec3 }; detourTravel?: number; detourAdvance?: number; nextDetour?: number };
@@ -178,6 +180,7 @@ export class Simulation {
   private charging: Charging | null = null;
   private chargeBase: Pose | null = null;
   private staticControl: StaticControl | null = null;
+  private footRegrab = limbMap<{ hold: string; until: number } | null>(() => null);
   private staticDock: { id: Limb; contact: Contact; assist?: AssistReading } | null = null;
   contactAssist: AssistReading | null = null;
   lastContactTrigger: AssistReading['trigger'];
@@ -381,6 +384,7 @@ export class Simulation {
     this.manualDepth = null;
     this.motion = null;
     this.staticControl = null;
+    this.footRegrab = limbMap(() => null);
     this.staticDock = null;
     this.contactAssist = this.assistSupport = null;
     this.lastContactTrigger = undefined;
@@ -1611,12 +1615,13 @@ export class Simulation {
   }
 
   private readContactAssist(id: Limb, mode: AssistMode, origin: Vec3, direction: Vec3, speed: number,
-    manual: Contact | null, onlyHold?: string, retain?: string, disabled = false, verify = false, allowBest = true): AssistReading {
+    manual: Contact | null, onlyHold?: string, retain?: string, disabled = false, verify = false, allowBest = true, ignoreHold?: string): AssistReading {
     const { end } = this.rig.limbs[id];
     const unstableMotion = this.bodyState === 'Airborne' || this.bodyState === 'Falling'
       || (this.bodyState === 'Swinging' && length(this.dynamic?.velocity ?? this.velocity) > SNAP.swingLimit);
     return snapContact({ mode, limb: id, origin, direction, speed, onlyHold, retain, manual,
-      volumes: this.volumes, control: this.profile.body.Coordination, stability: this.assistStability(id),
+      volumes: ignoreHold ? this.volumes.filter(({ id }) => id !== ignoreHold) : this.volumes,
+      control: this.profile.body.Coordination, stability: this.assistStability(id),
       occupied: (holdId) => this.occupiedContacts(holdId).some(({ limb }) => limb !== id),
       priority: (contact) => this.placementPriority(id, contact, !onlyHold || mode === 'ChargedStaticMove'),
       disabled: disabled || unstableMotion, allowBest, accepts: (contact) => {
@@ -1643,9 +1648,12 @@ export class Simulation {
   private directAssist(control: StaticControl, attached: Contact | null, verify = false): AssistReading {
     const { id, assist } = control;
     const point = this.rig.limbs[id].end;
-    const manual = attached ?? this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap, undefined, true);
+    const exclusion = this.footRegrab[id];
+    const ignore = !attached ? control.footExit ?? (exclusion && this.time < exclusion.until ? exclusion.hold : undefined) : undefined;
+    const nearby = this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap, undefined, true);
+    const manual = attached ?? (nearby?.hold.id === ignore ? null : nearby);
     return this.readContactAssist(id, 'DirectMove', point, assist!.heading, assist!.speed, manual,
-      attached?.hold.id, assist!.reading?.candidate?.hold.id, false, verify);
+      attached?.hold.id, assist!.reading?.candidate?.hold.id, false, verify, true, ignore);
   }
 
   inspectContactAssist(id: Limb): AssistReading {
@@ -1711,8 +1719,9 @@ export class Simulation {
     }
     const point = this.rig.limbs[id].end;
     const nearby = reading?.candidate ?? (acquire && !control.assist ? this.findContact(id, point, false, undefined, STATIC_MOVE.dockGap, undefined, true) : null);
+    const kickedOff = !isHand(id) && (control.footExit || (this.footRegrab[id]?.until ?? 0) > this.time);
     const contact = nearby && !control.auto?.ids.has(nearby.hold.id) ? nearby
-      : acquire && control.assist ? this.smear(id, point) : null;
+      : acquire && control.assist && !kickedOff ? this.smear(id, point) : null;
     if (contact && distance(point, contact.point) <= STATIC_MOVE.dockGap) {
       this.staticDock = { id, contact, assist: reading };
       return;
@@ -1720,7 +1729,7 @@ export class Simulation {
     state.phase = 'Free';
     this.staticOutcome = 'FreeLimb';
     this.lastContactConflict = null;
-    const blocked = acquire && this.reportContactBlock(id, point, STATIC_MOVE.dockGap);
+    const blocked = acquire && !kickedOff && this.reportContactBlock(id, point, STATIC_MOVE.dockGap);
     this.lastReach = blocked ? 'miss' : 'free';
   }
 
@@ -1756,6 +1765,19 @@ export class Simulation {
     const smearing = before?.auxiliary === 'WallSmear' && ratio < .54;
     const contactAt = (point: Vec3) => smearing ? this.smear(id, point) : this.findContact(id, point, true);
     const candidate = state.contact && (control.assist || distance(control.from, flat) <= STATIC_MOVE.adjustment) ? contactAt(flat) : null;
+    if (control.assist && before && !isHand(id)) {
+      const heading = unit(tangent);
+      const continuing = control.exitIntent && dot(control.exitIntent.heading, heading) >= .70;
+      const ahead = add(from, scale(heading, STATIC_MOVE.footExitProbe));
+      const leaving = magnitude >= STATIC_MOVE.footExitInput && (!candidate || before.auxiliary === 'WallSmear'
+        || !this.findContact(id, ahead, true, undefined, .026, before.hold.id));
+      control.exitIntent = leaving ? { heading, travel: (continuing ? control.exitIntent!.travel : 0) + distanceStep } : undefined;
+      if ((control.exitIntent?.travel ?? 0) >= STATIC_MOVE.footExitTravel) {
+        // A foot can stop pressing a surface without first finding a new IK target.
+        this.leaveFoot(control, before);
+        return;
+      }
+    }
     const { minX, maxX, minY, maxY } = this.wall.bounds;
     const local = panel?.local(from);
     const depth = local ? local.z + clamp((control.assist ? STATIC_MOVE.directDepth : STATIC_MOVE.freeDepth) - local.z, -STATIC_MOVE.lowerStep, STATIC_MOVE.liftStep) : 0;
@@ -1776,7 +1798,10 @@ export class Simulation {
       const update = (rig: Skeleton) => {
         const held = adjusted && this.adjustedContact(id, adjusted, rig);
         if (adjusted && !held) return false;
-        if (state.contact && !held) this.supportDirty = true;
+        if (state.contact && !held) {
+          if (control.assist && !isHand(id)) this.leaveFoot(control, state.contact);
+          else this.supportDirty = true;
+        }
         state.contact = held;
         state.phase = held ? 'Adjusting' : 'Moving';
       };
@@ -1845,6 +1870,21 @@ export class Simulation {
     this.say(this.staticMuscleLimited ? `${LIMB_LABELS[id]}力量不足，已停在可维持的姿态。`
       : obstacle ? (this.panels.some((item) => item.segment.id === obstacle) ? '墙面挡住了移动。' : '岩点体积挡住了移动。')
       : this.reachDebug?.failure ? reachMessages[this.reachDebug.failure] : '静态移动受限。', 'warn');
+  }
+
+  private leaveFoot(control: StaticControl, contact: Contact): void {
+    const id = control.id;
+    this.footRegrab[id] = { hold: contact.hold.id, until: this.time + STATIC_MOVE.footRegrabDelay };
+    control.footExit = contact.hold.id;
+    control.exitIntent = undefined;
+    control.leftHold = control.moved = true;
+    if (control.assist) control.assist.reading = undefined;
+    this.contactAssist = null;
+    this.detach(id);
+    this.recordRelease(id, 'manual');
+    this.dynamic?.feetReleased();
+    this.lastReach = 'free';
+    this.say(`${LIMB_LABELS[id]}已离点。`);
   }
 
   private startDirectDetour(id: Limb, from: Vec3, heading: Vec3, obstacle: string, panel?: SegmentFrame) {
