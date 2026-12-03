@@ -1,6 +1,6 @@
 import { CLIMB_INPUT } from './config.ts';
 import { PlayControls } from './play-controls.ts';
-import { scale, unit, v } from './math.ts';
+import { dot, scale, sub, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import type { Limb, WorldTarget } from './model.ts';
@@ -94,7 +94,11 @@ export class InputController {
   prepare(now: number): void {
     const magnitude = Math.hypot(this.direction.x, this.direction.y);
     const wall = this.directionFor(this.selected, this.direction);
-    this.controls.prepare(now, scale(v(wall.x, wall.y), magnitude), this.aimDirection(this.controls.press?.limb ?? this.selected));
+    const screenDirection = unit(v(this.direction.x, this.direction.y), v());
+    this.controls.prepare(now, scale(v(wall.x, wall.y), magnitude), this.aimDirection(this.controls.press?.limb ?? this.selected), (from, to) => {
+      const difference = sub(this.renderer.projection.project(to), this.renderer.projection.project(from));
+      return dot(unit(v(difference.x, difference.y), v()), screenDirection);
+    });
   }
 
   step(): void { this.controls.next(); }

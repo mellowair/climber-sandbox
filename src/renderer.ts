@@ -11,7 +11,9 @@ import { CONTACT_FEEDBACK, contactFeedbackLabel } from './contact-feedback.ts';
 import type { ContactFeedbackMode } from './contact-feedback.ts';
 import { DEFAULT_WALL_VIEW, WallProjection } from './wall-projection.ts';
 import type { WallView } from './wall-projection.ts';
-import { contactOutlines, panelContact } from './holds.ts';
+import { contactOutlines, contactOptima, panelContact } from './holds.ts';
+import { assistEnvelope } from './contact-assist.ts';
+import type { AssistReading } from './contact-assist.ts';
 import { add, clamp, distance, dot, length, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
@@ -37,7 +39,7 @@ const PALETTE: Record<HoldType, [string, string, string]> = {
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; colliders?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; endpointDetails?: boolean; colliders?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -71,6 +73,20 @@ function line(ctx: CanvasRenderingContext2D, a: Vec2, b: Vec2, width: number, co
     if (twice >= dy) { error += dy; x += sx; }
     if (twice <= dx) { error += dx; y += sy; }
   }
+}
+
+function clipLimbEnd(ctx: CanvasRenderingContext2D, start: Vec2, end: Vec2): void {
+  const axis = unit(v(end.x - start.x, end.y - start.y));
+  const extent = 128;
+  const side = v(-axis.y * extent, axis.x * extent);
+  const back = v(start.x - axis.x * extent, start.y - axis.y * extent);
+  ctx.beginPath();
+  ctx.moveTo(end.x + side.x, end.y + side.y);
+  ctx.lineTo(end.x - side.x, end.y - side.y);
+  ctx.lineTo(back.x - side.x, back.y - side.y);
+  ctx.lineTo(back.x + side.x, back.y + side.y);
+  ctx.closePath();
+  ctx.clip();
 }
 
 function label(ctx: CanvasRenderingContext2D, text: string, point: Vec2, color: string): void {
@@ -363,7 +379,8 @@ export class Renderer {
   draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null): void {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
-    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas, view.assist, view.quality, view.motion, view.ids]
+    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas,
+      view.assist, view.endpointDetails, view.colliders, view.avoidance, view.quality, view.motion, view.ids]
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
@@ -372,7 +389,10 @@ export class Renderer {
       : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
     const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview,
       !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z, view.range && sim.reachLevels?.result,
-      view.range && sim.reachDebug?.goal.x, view.range && sim.reachDebug?.goal.y, view.range && sim.reachDebug?.goal.z].join('|');
+      view.range && sim.reachDebug?.goal.x, view.range && sim.reachDebug?.goal.y, view.range && sim.reachDebug?.goal.z,
+      view.assist && sim.contactAssist?.targetHold, view.assist && sim.contactAssist?.candidate?.point.x,
+      view.assist && sim.contactAssist?.candidate?.point.y, view.assist && sim.contactAssist?.candidate?.point.z,
+      view.endpointDetails && sim.directContactTrace?.outcome].join('|');
     if (!this.impulses.length && !this.actor.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
@@ -415,40 +435,9 @@ export class Renderer {
       ctx.arc(selectedPoint.x, selectedPoint.y, 5, 0, Math.PI * 2);
       ctx.stroke();
     }
-    if (view.assist && sim.moveMode !== 'DynamicMove') {
-      const read = aim?.assist ?? sim.inspectContactAssist(selected);
-      const panel = sim.panelAt(read.origin);
-      ctx.save();
-      ctx.setLineDash([2, 3]);
-      ctx.lineWidth = 1;
-      const origin = read.candidate?.point ?? read.origin;
-      ctx.strokeStyle = '#72e6d1';
-      if (read.radius > 0) this.rangeRing(origin, origin, read.radius, panel);
-      ctx.strokeStyle = '#ffcf72';
-      if (read.bestRadius > 0) this.rangeRing(origin, origin, read.bestRadius, panel);
-      ctx.restore();
-    }
-    if (view.areas) {
-      ctx.save();
-      ctx.lineWidth = 1;
-      for (const rock of sim.holdVolumes) {
-        if (!(isHand(selected) ? rock.hold.hands : rock.hold.feet)) continue;
-        for (const optimal of [false, true]) {
-          ctx.strokeStyle = optimal ? '#fff8c5' : isHand(selected) ? '#f7cf7d' : '#7cd9ed';
-          ctx.setLineDash(optimal ? [2, 2] : []);
-          for (const area of contactOutlines(rock, selected, optimal)) {
-            ctx.beginPath();
-            area.forEach((point, i) => {
-              const p = this.project(point);
-              if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
-            });
-            ctx.closePath();
-            ctx.stroke();
-          }
-        }
-      }
-      ctx.restore();
-    }
+    const assist = view.assist && sim.moveMode !== 'DynamicMove' ? aim?.assist ?? sim.inspectContactAssist(selected) : undefined;
+    if (view.areas || assist) this.drawContactRegions(sim, selected, !!view.areas, assist);
+    if (view.endpointDetails) this.drawContactEndpoints(sim, selected);
     if (view.colliders) {
       ctx.save();
       const collision = sim.lastDynamicCollision ?? sim.poseReport?.collision;
@@ -854,6 +843,101 @@ export class Renderer {
 
   get transparentParts() { return this.actor.transparentParts; }
 
+  private drawContactRegions(sim: Simulation, limb: Limb, areas: boolean, assist?: AssistReading): void {
+    const ctx = this.ctx;
+    const stroke = (points: readonly Vec3[]) => {
+      if (points.length < 2) return;
+      ctx.beginPath();
+      points.forEach((point, i) => {
+        const { x, y } = this.project(point);
+        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.lineWidth = 1;
+    for (const volume of sim.holdVolumes) {
+      if (volume.hold.onRoute === false || !(isHand(limb) ? volume.hold.hands : volume.hold.feet)) continue;
+      const valid = contactOutlines(volume, limb);
+      const radius = assist && (assist.targetHold === volume.id ? assist.identificationRadius :
+        assistEnvelope(volume, limb, assist.baseRadius, assist.baseBestRadius, assist.mode).identificationRadius);
+      if (radius && radius > 0) {
+        ctx.strokeStyle = assist.targetHold === volume.id ? '#92ffdd' : '#72e6d1a0';
+        ctx.setLineDash([2, 3]);
+        for (const points of valid) {
+          if (points.length < 2) continue;
+          const right = volume.panel?.right ?? v(1);
+          const up = volume.panel?.up ?? v(0, 1);
+          stroke(Array.from({ length: 32 }, (_, index) => {
+            const angle = index * Math.PI / 16;
+            const heading = add(scale(right, Math.cos(angle)), scale(up, Math.sin(angle)));
+            const edge = points.reduce((best, point) => dot(point, heading) > dot(best, heading) ? point : best);
+            return add(edge, scale(heading, radius));
+          }));
+        }
+      }
+      if (areas) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#94c9ff';
+        valid.forEach(stroke);
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = '#ffe1a0';
+        contactOutlines(volume, limb, true).forEach(stroke);
+        for (const at of contactOptima(volume, limb).map((point) => this.project(point))) {
+          pixelRect(ctx, at.x - 1, at.y - 1, 3, 3, '#ffe1a0');
+        }
+      }
+    }
+    if (assist) {
+      const reading = assist.trigger ? assist : sim.contactAssist?.limb === limb && sim.contactAssist.trigger ? sim.contactAssist : assist;
+      const trace = sim.directContactTrace;
+      const failedPoint = trace?.limb === limb && trace.target?.holdId === reading.targetHold ? trace.target?.point : undefined;
+      const candidate = reading.candidate?.point ?? failedPoint;
+      const before = this.project(reading.origin);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#dfffda';
+      ctx.strokeRect(before.x - 2.5, before.y - 2.5, 5, 5);
+      if (candidate) {
+        const after = this.project(candidate);
+        const color = reading.candidate ? '#abffe6' : '#ffb090';
+        line(ctx, before, after, 1, color);
+        ctx.strokeStyle = color;
+        ctx.strokeRect(after.x - 3.5, after.y - 3.5, 7, 7);
+        label(ctx, reading.targetHold ?? reading.candidate?.hold.id ?? '', { x: after.x, y: after.y - 8 }, color);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawContactEndpoints(sim: Simulation, selected: Limb): void {
+    const ctx = this.ctx;
+    ctx.save();
+    for (const id of LIMBS) {
+      const { root } = sim.rig.limbs[id];
+      const shoulder = this.project(root);
+      const tip = this.project(sim.rig.bones[`${id}End`].end);
+      const anchor = sim.limbs[id].contact?.point;
+      ctx.strokeStyle = LIMB_COLOR[id];
+      ctx.strokeRect(shoulder.x - 2.5, shoulder.y - 2.5, 5, 5);
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, id === selected ? 5 : 3, 0, Math.PI * 2);
+      ctx.stroke();
+      if (anchor) {
+        const at = this.project(anchor);
+        line(ctx, tip, at, 1, '#fff3b6');
+        pixelRect(ctx, at.x - 2, at.y, 5, 1, '#fff3b6');
+        pixelRect(ctx, at.x, at.y - 2, 1, 5, '#fff3b6');
+      }
+    }
+    const trace = sim.directContactTrace;
+    if (trace?.limb === selected && trace.outcome) {
+      const tip = this.project(trace.attempted);
+      label(ctx, trace.outcome, { x: tip.x, y: tip.y + 11 }, '#ffb090');
+    }
+    ctx.restore();
+  }
+
   private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number, focus?: Limb, targets?: readonly Vec3[]): void {
     const { rig, body, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
@@ -916,7 +1000,11 @@ export class Renderer {
         const { x, y } = this.project(bone.start);
         if (strain) pixelRect(ctx, x - 2, y - 1, 4, 3, strain === 2 ? '#e8706e' : '#efba71');
       };
-      if (sprite) { this.drawSprite(ctx, bone, sprite); markLoad(); return; }
+      if (sprite) {
+        this.drawSprite(ctx, bone, sprite, !!limb);
+        markLoad();
+        return;
+      }
       if (id === 'torso') {
         const width = body.shoulderWidthCm / DEFAULT_BODY.shoulderWidthCm;
         line(ctx, pelvis, chest, 31 * width, OUTLINE);
@@ -952,6 +1040,10 @@ export class Renderer {
         const b = this.project(bone.end);
         if (id.endsWith('Upper')) b.x += jointOffset;
         if (id.endsWith('Lower')) a.x += jointOffset;
+        if (limb) {
+          ctx.save();
+          clipLimbEnd(ctx, a, b);
+        }
         line(ctx, a, b, width, OUTLINE);
         line(ctx, a, b, width - 3, color);
         if (limb) {
@@ -962,6 +1054,7 @@ export class Renderer {
             const n = unit(v(b.x - a.x, b.y - a.y));
             line(ctx, { x: b.x - n.x * 3, y: b.y - n.y * 3 }, b, style === 'toe' || style === 'crimp' || style === 'pocket' ? 2 : 3, highlight);
           }
+          ctx.restore();
           markLoad();
         }
       }
@@ -979,10 +1072,11 @@ export class Renderer {
     }
   }
 
-  private drawSprite(ctx: CanvasRenderingContext2D, bone: Bone, sprite: Layers): void {
+  private drawSprite(ctx: CanvasRenderingContext2D, bone: Bone, sprite: Layers, terminal: boolean): void {
     const p = this.project(bone.start);
     const end = this.project(bone.end);
     ctx.save();
+    if (terminal) clipLimbEnd(ctx, p, end);
     ctx.translate(Math.round(p.x), Math.round(p.y));
     ctx.rotate(Math.atan2(end.y - p.y, end.x - p.x) + (sprite.angleOffset ?? 0));
     ctx.drawImage(sprite.image, (sprite.offset?.x ?? 0) - sprite.pivot.x, (sprite.offset?.y ?? 0) - sprite.pivot.y);

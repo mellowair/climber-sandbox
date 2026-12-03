@@ -148,7 +148,7 @@ export function trainingLab(id: string | null): RouteData | undefined {
     { ...foot, id: 'V03', type: 'Volume', shape: 'triangle', position: v(-.76,.59,.163), size: { x:.18, y:.155 },
       rotationDeg: 90, sculpted: false, friction: .72, feet: true, match: true,
       contactPatches: { hand: [], foot: [] }, contactCapacity: { allowMatch: true, maxFootContacts: 2, maxTotalContacts: 2 } },
-    { ...foot, id: 'E01', wallRegion: 'slab', position: v(-.245,.67,.090), shape: 'rail',
+    { ...foot, id: 'E01', wallRegion: 'slab', position: v(-.245,.67,.090), shape: 'rail', assist: { precision: true },
       size: { x: .137, y: .054 }, effective: { x: .128, y: .034 }, contactPatches: {
         hand: [], foot: [{ center: v(), radius: { x: .10,y: .023 }, style: 'sideEdge' }],
       } },

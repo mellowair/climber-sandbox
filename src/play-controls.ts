@@ -3,6 +3,7 @@ import { clamp01, length, mix, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
 import { isHand } from './model.ts';
 import type { Limb, PlayerIntent, WorldTarget } from './model.ts';
+import type { ContactAlignment } from './simulation.ts';
 import type { Preview, Simulation } from './simulation.ts';
 import { LIMB_LABELS } from './simulation.ts';
 
@@ -97,7 +98,7 @@ export class PlayControls {
     return this.press && this.isCharging(now) ? this.sim.preview(this.intent(this.press, now, aim, target), false, true) : this.sim.staticPreview();
   }
 
-  prepare(now: number, direction: Vec2, aim: Vec2): void {
+  prepare(now: number, direction: Vec2, aim: Vec2, projectDirection?: ContactAlignment): void {
     const press = this.press;
     if (press || this.queued) {
       if (press && this.isCharging(now)) {
@@ -121,7 +122,7 @@ export class PlayControls {
       return;
     }
     if (!this.direct && this.sim.beginDirect(this.selected)) this.direct = this.selected;
-    if (this.direct) this.sim.aimStatic(direction);
+    if (this.direct) this.sim.aimStatic(direction, projectDirection);
   }
 
   next(): void {

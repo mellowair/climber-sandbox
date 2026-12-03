@@ -172,7 +172,7 @@ get('reach-export').addEventListener('click', () => {
 });
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
-  avoidance: get<HTMLInputElement>('draw-avoidance'),
+  avoidance: get<HTMLInputElement>('draw-avoidance'), endpointDetails: get<HTMLInputElement>('draw-contact-endpoints'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
 const angle = get<HTMLInputElement>('angle');
@@ -767,10 +767,15 @@ function updateInterface(aim: Preview | null, fps: number): void {
     const levels = sim.reachLevels;
     const drive = aim?.cooperation ?? levels?.cooperation;
     const roots = LIMBS.map((id) => `${LIMB_LABELS[id]} ${coords(sim.rig.limbs[id].root)}`).join(' · ');
+    const trace = sim.directContactTrace?.limb === selection ? sim.directContactTrace : null;
+    const trials = trace?.trials.slice(-8).map(({ holdId, point, root, distance, maximum, failure, path }) =>
+      `${holdId} 落点 ${coords(point)} · 求解肩/髋 ${coords(root)} · ${distance.toFixed(3)} / ${maximum.toFixed(3)} m · ${failure ?? '姿态可行'} · 路径 ${path?.length ?? 0} 点`);
     text(reachLevels, [
       `等级 ${levels?.allowed ?? '—'}  ·  固定支撑 ${levels?.fixed ?? '—'}  ·  执行 ${levels?.result ?? (reach ? '可行或待确认' : '—')}`,
       `肩/髋世界坐标 m  ${roots}`,
       `目标 ${coords(reach?.goal)} m  ·  实际距离 ${reach?.distance.toFixed(3) ?? '—'} m  ·  实际最大骨长 ${reach?.maximum.toFixed(3) ?? '—'} m`,
+      ...(trace ? [`直接移动 ${trace.target?.holdId ?? '—'} · 原末端 ${coords(trace.origin)} · 输入目标 ${coords(trace.attempted)} · 最终 ${trace.outcome ?? '—'}`,
+        ...(trials ?? [])] : []),
       drive ? `发力脚 ${drive.feet.map(({ limb }) => LIMB_LABELS[limb]).join('、')} · 输出 ${pct(drive.output)} · 主动脱脚 ${levels?.released ? LIMB_LABELS[levels.released] : '—'} · 抓点间隙 ${levels?.captureGap?.toFixed(3) ?? '—'} m`
         : `协同发力  ${levels?.pushFailure ?? '—'}`,
       '浅蓝为固定肩髋截面，金色为调整后姿态截面和候选轨迹。',

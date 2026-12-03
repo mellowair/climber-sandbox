@@ -93,6 +93,7 @@ export type Hold = {
   fitGeometry?: ContactFitGeometry;
   sculpted?: boolean;
   contactPatches?: { hand: readonly ContactPatch[]; foot: readonly ContactPatch[] };
+  assist?: { precision?: boolean; radiusScale?: number; depthScale?: number };
   volumeSurfaces?: Readonly<Record<string, VolumeFaceRule>>;
   support?: { hand?: HoldSupport; foot?: HoldSupport & { mode?: Exclude<ForceMode, 'grip' | 'sloper'> } };
   impactTolerance?: number;

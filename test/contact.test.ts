@@ -9,10 +9,11 @@ import { snapContact } from '../src/contact-assist.ts';
 import { inspectContactSpace } from '../src/contact-space.ts';
 import { abilityPreset } from '../src/support-profile.ts';
 import { trainingLab } from '../src/training-lab.ts';
-import { panelContact, wallPoint } from '../src/holds.ts';
-import { distance, length, scale, unit, v } from '../src/math.ts';
+import { panelContact, positionInContactRegion, wallPoint } from '../src/holds.ts';
+import { add, distance, length, scale, unit, v } from '../src/math.ts';
 import type { Vec3 } from '../src/math.ts';
 import type { Contact, Hold, Limb } from '../src/model.ts';
+import { holdVolume } from '../src/route-geometry.ts';
 import { Simulation } from '../src/simulation.ts';
 import { GYM_ROUTE } from '../src/test-wall.ts';
 
@@ -125,6 +126,45 @@ test('static assist ranks a nearby legal match above the occupied perfect grip o
   assert.ok(read.candidate!.point.x > manual.point.x);
   assert.equal(read.candidate!.quality, 1, 'the neighboring position is inside the same broad optimal area');
   assert.ok(distance(read.candidate!.point, manual.point) <= read.radius);
+});
+
+test('vertical small foot pad separates the identification envelope from the unchanged supporting footprint', () => {
+  const sim = new Simulation(trainingLab('vertical')!);
+  const base = sim.holdVolumes.find(({ id }) => id === 'T07')!;
+  assert.equal(base.panel?.segment.angle, 0);
+  const hold: Hold = { ...base.hold, contactPatches: { hand: [], foot: [{ center: v(), radius: v(.028, .018), style: 'toe' }] } };
+  const rock = holdVolume(hold, base.panel);
+  const target = panelContact(rock, hold.position, 'rightFoot')!;
+  const origin = add(target.point, add(scale(base.panel!.right, .064), scale(base.panel!.normal, .082)));
+  const request = { mode: 'DirectMove' as const, limb: 'rightFoot' as const, origin, direction: scale(base.panel!.right, -1), speed: .33,
+    control: 60, stability: 1, volumes: [rock], manual: null, accepts: (candidate: Contact) => positionInContactRegion(candidate, candidate.surfaceLocal!) };
+  const ordinary = snapContact(request);
+  assert.equal(ordinary.candidate?.hold.id, 'T07');
+  assert.ok(ordinary.lateralCorrection < .044 && Math.abs(ordinary.depthCorrection - .082) < 1e-8);
+  assert.ok(ordinary.identificationRadius > ordinary.candidate!.region!.radius.x);
+  assert.deepEqual(ordinary.candidate!.region!.radius, v(.028, .018));
+  assert.equal(snapContact({ ...request, accepts: () => false }).candidate, null);
+  const precision = holdVolume({ ...hold, assist: { precision: true } }, base.panel);
+  assert.equal(snapContact({ ...request, volumes: [precision] }).candidate, null);
+});
+
+test('static recognition tries the optimal point, then legal alternatives if the closest sample cannot be reached', () => {
+  const sim = override('T02', { contactPatches: { foot: [], hand: [{ ...handPatch[0],
+    optimal: [{ center: v(.04), radius: v(.006, .012) }],
+    falloff: { distance: .025, scale: .58, exponent: 2, minimum: .70 } }] } });
+  const rock = sim.holdVolumes.find(({ id }) => id === 'T02')!;
+  const manual = sample(sim, 'rightHand', 'T02', .02);
+  const request = { mode: 'DirectMove' as const, limb: 'rightHand' as const, origin: manual.point, direction: v(1), speed: 0,
+    control: 60, stability: 1, volumes: [rock], manual, accepts: (_: Contact) => true };
+  const best = snapContact(request);
+  assert.equal(best.kind, 'best');
+  assert.equal(best.after, 1);
+  const ordinary = snapContact({ ...request, accepts: (candidate) => candidate.surfaceLocal!.x < .026 });
+  assert.equal(ordinary.after, manual.quality);
+  assert.equal(ordinary.candidateOptions[0].stage, 'path');
+  const changed = snapContact({ ...request, direction: v(-1), accepts: (candidate) => candidate.surfaceLocal!.x < .018 });
+  assert.equal(changed.candidate?.hold.id, 'T02');
+  assert.ok(changed.candidate!.quality < .90);
 });
 
 test('a one-foot rock swaps only on release and hands never leave their original pins', () => {

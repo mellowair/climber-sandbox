@@ -5,12 +5,15 @@ import { SNAP, snapContact, snapRadii } from '../src/contact-assist.ts';
 import { CONTACT_LAB } from '../src/contact-lab.ts';
 import { dynamicLab } from '../src/dynamic-lab.ts';
 import { panelContact, wallPoint } from '../src/holds.ts';
-import { add, distance, length, scale, unit, v } from '../src/math.ts';
+import { add, distance, length, scale, sub, unit, v } from '../src/math.ts';
 import type { Contact, Limb, WorldTarget } from '../src/model.ts';
 import { FOLDED_ROUTE } from '../src/route-data.ts';
 import { HAND_POWER_HINT, Simulation } from '../src/simulation.ts';
 import { PlayControls } from '../src/play-controls.ts';
 import { holdVolume, traceHoldPath } from '../src/route-geometry.ts';
+import { trainingLab } from '../src/training-lab.ts';
+import { WallProjection } from '../src/wall-projection.ts';
+import { POSE_STAGE } from '../src/config.ts';
 
 const boot = () => {
   const sim = new Simulation(CONTACT_LAB);
@@ -77,6 +80,60 @@ test('the Folded start releases either foot by stick alone and holds both hand p
   assert.equal(sim.support!.forces.leftFoot.y, 0);
   assert.equal(sim.support!.forces.rightFoot.y, 0);
 });
+
+test('a vertical hand reach uses the nearby legal surface before rejecting a full-stick air target', () => {
+  const result = continuousSurfaceApproach('reach-0', 'rightHand', 'A01', 0, .085);
+  assert.ok(result.tick < 30);
+  assert.equal(result.failures.includes('REACH_LIMIT'), false);
+});
+
+test('a vertical small foot catches with the stick held on an offset aim', () => {
+  const result = continuousSurfaceApproach('technique', 'leftFoot', 'T01', .045, .045);
+  assert.ok(result.tick < 36);
+  assert.notEqual(result.contact.auxiliary, 'BraceContact');
+});
+
+function continuousSurfaceApproach(lab: string, limb: Limb, holdId: string, x: number, y: number) {
+  const route = trainingLab(lab)!;
+  const sim = new Simulation(route);
+  const controls = new PlayControls(sim);
+  const view = new WallProjection(0, route.camera);
+  const volume = sim.holdVolumes.find(({ id }) => id === holdId)!;
+  assert.equal(volume.panel!.segment.angle, 0);
+  const patch = volume.hold.contactPatches![limb.endsWith('Hand') ? 'hand' : 'foot'][0];
+  const aim = volume.panel!.at(wallPoint(volume.hold, v(patch.center.x + x, patch.center.y + y)));
+  const pinned = sim.anchors(limb);
+  const failures = [];
+  const surface = (from: typeof aim, to: typeof aim) => {
+    const delta = sub(view.project(to), view.project(from));
+    return unit(v(delta.x, delta.y), v());
+  };
+  controls.select(limb);
+  for (let tick = 1; tick <= 45; tick++) {
+    const end = sim.rig.limbs[limb].end, panel = sim.inputPanel(limb)!;
+    const screen = surface(end, aim);
+    const wall = view.planeDirection(screen, panel.right, panel.up, end);
+    const direction = unit(v(wall.x, wall.y));
+    controls.setMagnitude(1);
+    controls.prepare(tick * 1000 / 30, direction, direction, (from, to) => {
+      const axis = surface(from, to);
+      return axis.x * screen.x + axis.y * screen.y;
+    });
+    sim.stepPose();
+    controls.next();
+    failures.push(sim.reachDebug?.failure);
+    const report = sim.checkCurrentPose();
+    assert.ok(report.feasible && report.boneError <= POSE_STAGE.boneTolerance);
+    assert.deepEqual(sim.anchors(limb), pinned);
+    const contact = sim.limbs[limb].contact;
+    if (contact?.hold.id === holdId) {
+      assert.equal(sim.contactAssist?.trigger, '稳定自动接触');
+      assert.ok(distance(contact.point, sim.rig.limbs[limb].end) <= POSE_STAGE.contactTolerance);
+      return { contact, tick, failures };
+    }
+  }
+  assert.fail(sim.notice.text);
+}
 
 test('tapping selects persistently and steady joystick motion confirms before neutral', () => {
   const { sim, controls } = boot();

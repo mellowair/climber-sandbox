@@ -43,7 +43,7 @@ export const MATCH_HOLDS: readonly Hold[] = [
       hand: [{ center: v(), style: 'edge', radius: { x: .042, y: .020 } }], foot: [],
     } },
   { ...hand, id: 'M04', type: 'Crimp', shape: 'rail', position: v(0, .493, .087), size: { x: .056, y: .029 },
-    match: false, contactCapacity: { allowMatch: false, maxHandContacts: 1, maxTotalContacts: 1, allowSwap: true },
+    match: false, assist: { precision: true }, contactCapacity: { allowMatch: false, maxHandContacts: 1, maxTotalContacts: 1, allowSwap: true },
     contactPatches: { hand: [{ center: v(), style: 'crimp', radius: { x: .040, y: .023 } }], foot: [] } },
   { ...hand, id: 'M05', type: 'Jug', shape: 'rail', position: v(0, .325, .114), size: { x: .128, y: .060 },
     contactPatches: { hand: [

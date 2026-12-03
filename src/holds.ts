@@ -133,6 +133,18 @@ export function contactOutlines(volume: HoldVolume, limb: Limb, optimal = false)
   }))];
 }
 
+export function contactOptima(volume: HoldVolume, limb: Limb): Vec3[] {
+  const { hold } = volume;
+  const patches = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'];
+  if (!patches && hold.type === 'Volume') return [];
+  const points = patches?.flatMap((patch) => patchQuality(hold, patch).optimal.length ? [] :
+    patch.best?.length ? patch.best : [patch.center]) ?? (hold.sweetSpots.length ? hold.sweetSpots : [v()]);
+  return points.flatMap((point) => {
+    const contact = panelContact(volume, wallPoint(hold, point), limb);
+    return contact ? [contact.point] : [];
+  });
+}
+
 export function contactsAt(holds: readonly Hold[], limb: Limb, point: Vec2): Contact[] {
   const candidates: Contact[] = [];
   for (const hold of holds) {
