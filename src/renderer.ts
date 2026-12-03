@@ -25,6 +25,7 @@ import { panelSurfaces, reachPathPoint, routeLandmarks, routePad, routeVertices 
 import type { HoldVolume, RouteLandmark, Surface } from './route-geometry.ts';
 import { nearestPanel, reachSectionRadius } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
+import { GYM_COLORS, gymStructure } from './gym-environment.ts';
 
 const OUTLINE = '#26383a';
 const LIGHT = unit(v(-.43,.60,.83));
@@ -33,7 +34,7 @@ export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand
 const PALETTE: Record<HoldType, [string, string, string]> = {
   Jug: ['#4c775f', '#6f9b78', '#9dbc8d'], Crimp: ['#a2513c', '#c66c50', '#e79a66'],
   Sloper: ['#8a596c', '#a87686', '#c7989a'], Pinch: ['#4f636f', '#6a8794', '#99aeb1'],
-  Pocket: ['#91653d', '#b28153', '#d6a46b'], Edge: ['#956743', '#b58e58', '#dab780'],
+  Pocket: ['#674b79', '#a27ab1', '#caa7d4'], Edge: ['#8a5728', '#c18842', '#edb665'],
   Foothold: ['#496771', '#69899a', '#97b1b1'], Macro: ['#704c3e', '#b37b5d', '#efba8e'], Volume: ['#35434a', '#627779', '#a6bab3'],
 };
 
@@ -396,7 +397,7 @@ export class Renderer {
     if (!this.impulses.length && !this.actor.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
-    ctx.fillStyle = '#294039';
+    ctx.fillStyle = this.panels.length ? GYM_COLORS.room : '#294039';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     const pivot = this.camera.project({ x: 0, y: 0 });
     const ratio = this.camera.scale / this.scale;
@@ -698,12 +699,14 @@ export class Renderer {
   }
 
   private drawPanels(ctx: CanvasRenderingContext2D): void {
-    const colors = ['#aca18a','#c5aa86','#b9997f','#a88775','#8f7b6d'];
+    const colors = ['#e2cfac','#e7d2b3','#d9c0a0','#c5ac96','#ac9894'];
     const { minX, maxX } = this.route.bounds;
     const floor = (x: number, z: number, y = 0) => this.project(v(x, y, z));
-    poly(ctx, [floor(minX - 2,-1.8),floor(maxX + 2,-1.8),floor(maxX + 2,3.8),floor(minX - 2,3.8)], '#324b43');
-    for (let x = minX - 2; x < maxX + 2; x += .45) line(ctx, floor(x,-1.7), floor(x,3.7), 1, '#496559');
-    for (let z = -1.7; z < 3.7; z += .45) line(ctx, floor(minX - 2,z), floor(maxX + 2,z), 1, '#496559');
+    const left = minX - 5, right = maxX + 5, front = 6;
+    poly(ctx, [floor(left,-2.4),floor(right,-2.4),floor(right,front),floor(left,front)], GYM_COLORS.floor);
+    for (let x = left; x < right; x += .80) line(ctx, floor(x,-2.4), floor(x,front), 1, GYM_COLORS.floorSeam);
+    for (let z = -2; z < front; z += .80) line(ctx, floor(left,z), floor(right,z), 1, GYM_COLORS.floorSeam);
+    this.drawGymStructure(ctx);
     const skin = this.panels.flatMap((panel, i) => {
       const material = panel.segment.material?.color;
       const authored = material === undefined ? null : '#' + material.toString(16).padStart(6, '0');
@@ -713,7 +716,7 @@ export class Renderer {
     });
     for (const { face, color, shade } of skin.filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
       .sort((a,b) => this.surfaceDepth(a.face) - this.surfaceDepth(b.face))) {
-      const strength = .72 + .33 * Math.max(0, dot(face.normal, LIGHT));
+      const strength = .83 + .23 * Math.max(0, dot(face.normal, LIGHT));
       poly(ctx, face.points.map((point) => this.project(point)), lit(color, strength * shade));
     }
     for (const panel of this.panels) {
@@ -726,19 +729,40 @@ export class Renderer {
       poly(ctx,[p(width*.18,inset),p(width/2,inset),p(width/2,length-inset),p(width*.24,length-inset)], '#f8dfb428');
       line(ctx, face[3], face[2], 1, '#e4c49a');
       line(ctx, face[0], face[3], 2, '#7b6853');
-      for (let y = .16; y < length; y += .20) for (let x = -width/2 + .16; x < width/2; x += .20) {
+      for (let x = -width / 2 + 1.2; x < width / 2 - .25; x += 1.2) {
+        line(ctx, p(x,.018), p(x,length-.018), 1, '#715e4829');
+      }
+      for (let y = .16; y < length; y += .24) for (let x = -width/2 + .16; x < width/2; x += .24) {
         const q = p(x,y);
-        pixelRect(ctx,q.x,q.y,1,1,'#65564060');
+        pixelRect(ctx,q.x,q.y,1,1,'#65564047');
       }
     }
     const pad = routePad(this.panels[0]);
     const [a, b, c, d] = [floor(pad.minX,pad.minZ,pad.height), floor(pad.maxX,pad.minZ,pad.height),
       floor(pad.maxX,pad.maxZ,pad.height), floor(pad.minX,pad.maxZ,pad.height)];
-    poly(ctx,[b,c,floor(pad.maxX,pad.maxZ),floor(pad.maxX,pad.minZ)],'#485d78');
-    poly(ctx,[c,d,floor(pad.minX,pad.maxZ),floor(pad.maxX,pad.maxZ)],'#42556b');
-    poly(ctx,[a,b,c,d],'#687e96');
-    line(ctx,c,d,2,'#a0b8c0');
-    for (let x = pad.minX + .55; x < pad.maxX; x += .9) line(ctx,floor(x,pad.minZ,pad.height),floor(x,pad.maxZ,pad.height),1,'#486075');
+    poly(ctx,[b,c,floor(pad.maxX,pad.maxZ),floor(pad.maxX,pad.minZ)],GYM_COLORS.padEdge);
+    poly(ctx,[c,d,floor(pad.minX,pad.maxZ),floor(pad.maxX,pad.maxZ)],GYM_COLORS.padEdge);
+    poly(ctx,[a,b,c,d],GYM_COLORS.pad);
+    line(ctx,c,d,2,GYM_COLORS.padLight);
+    for (let x = pad.minX + .65; x < pad.maxX; x += 1.05) line(ctx,floor(x,pad.minZ,pad.height),floor(x,pad.maxZ,pad.height),1,GYM_COLORS.padSeam);
+    for (let z = pad.minZ + .90; z < pad.maxZ - .12; z += .90) line(ctx,floor(pad.minX,z,pad.height),floor(pad.maxX,z,pad.height),1,GYM_COLORS.padSeam);
+  }
+
+  private drawGymStructure(ctx: CanvasRenderingContext2D): void {
+    const faces = gymStructure(this.route.bounds).flatMap(({ center, size, color, light }) => {
+      const corner = (x: number, y: number, z: number) => add(center, v(x * size.x / 2, y * size.y / 2, z * size.z / 2));
+      const faces = [
+        { axis: v(0,0,1), points: [corner(-1,-1,1), corner(1,-1,1), corner(1,1,1), corner(-1,1,1)], shade: 1 },
+        { axis: v(1), points: [corner(1,-1,1), corner(1,-1,-1), corner(1,1,-1), corner(1,1,1)], shade: .87 },
+        { axis: v(-1), points: [corner(-1,-1,-1), corner(-1,-1,1), corner(-1,1,1), corner(-1,1,-1)], shade: .91 },
+        { axis: v(0,1), points: [corner(-1,1,1), corner(1,1,1), corner(1,1,-1), corner(-1,1,-1)], shade: 1.07 },
+      ];
+      return faces.filter(({ axis }) => this.projection.facing(axis, center)).map(({ points, shade }) => ({
+        projected: points.map((point) => this.project(point)), depth: this.projection.project(center).z,
+        color: light ? color : lit(color, shade),
+      }));
+    });
+    for (const face of faces.sort((a, b) => a.depth - b.depth)) poly(ctx, face.projected, face.color);
   }
 
   private hold(ctx: CanvasRenderingContext2D, volume: HoldVolume, names: boolean): void {

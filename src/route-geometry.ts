@@ -40,7 +40,7 @@ export function panelSurfaces(panel: SegmentFrame): Surface[] {
 export function routePad(panel: SegmentFrame) {
   const half = panel.segment.width / 2 + .12;
   const front = panel.origin.z + .08;
-  const back = front + 2.1;
+  const back = front + Math.max(2.1, panel.segment.width * .41);
   const height = .07;
   return { minX: panel.origin.x - half, maxX: panel.origin.x + half, minZ: front, maxZ: back, height };
 }

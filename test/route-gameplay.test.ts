@@ -327,15 +327,26 @@ test('a minimum Dyno requirement prevents static-only TOP even after standing tw
   const route = defineRoute({ ...FOLDED_ROUTE, rules: { minimumDynos: 1 } });
   const { gameplay, sim } = session(route);
   start(gameplay);
+  const chargedMove = (limb: Limb, hold: string, charge: number) => {
+    assert.ok(sim.execute(markedCommand(sim, limb, hold, charge)), sim.notice.text);
+    for (let i = 0; i < 65 && sim.actionBusy; i++) tick(gameplay);
+    assert.equal(sim.limbs[limb].contact?.hold.id, hold, sim.notice.text);
+  };
   for (const move of approach) staticMove(gameplay, move);
   staticMove(gameplay, ['rightHand', 'E01']);
-  for (const move of traverse) staticMove(gameplay, move);
+  for (const move of traverse) {
+    const [limb, hold] = move;
+    if (hold === 'S02') chargedMove(limb, hold, .82);
+    else if (hold === 'M01') chargedMove(limb, hold, limb === 'leftFoot' ? .68 : .58);
+    else staticMove(gameplay, move);
+  }
   staticMove(gameplay, ['leftHand', 'R03', v(-.11)]);
-  staticMove(gameplay, ['rightHand', 'R03', v(.075)]);
+  chargedMove('rightHand', 'R03', .85);
   for (let i = 0; i < 55; i++) tick(gameplay);
   assert.equal(sim.limbs.leftHand.contact?.hold.id, 'R03');
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'R03');
   assert.equal(sim.completed, false);
+  assert.equal(sim.routeDynos, 0);
   assert.equal(gameplay.state, 'Climbing');
   assert.match(sim.topStatus.reason, /至少 1 次有支撑发力的 Dyno/);
 });

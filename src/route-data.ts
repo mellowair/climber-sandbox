@@ -1,4 +1,4 @@
-import { finitePoint } from './math.ts';
+import { finitePoint, rad, v } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { AuthoredRoute, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
 import { GYM_ROUTE } from './test-wall.ts';
@@ -148,11 +148,36 @@ export function defineRoute(route: AuthoredRoute): AuthoredRoute {
 }
 
 const hands = ['leftHand', 'rightHand'] as const;
+const hallWidth = 7.6;
+const hallLengths = [1.45, 1.12, 1.27, 1.04, 1.10] as const;
+const hallPanels = GYM_ROUTE.segments!.map((segment, index) => ({ ...segment,
+  width: hallWidth, length: hallLengths[index], thickness: .22,
+  material: { name: '涂层胶合板', color: [0xe2cfac, 0xe7d2b3, 0xd9c0a0, 0xc5ac96, 0xac9894][index] },
+  collision: 'solidPanel' as const,
+}));
+const hallHeight = hallPanels.reduce((height, segment) => height + segment.length * Math.cos(rad(segment.angle)), 0);
+const startRise = hallLengths[0] - GYM_ROUTE.segments![0].length;
+const startSlope = rad(hallPanels[0].angle);
+const hallHolds = GYM_ROUTE.holds.map((hold) => {
+  const { x, y, z } = hold.position;
+  if (hold.wallRegion === 'slab') return { ...hold, position: v(x, y + startRise, z) };
+  if (hold.id === 'S02') return { ...hold, position: v(x, .57, z) };
+  if (hold.id === 'R03') return { ...hold, position: v(.055, .17, z) };
+  if (hold.id === 'V01') return { ...hold, size: { ...hold.size, x: hold.size.x + .02 },
+    effective: { ...hold.effective, x: hold.effective.x + .02 } };
+  return hold;
+});
+
 export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   ...GYM_ROUTE,
   id: 'folded', name: '折角', difficulty: '进阶', style: 'Mixed', status: 'available',
   description: '从平衡起步，越过折面与大体块，在屋檐处双手控制结束点。',
-  segments: GYM_ROUTE.segments!.map((segment) => ({ ...segment, material: { name: '涂层胶合板' }, collision: 'solidPanel' })),
+  bounds: { minX: -hallWidth / 2, maxX: hallWidth / 2, minY: 0, maxY: hallHeight + .18 },
+  segments: hallPanels,
+  holds: hallHolds,
+  initialPose: { ...GYM_ROUTE.initialPose, pelvis: v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(startSlope),
+    GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope)) },
+  camera: { ...GYM_ROUTE.camera, subjectFraction: .35, lowerBias: .125, targetRange: 2.0, zoomFactor: 1 },
   startHoldIds: ['F01', 'F02', 'J01', 'J02'],
   routeHoldIds: ['F01', 'F02', 'J01', 'J02', 'V01', 'E01', 'M01', 'P02', 'S02', 'R03'],
   optionalHoldIds: ['C02', 'H01'],

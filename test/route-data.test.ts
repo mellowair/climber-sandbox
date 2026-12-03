@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FOOT_SUPPORT, wallSmear } from '../src/foot-support.ts';
-import { distance, v } from '../src/math.ts';
+import { add, distance, scale, unit, v } from '../src/math.ts';
 import { defineRoute, FOLDED_ROUTE, ROUTES, routeRules, validateRoute } from '../src/route-data.ts';
 import type { AuthoredRoute } from '../src/route-data.ts';
-import { routeLandmarks, routeVertices } from '../src/route-geometry.ts';
+import { fitPerspective, routeLandmarks, routePad, routeVertices } from '../src/route-geometry.ts';
 import { holdMeshGeometry } from '../src/route-preview.ts';
 import { Simulation } from '../src/simulation.ts';
 import { GYM_ROUTE } from '../src/test-wall.ts';
 import { tracePanels, wallFrames } from '../src/wall-segments.ts';
+import { PerspectiveCamera, Vector3 } from 'three';
 
-test('one full-height authored route preserves the play wall and shares geometry with the preview', () => {
+test('the enlarged route moves physical holds and preserves character size and wall continuity', () => {
   assert.deepEqual(ROUTES.map(({ id }) => id), ['folded']);
   const sim = new Simulation(FOLDED_ROUTE);
   const previous = new Simulation(GYM_ROUTE);
@@ -19,9 +20,22 @@ test('one full-height authored route preserves the play wall and shares geometry
   assert.equal(FOLDED_ROUTE.optionalHoldIds.length, 2);
   assert.equal(sim.wallPanels.length, 5);
   assert.deepEqual(sim.wallPanels.map(({ segment }) => segment.angle), [-12, 0, 15, 45, 90]);
-  assert.ok(Math.max(...sim.wallPanels.flatMap(({ face }) => face.map(({ y }) => y))) > 4);
-  assert.deepEqual(sim.rig, previous.rig);
-  assert.deepEqual(routeVertices(sim.wallPanels, sim.holdVolumes, sim.wall), routeVertices(previous.wallPanels, previous.holdVolumes, previous.wall));
+  assert.ok(sim.wallPanels[0].segment.width > previous.wallPanels[0].segment.width * 1.3);
+  assert.ok(sim.wallPanels.at(-1)!.finish.y > previous.wallPanels.at(-1)!.finish.y + .30);
+  assert.ok(routePad(sim.wallPanels[0]).maxZ > routePad(previous.wallPanels[0]).maxZ + .75);
+  assert.deepEqual(sim.body, previous.body);
+  assert.ok(sim.checkCurrentPose().feasible);
+  for (const [index, panel] of sim.wallPanels.entries()) {
+    if (index) {
+      assert.deepEqual(panel.face[0], sim.wallPanels[index - 1].face[3]);
+      assert.deepEqual(panel.face[1], sim.wallPanels[index - 1].face[2]);
+    }
+  }
+  for (const id of ['F01', 'V01', 'R03']) {
+    const before = previous.holdVolumes.find((hold) => hold.id === id)!;
+    const after = sim.holdVolumes.find((hold) => hold.id === id)!;
+    assert.ok(after.point.y > before.point.y + .25);
+  }
   assert.deepEqual(routeLandmarks(sim.wall), new Map([
     ['F01', 'start'], ['F02', 'start'], ['J01', 'start'], ['J02', 'start'], ['R03', 'finish'],
   ]));
@@ -32,6 +46,7 @@ test('one full-height authored route preserves the play wall and shares geometry
   const marksUseAuthoring = { ...FOLDED_ROUTE, startHoldIds: ['J01'] };
   assert.equal(routeLandmarks(marksUseAuthoring).has('J02'), false);
   const volume = sim.holdVolumes.find(({ hold }) => hold.type === 'Volume')!;
+  assert.ok(volume.hold.size.x > previous.holdVolumes.find(({ id }) => id === volume.id)!.hold.size.x);
   const mesh = holdMeshGeometry(volume);
   const points = mesh.getAttribute('position');
   const shared = volume.surfaces.flatMap(({ points }) => points);
@@ -39,6 +54,23 @@ test('one full-height authored route preserves the play wall and shares geometry
     assert.ok(shared.some((point) => distance(point, v(points.getX(i), points.getY(i), points.getZ(i))) < .000001));
   }
   mesh.dispose();
+});
+
+test('all points of the enlarged Folded wall fit front, side and angled preview cameras', () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const points = routeVertices(sim.wallPanels, sim.holdVolumes, sim.wall);
+  for (const aspect of [1.2, 1.6, 2.2]) for (const offset of [v(0,-.07,1), v(1,-.12,.19), v(.55,-.135,1)]) {
+    const { distance, center } = fitPerspective(points, offset, 37, aspect);
+    const camera = new PerspectiveCamera(37, aspect, .03, 65);
+    const eye = add(center, scale(unit(offset), distance));
+    camera.position.set(eye.x, eye.y, eye.z);
+    camera.lookAt(center.x, center.y, center.z);
+    camera.updateMatrixWorld();
+    for (const { x, y, z } of points) {
+      const point = new Vector3(x, y, z).project(camera);
+      assert.ok(Math.abs(point.x) < .85 && Math.abs(point.y) < .85 && Math.abs(point.z) < 1);
+    }
+  }
 });
 
 test('style defaults and local rules vary independently from the authored wall angles', () => {

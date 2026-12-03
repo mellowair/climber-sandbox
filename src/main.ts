@@ -265,7 +265,11 @@ segmentSelect.addEventListener('change', reflectSegment);
 depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = sim.wall.label;
-const wallSummary = () => `${route.difficulty} · ${ROUTE_STYLES[route.style].label} · ${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
+const wallSummary = () => {
+  const base = `${route.difficulty} · ${ROUTE_STYLES[route.style].label} · ${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
+  const first = sim.wallPanels[0], last = sim.wallPanels.at(-1);
+  return first && last ? `${base} · ${first.segment.width.toFixed(1)}\u00a0×\u00a0${(last.finish.y - first.origin.y).toFixed(1)}\u00a0m` : base;
+};
 function togglePause(): void {
   sim.paused = !sim.paused;
   sim.say(sim.paused ? '已暂停。' : '继续攀爬。');
