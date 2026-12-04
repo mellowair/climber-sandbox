@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { Bone, Camera, SkinnedMesh, Vector3 } from 'three';
+import type { Object3D } from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { CharacterRig } from '../src/character-rig.ts';
+import { syncCharacterCamera } from '../src/character-renderer.ts';
+import { LIMBS } from '../src/model.ts';
+import { FOLDED_ROUTE } from '../src/route-data.ts';
+import { Simulation } from '../src/simulation.ts';
+import { WallProjection } from '../src/wall-projection.ts';
+import { trainingLab } from '../src/training-lab.ts';
+import { panelContact } from '../src/holds.ts';
+import { v } from '../src/math.ts';
+
+async function character() {
+  const buffer = await readFile(new URL('../public/models/quaternius-adventurer.glb', import.meta.url));
+  const { scene, animations } = await new GLTFLoader().parseAsync(Uint8Array.from(buffer).buffer, '');
+  assert.equal(animations.length, 0);
+  return { scene, binding: new CharacterRig(scene) };
+}
+
+test('the shipped skin follows four exact render anchors without mutating the Folded starting state', async () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const state = JSON.stringify([sim.rig, sim.anchors(), sim.support]);
+  const { binding, scene } = await character();
+  binding.sync(sim);
+  assert.equal(JSON.stringify([sim.rig, sim.anchors(), sim.support]), state);
+  verifyEndpoints(sim, binding);
+  let triangles = 0;
+  scene.traverse((part) => {
+    if (!(part instanceof SkinnedMesh)) return;
+    triangles += part.geometry.index!.count / 3;
+    const vertices = part.geometry.getAttribute('position').count;
+    for (let i = 0; i < vertices; i++) {
+      const world = part.getVertexPosition(i, new Vector3()).applyMatrix4(part.matrixWorld);
+      assert.ok([world.x, world.y, world.z].every(Number.isFinite), part.name);
+    }
+  });
+  assert.equal(triangles, 6796);
+});
+
+test('the same bind mapping holds through live Dyno, catch, swing and settled hang poses', async () => {
+  const sim = new Simulation(trainingLab('dyno-hang')!);
+  const { binding, scene } = await character();
+  const checkLegs = legOrientationCheck(scene);
+  const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
+  const contact = panelContact(volume, volume.hold.position, 'rightHand')!;
+  assert.ok(sim.execute({ limb: 'rightHand', force: 1, charge: 1, adjust: false,
+    direction: v(0, 1),
+    mode: 'DynamicMove', target: { holdId: volume.id, point: contact.point } }), sim.notice.text);
+  const states = new Set<string>();
+  for (let i = 0; i < 100; i++) {
+    sim.stepPose();
+    binding.sync(sim);
+    verifyEndpoints(sim, binding);
+    checkLegs(sim);
+    states.add(sim.bodyState);
+  }
+  assert.ok(states.has('DynamicExecuting') || states.has('Airborne'));
+  assert.ok(states.has('Swinging') || states.has('RelaxedHang'), [...states].join('/'));
+});
+
+test('the front of each kneecap, shin and shoe follows the bend through the Folded start and a hip turn', async () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const { binding, scene } = await character();
+  const checkLegs = legOrientationCheck(scene);
+  binding.sync(sim);
+  checkLegs(sim);
+  assert.ok(sim.shiftBody(v(), 0, 0, Math.PI / 36));
+  binding.sync(sim);
+  checkLegs(sim);
+  verifyEndpoints(sim, binding);
+});
+
+const worldVector = ({ x, y, z }: { x: number; y: number; z: number }) => new Vector3(x, y, z);
+const worldPosition = (bone: Bone) => new Vector3().setFromMatrixPosition(bone.matrixWorld);
+function legOrientationCheck(scene: Object3D) {
+  const legs = (['leftFoot', 'rightFoot'] as const).map((limb) => {
+    const suffix = limb === 'leftFoot' ? 'L' : 'R';
+    const [thigh, shin, shoe] = ['UpperLeg', 'LowerLeg', 'Foot'].map(name => {
+      const bone = scene.getObjectByName(name + suffix);
+      assert.ok(bone instanceof Bone);
+      return bone;
+    });
+    const toe = new Vector3(worldPosition(shoe).x, .013, .2592);
+    const sample = (bone: Bone, end: Vector3, front: Vector3) => {
+      const axis = end.sub(worldPosition(bone)).normalize();
+      const local = front.addScaledVector(axis, -front.dot(axis)).transformDirection(bone.matrixWorld.clone().invert());
+      return () => local.clone().transformDirection(bone.matrixWorld);
+    };
+    return { limb, bones: [thigh, shin, shoe],
+      fronts: [sample(thigh, worldPosition(shin), new Vector3(0, 0, 1)),
+        sample(shin, worldPosition(shoe), new Vector3(0, 0, 1)), sample(shoe, toe, new Vector3(0, 1, 0))] };
+  });
+  return (sim: Simulation) => {
+    for (const { limb, bones, fronts } of legs) {
+      const { root, joint, wrist } = sim.rig.limbs[limb];
+      const thigh = worldVector(joint).sub(worldVector(root)).normalize();
+      const shin = worldVector(wrist).sub(worldVector(joint)).normalize();
+      const alignment = thigh.dot(shin);
+      const shinFront = thigh.clone().addScaledVector(shin, -alignment).normalize();
+      const thighFront = thigh.clone().multiplyScalar(alignment).sub(shin).normalize();
+      const expected = [thighFront, shinFront, shinFront];
+      for (const [index, p] of [root, joint, wrist].entries()) {
+        assert.ok(worldPosition(bones[index]).distanceTo(worldVector(p)) < 1e-6, bones[index].name + ' position');
+        assert.ok(fronts[index]().dot(expected[index]) > .999, bones[index].name + ' front rotated off the bend plane');
+      }
+    }
+  };
+}
+
+function verifyEndpoints(sim: Simulation, binding: CharacterRig) {
+  for (const limb of LIMBS) {
+    const { x, y, z } = sim.rig.limbs[limb].end;
+    assert.ok(binding.endpoints.get(limb)!.distanceTo(new Vector3(x, y, z)) < 1e-6);
+  }
+}
+
+test('WebGL and Canvas project the same world position in orthographic and perspective modes', () => {
+  const stage = { width: 932, height: 430, center: { x: .12, y: 2.65 }, scale: 185 };
+  for (const mode of ['orthographic', 'perspective'] as const) for (const yaw of [-38, 35]) {
+    const projection = new WallProjection(0, { yaw, pitch: 18, mode, distance: 9 }, v(.15, 4, .62));
+    const camera = new Camera();
+    syncCharacterCamera(camera, projection, stage);
+    for (const p of [v(), v(1, 4, .9), v(-.5, 2, .3)]) {
+      const ndc = new Vector3(p.x, p.y, p.z).project(camera);
+      const flat = projection.project(p);
+      assert.ok(Math.abs(ndc.x - (flat.x - stage.center.x) * stage.scale * 2 / stage.width) < 1e-9, mode);
+      assert.ok(Math.abs(ndc.y - (flat.y - stage.center.y) * stage.scale * 2 / stage.height) < 1e-9, mode);
+    }
+  }
+});

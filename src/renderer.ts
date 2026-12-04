@@ -18,25 +18,20 @@ import { add, clamp, distance, dot, length, rad, scale, sub, unit, v } from './m
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import { gravityDirection } from './wall-geometry.ts';
-import type { HoldType, Limb, RouteData, WorldTarget } from './model.ts';
+import type { Limb, RouteData, WorldTarget } from './model.ts';
 import type { Bone, Skeleton } from './rig.ts';
 import type { Preview, Simulation } from './simulation.ts';
 import { panelSurfaces, reachPathPoint, routeLandmarks, routePad, routeVertices } from './route-geometry.ts';
 import type { HoldVolume, RouteLandmark, Surface } from './route-geometry.ts';
 import { nearestPanel, reachSectionRadius } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
-import { GYM_COLORS, gymStructure } from './gym-environment.ts';
+import { GYM_COLORS, GYM_PIXELS, HOLD_COLORS, gymFacets, gymFloorLight, gymMatSeams, gymPanelInlays, gymRasterSize, gymStructure } from './gym-environment.ts';
+import type { CharacterMode, CharacterRenderer } from './character-renderer.ts';
 
 const OUTLINE = '#26383a';
 const LIGHT = unit(v(-.43,.60,.83));
-const TEXTURE = { width: 360, height: 292 };
+const TEXTURE = { width: 560, height: 392 };
 export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand: '#f0bd68', leftFoot: '#91b4dd', rightFoot: '#a0c79b' };
-const PALETTE: Record<HoldType, [string, string, string]> = {
-  Jug: ['#4c775f', '#6f9b78', '#9dbc8d'], Crimp: ['#a2513c', '#c66c50', '#e79a66'],
-  Sloper: ['#8a596c', '#a87686', '#c7989a'], Pinch: ['#4f636f', '#6a8794', '#99aeb1'],
-  Pocket: ['#674b79', '#a27ab1', '#caa7d4'], Edge: ['#8a5728', '#c18842', '#edb665'],
-  Foothold: ['#496771', '#69899a', '#97b1b1'], Macro: ['#704c3e', '#b37b5d', '#efba8e'], Volume: ['#35434a', '#627779', '#a6bab3'],
-};
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
@@ -111,6 +106,11 @@ function lit(color: string, light: number): string {
 
 export class Renderer {
   strainVisual = 1;
+  characterMode: CharacterMode = 'original';
+  characterPixelHeight = GYM_PIXELS.height;
+  characterStatus = '进入攀爬时载入人物';
+  private character?: CharacterRenderer;
+  private characterLoading?: Promise<CharacterRenderer>;
   strain?: import('./strain-feedback.ts').StrainFeedback;
   readonly camera: Camera;
   readonly projection = new WallProjection();
@@ -185,6 +185,43 @@ export class Renderer {
     this.visualMotion.reset();
   }
 
+  async setCharacterMode(mode: CharacterMode): Promise<void> {
+    this.characterMode = mode;
+    this.lastFrame = undefined;
+    this.resize();
+    if (mode === 'original') { this.characterStatus = '原有人物'; return; }
+    if (this.character) { this.characterStatus = '三维模型已载入'; return; }
+    this.characterStatus = '正在载入测试模型';
+    try {
+      this.characterLoading ??= import('./character-renderer.ts').then(({ CharacterRenderer }) => CharacterRenderer.load(() => {
+        this.lastFrame = undefined;
+        this.resize();
+      }));
+      this.character = await this.characterLoading;
+      if (this.characterMode !== 'original') this.characterStatus = '三维模型已载入';
+      this.resize();
+    } catch (error) {
+      this.characterLoading = undefined;
+      if (this.characterMode !== 'original') {
+        this.characterStatus = '三维不可用 · 当前显示原有人物';
+        console.warn(this.characterStatus, error);
+      }
+    }
+    this.lastFrame = undefined;
+  }
+
+  setCharacterPixelHeight(height: number): void {
+    this.characterPixelHeight = clamp(Math.round(height), 56, GYM_PIXELS.height);
+    this.lastFrame = undefined;
+  }
+
+  get characterMetrics(): string {
+    if (!this.character || this.characterMode === 'original') return this.characterStatus;
+    const c = this.character;
+    if (!c.available) return 'WebGL 暂停 · 当前显示原有人物';
+    return `${this.characterStatus} · ${c.width}×${c.height} · 载入 ${Math.round(c.loadMs)} ms · 提交 ${c.frameMs.toFixed(2)} ms · 末端偏差 ${(c.endpointError * 1000).toFixed(2)} mm`;
+  }
+
   setOcclusion(key: 'opacity' | 'fadeMs', value: number): void {
     this.actor.configure(key, value);
     this.lastFrame = undefined;
@@ -239,9 +276,8 @@ export class Renderer {
   resize(): void {
     const box = this.canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
-    const detail = Math.min(window.devicePixelRatio || 1, 2, TEXTURE.width / box.width, TEXTURE.height / box.height);
-    const width = Math.max(1, Math.round(box.width * detail));
-    const height = Math.max(1, Math.round(box.height * detail));
+    const detail = this.characterMode === 'model' && this.character?.available ? 2 : 1;
+    const { width, height } = gymRasterSize(box.width, box.height, detail);
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
@@ -394,7 +430,8 @@ export class Renderer {
       view.assist && sim.contactAssist?.targetHold, view.assist && sim.contactAssist?.candidate?.point.x,
       view.assist && sim.contactAssist?.candidate?.point.y, view.assist && sim.contactAssist?.candidate?.point.z,
       view.endpointDetails && sim.directContactTrace?.outcome].join('|');
-    if (!this.impulses.length && !this.actor.animating && this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
+    if (!this.impulses.length && !this.actor.animating && !this.character?.animating &&
+      this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
     ctx.fillStyle = this.panels.length ? GYM_COLORS.room : '#294039';
@@ -426,7 +463,7 @@ export class Renderer {
     const focus = sim.actionLimb ?? sim.staticLimb ?? (aim || target ? selected : undefined);
     const targetPoint = aim?.possibleContact?.point ?? target?.point;
     this.drawActor(sim, view.bones, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : []);
-    if (view.ids) this.canvas.dataset.transparentParts = this.actor.transparentParts.join(' ');
+    if (view.ids) this.canvas.dataset.transparentParts = this.transparentParts.join(' ');
     this.drawFeedback(now, 1 / ratio);
     if (sim.canOperate) {
       const selectedPoint = this.project(sim.rig.limbs[selected].end);
@@ -702,10 +739,11 @@ export class Renderer {
     const colors = ['#e2cfac','#e7d2b3','#d9c0a0','#c5ac96','#ac9894'];
     const { minX, maxX } = this.route.bounds;
     const floor = (x: number, z: number, y = 0) => this.project(v(x, y, z));
-    const left = minX - 5, right = maxX + 5, front = 6;
-    poly(ctx, [floor(left,-2.4),floor(right,-2.4),floor(right,front),floor(left,front)], GYM_COLORS.floor);
-    for (let x = left; x < right; x += .80) line(ctx, floor(x,-2.4), floor(x,front), 1, GYM_COLORS.floorSeam);
-    for (let z = -2; z < front; z += .80) line(ctx, floor(left,z), floor(right,z), 1, GYM_COLORS.floorSeam);
+    const left = minX - 6.7, right = maxX + 6.7, back = -4.3, front = 7;
+    poly(ctx, [floor(left,back),floor(right,back),floor(right,front),floor(left,front)], GYM_COLORS.floor);
+    for (let x = left + .75; x < right; x += 1.50) line(ctx, floor(x,back), floor(x,front), 1, GYM_COLORS.floorSeam);
+    for (let z = -3.85; z < front; z += 1.45) line(ctx, floor(left,z), floor(right,z), 1, GYM_COLORS.floorSeam);
+    for (const patch of gymFloorLight(this.route.bounds)) poly(ctx, patch.points.map(point => this.project(point)), '#fff0cd73');
     this.drawGymStructure(ctx);
     const skin = this.panels.flatMap((panel, i) => {
       const material = panel.segment.material?.color;
@@ -716,7 +754,7 @@ export class Renderer {
     });
     for (const { face, color, shade } of skin.filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
       .sort((a,b) => this.surfaceDepth(a.face) - this.surfaceDepth(b.face))) {
-      const strength = .83 + .23 * Math.max(0, dot(face.normal, LIGHT));
+      const strength = .88 + .15 * Math.max(0, dot(face.normal, LIGHT));
       poly(ctx, face.points.map((point) => this.project(point)), lit(color, strength * shade));
     }
     for (const panel of this.panels) {
@@ -725,16 +763,19 @@ export class Renderer {
       const p = (x: number, y: number) => this.project(panel.at(v(x,y)));
       const face = panel.face.map((point) => this.project(point));
       const inset = .012;
-      poly(ctx,[p(-width/2,inset),p(-width*.15,inset),p(-width*.08,length-inset),p(-width/2,length-inset)], '#372e251c');
-      poly(ctx,[p(width*.18,inset),p(width/2,inset),p(width/2,length-inset),p(width*.24,length-inset)], '#f8dfb428');
-      line(ctx, face[3], face[2], 1, '#e4c49a');
-      line(ctx, face[0], face[3], 2, '#7b6853');
+      for (const { face, color } of gymPanelInlays(panel)) poly(ctx, face.points.map(point => this.project(point)), color);
+      poly(ctx,[p(-width/2,inset),p(-width*.20,inset),p(-width*.13,length-inset),p(-width/2,length-inset)], '#78959c22');
+      poly(ctx,[p(width*.065,inset),p(width*.39,inset),p(width*.46,length-inset),p(width*.135,length-inset)], '#fff0cb45');
+      poly(ctx,[p(width*.20,inset),p(width*.34,inset),p(width*.41,length-inset),p(width*.27,length-inset)], '#fff4cf27');
+      line(ctx, face[3], face[2], 1, '#f4e2c4');
+      line(ctx, face[0], face[3], 2, '#8f9189');
+      line(ctx, face[1], face[2], 1, '#9d9c91');
       for (let x = -width / 2 + 1.2; x < width / 2 - .25; x += 1.2) {
         line(ctx, p(x,.018), p(x,length-.018), 1, '#715e4829');
       }
       for (let y = .16; y < length; y += .24) for (let x = -width/2 + .16; x < width/2; x += .24) {
         const q = p(x,y);
-        pixelRect(ctx,q.x,q.y,1,1,'#65564047');
+        pixelRect(ctx,q.x,q.y,1,1,'#76695735');
       }
     }
     const pad = routePad(this.panels[0]);
@@ -744,8 +785,7 @@ export class Renderer {
     poly(ctx,[c,d,floor(pad.minX,pad.maxZ),floor(pad.maxX,pad.maxZ)],GYM_COLORS.padEdge);
     poly(ctx,[a,b,c,d],GYM_COLORS.pad);
     line(ctx,c,d,2,GYM_COLORS.padLight);
-    for (let x = pad.minX + .65; x < pad.maxX; x += 1.05) line(ctx,floor(x,pad.minZ,pad.height),floor(x,pad.maxZ,pad.height),1,GYM_COLORS.padSeam);
-    for (let z = pad.minZ + .90; z < pad.maxZ - .12; z += .90) line(ctx,floor(pad.minX,z,pad.height),floor(pad.maxX,z,pad.height),1,GYM_COLORS.padSeam);
+    for (const [start, end] of gymMatSeams(pad)) line(ctx, this.project(start), this.project(end), 1, GYM_COLORS.padSeam);
   }
 
   private drawGymStructure(ctx: CanvasRenderingContext2D): void {
@@ -756,12 +796,18 @@ export class Renderer {
         { axis: v(1), points: [corner(1,-1,1), corner(1,-1,-1), corner(1,1,-1), corner(1,1,1)], shade: .87 },
         { axis: v(-1), points: [corner(-1,-1,-1), corner(-1,-1,1), corner(-1,1,1), corner(-1,1,-1)], shade: .91 },
         { axis: v(0,1), points: [corner(-1,1,1), corner(1,1,1), corner(1,1,-1), corner(-1,1,-1)], shade: 1.07 },
+        { axis: v(0,-1), points: [corner(-1,-1,-1), corner(1,-1,-1), corner(1,-1,1), corner(-1,-1,1)], shade: .94 },
       ];
       return faces.filter(({ axis }) => this.projection.facing(axis, center)).map(({ points, shade }) => ({
         projected: points.map((point) => this.project(point)), depth: this.projection.project(center).z,
         color: light ? color : lit(color, shade),
       }));
     });
+    for (const { face, color } of gymFacets(this.route.bounds)) {
+      if (this.projection.facing(face.normal, face.points[0])) faces.push({
+        projected: face.points.map((point) => this.project(point)), depth: this.surfaceDepth(face), color,
+      });
+    }
     for (const face of faces.sort((a, b) => a.depth - b.depth)) poly(ctx, face.projected, face.color);
   }
 
@@ -778,13 +824,20 @@ export class Renderer {
 
   private paintHold(ctx: CanvasRenderingContext2D, volume: HoldVolume, mark?: RouteLandmark): void {
     const { hold, surfaces } = volume;
-    const [dark, mid] = PALETTE[hold.type];
+    const [dark, mid, bright] = HOLD_COLORS[hold.type];
     if (hold.onRoute === false) ctx.globalAlpha = .56;
     const visible = surfaces.filter(({ normal, points }) => this.projection.facing(normal, points[0]))
       .sort((a,b) => this.surfaceDepth(a) - this.surfaceDepth(b));
     for (const { kind, normal, points } of visible) {
-      const level = .72 + .37 * Math.max(0, dot(normal, LIGHT));
-      poly(ctx, points.map((point) => this.project(point)), lit(kind === 'top' ? mid : dark, level));
+      const incidence = Math.max(0, dot(normal, LIGHT));
+      const level = .75 + Math.round(incidence * 8) * .044;
+      const face = points.map((point) => this.project(point));
+      const color = kind === 'top' ? mid : dark;
+      poly(ctx, face, lit(color, level));
+      if (hold.type === 'Volume' && incidence > .57) {
+        const [a, b] = face;
+        if (Math.hypot(a.x - b.x, a.y - b.y) > 3) line(ctx, a, b, 1, `${bright}9c`);
+      }
     }
     if (mark) {
       const patchLimb = hold.hands ? 'leftHand' : 'leftFoot';
@@ -865,7 +918,10 @@ export class Renderer {
     this.ctx.stroke();
   }
 
-  get transparentParts() { return this.actor.transparentParts; }
+  get transparentParts() {
+    return this.canvas.dataset.characterMode === 'model' || this.canvas.dataset.characterMode === 'pixel'
+      ? this.character?.visibleFades ?? [] : this.actor.transparentParts;
+  }
 
   private drawContactRegions(sim: Simulation, limb: Limb, areas: boolean, assist?: AssistReading): void {
     const ctx = this.ctx;
@@ -992,14 +1048,15 @@ export class Renderer {
       }).sort((a,b) => a.layer - b.layer);
       this.parts = { rig, debug: bones, contacts, alerts, items };
     }
+    const model = this.character?.available && this.characterMode !== 'original' && !bones ? this.character : undefined;
     ctx.save();
     this.clipWall(ctx);
     for (const { id } of this.parts.items) {
       const bone = rig.bones[id];
       const width = id === 'torso' ? 22 : id === 'head' ? 16 : id === 'pelvis' ? 18 : attire[id][0] * .8;
       const a = this.project(this.wallShadow(bone.start)), b = this.project(this.wallShadow(bone.end));
-      ctx.strokeStyle = '#796855a0';
-      ctx.lineWidth = width;
+      ctx.strokeStyle = model ? '#79685555' : '#796855a0';
+      ctx.lineWidth = model ? width * .8 : width;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -1008,6 +1065,22 @@ export class Renderer {
     }
     ctx.restore();
     for (const volume of volumes) this.hold(ctx, volume, names);
+    if (model && this.characterMode !== 'original') {
+      const points = focus && (moving & (1 << LIMBS.indexOf(focus)))
+        ? [...(targets ?? []), this.projectDepth(rig.limbs[focus].end)] : targets ?? [];
+      const layer = model.render(sim, this.projection, this.camera, this.faces, this.characterMode,
+        this.characterPixelHeight, points, this.depth, (p) => this.projectDepth(p), now);
+      if (layer) {
+        ctx.save();
+        ctx.resetTransform();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(layer, 0, 0, this.canvas.width, this.canvas.height);
+        ctx.restore();
+        this.canvas.dataset.characterMode = this.characterMode;
+        return;
+      }
+    }
+    this.canvas.dataset.characterMode = 'original';
     this.actor.draw(ctx, this.parts.items, (ctx, id) => {
       const bone = rig.bones[id];
       const segmentLimb = LIMBS.find((idPart) => id.startsWith(idPart));

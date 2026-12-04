@@ -53,6 +53,19 @@ const gameplay = new RouteGameplay(sim, route, history);
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
 const renderer = new Renderer(canvas, sim.wall, sim.holdVolumes, sim.wallPanels);
+const characterMode = get<HTMLSelectElement>('character-mode');
+const characterDensity = get<HTMLInputElement>('character-density');
+const characterMetrics = get('character-metrics');
+function applyCharacterMode(): void {
+  const mode = characterMode.value;
+  characterDensity.disabled = mode !== 'pixel';
+  if (mode === 'original' || mode === 'model' || mode === 'pixel') void renderer.setCharacterMode(mode);
+}
+characterMode.addEventListener('change', applyCharacterMode);
+characterDensity.addEventListener('input', () => {
+  renderer.setCharacterPixelHeight(characterDensity.valueAsNumber);
+  text(get('character-density-value'), characterDensity.value + ' px');
+});
 const sound = new ClimbSound();
 const strain = new StrainFeedback();
 const vignette = get('strain-vignette');
@@ -107,7 +120,6 @@ let overviewMode = false;
 let portraitBlocked = false;
 const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
-const fieldTitle = game.querySelector<HTMLElement>('.identity h1')!;
 function reflectMatch(): void {
   const match = sim.dynamic?.matchStatus;
   matchButton.hidden = !gameplayAllowed() || !sim.canOperate || !match?.visible;
@@ -286,12 +298,12 @@ function reflectGameplay(): void {
   game.dataset.overview = String(overviewMode);
   const fullStage = !['RouteSelection', 'RoutePreview', 'Result'].includes(state);
   game.dataset.fullStage = String(fullStage);
-  text(fieldTitle, fullStage ? route.name : '攀岩实验场');
   routeSelection.hidden = state !== 'RouteSelection';
   routeResult.hidden = state !== 'Result';
   if (overviewMode) renderer.camera.overview();
   else renderer.camera.follow();
   if (state === 'Ready') {
+    applyCharacterMode();
     input.reset();
     renderer.resetTracking();
     strain.reset();
@@ -394,6 +406,19 @@ function reflectDevMode(): void {
   debugOpen.hidden = !devMode;
 }
 debugOpen.addEventListener('click', openDebug);
+let debugTouch: { id: number; x: number; y: number } | undefined;
+debugOpen.addEventListener('pointerdown', (event) => {
+  if (event.pointerType === 'touch' && event.isPrimary) debugTouch = { id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+debugOpen.addEventListener('pointercancel', () => { debugTouch = undefined; });
+debugOpen.addEventListener('pointerup', (event) => {
+  if (debugTouch?.id !== event.pointerId) return;
+  const { x, y } = debugTouch;
+  debugTouch = undefined;
+  // A touch immediately after a joystick drag can arrive without a synthesized click.
+  if (Math.hypot(event.clientX - x, event.clientY - y) < 8 &&
+    debugOpen.contains(document.elementFromPoint(event.clientX, event.clientY))) openDebug();
+});
 window.addEventListener('keydown', (event) => {
   if (event.key !== 'F2' || !event.shiftKey || event.repeat) return;
   event.preventDefault();
@@ -864,6 +889,7 @@ function frame(now: number): void {
   else if (overviewMode && !portraitBlocked && !dialog.open) routePreview?.render();
   updateCharge(now);
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
+  if (devMode && dialog.open) text(characterMetrics, renderer.characterMetrics);
   requestAnimationFrame(frame);
 }
 

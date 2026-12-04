@@ -4,18 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#152622">
+  <meta name="application-name" content="登峰造极">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="登峰造极">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="%BASE_URL%manifest.webmanifest">
   <link rel="icon" href="%BASE_URL%icons/icon-192.png">
   <link rel="apple-touch-icon" href="%BASE_URL%icons/apple-touch-icon.png">
-  <title>攀岩实验场 · 抱石核心测试</title>
+  <title>登峰造极</title>
 </head>
 <body>
   <main class="shell" id="game" data-overview="false" data-dev="false" data-gameplay="RouteSelection">
     <header class="hud">
-      <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>攀岩实验场</h1><span>BOULDERING LAB</span></div></div>
+      <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>登峰造极</h1><span>抱石攀岩</span></div></div>
       <div class="hud-end">
         <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><span id="route-progress" hidden title="最高线路进度">0%</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
         <div class="hud-buttons"><button id="fullscreen-toggle" type="button" aria-pressed="false" hidden>全屏</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button>
@@ -149,6 +151,14 @@
         <div class="condition"><span class="field-label">骨盆与躯干微调</span><div class="body-buttons" role="group" aria-label="调整骨盆位置或躯干倾角"><button data-shift="left" aria-label="骨盆向左">←</button><button data-shift="up" aria-label="骨盆向上">↑</button><button data-shift="down" aria-label="骨盆向下">↓</button><button data-shift="right" aria-label="骨盆向右">→</button><button data-shift="leanLeft">左倾</button><button data-shift="leanRight">右倾</button><button data-shift="pitchIn">前倾</button><button data-shift="pitchOut">后仰</button><button data-shift="turnLeft">左转髋</button><button data-shift="turnRight">右转髋</button></div></div>
       </div>
       <details class="profile">
+        <summary>人物渲染实验</summary>
+        <div class="fields">
+          <label>人物模式 <select id="character-mode"><option value="original">原有人物</option><option value="model">三维普通</option><option value="pixel" selected>三维像素化</option></select></label>
+          <label>人物像素高度 <input id="character-density" type="range" min="56" max="270" step="2" value="270"> <output id="character-density-value">270 px</output></label>
+        </div>
+        <p id="character-metrics" class="keyboard" role="status">进入攀爬时载入人物</p>
+      </details>
+      <details class="profile">
         <summary>正式攀爬镜头与动作</summary>
         <div class="fields developer-camera" id="camera-fields"></div>
         <div class="form-actions developer-camera"><button id="camera-defaults" type="button">恢复镜头和动作默认值</button></div>
@@ -240,7 +250,7 @@
       </details>
     </section>
   </dialog>
-  <noscript>启用 JavaScript 后即可操作攀岩实验场。</noscript>
+  <noscript>启用 JavaScript 后即可游玩《登峰造极》。</noscript>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

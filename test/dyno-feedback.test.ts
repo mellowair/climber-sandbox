@@ -8,10 +8,10 @@ import { STRAIN_FEEDBACK, StrainFeedback } from '../src/strain-feedback.ts';
 import { abilityPreset } from '../src/support-profile.ts';
 import { trainingLab, trainingProfile } from '../src/training-lab.ts';
 import type { ClimbEvent } from '../src/climb-events.ts';
-import type { Limb } from '../src/model.ts';
+import type { Limb, RouteData } from '../src/model.ts';
 
-function setup(lab: string) {
-  const sim = new Simulation(trainingLab(lab)!);
+function setup(lab: string | RouteData) {
+  const sim = new Simulation(typeof lab === 'string' ? trainingLab(lab)! : lab);
   const dynamic = sim.dynamic!;
   const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
   const point = panelContact(volume, volume.hold.position, 'rightHand')!.point;
@@ -51,6 +51,27 @@ test('45 degree Dyno keeps measured tangential speed and reaches a lower-load, p
   sim.setCharge({ limb: 'leftHand', direction: v(0, 1), amount: .5 });
   checkedStep(sim);
   assert.notEqual(sim.bodyState, 'RelaxedHang');
+});
+
+test('a reachable foot can be planted after a real swing and keeps the captured hand pinned', () => {
+  const route = trainingLab('dyno-hang')!;
+  const foot = { ...route.holds.find(({ id }) => id === 'F02')!, id: 'recovery', position: v(.30, .97, .60) };
+  const { sim } = setup({ ...route, holds: [...route.holds, foot] });
+  let swung = false;
+  for (let i = 0; i < 95; i++) {
+    checkedStep(sim);
+    swung ||= sim.bodyState === 'Swinging';
+  }
+  assert.ok(swung);
+  const hand = sim.limbs.rightHand.contact;
+  assert.equal(hand?.hold.id, 'D01');
+  assert.equal(sim.limbs.rightFoot.contact, null);
+  const volume = sim.holdVolumes.find(({ id }) => id === foot.id)!;
+  const contact = panelContact(volume, foot.position, 'rightFoot')!;
+  assert.ok(sim.debugReach('rightFoot', contact.point, 'grip'), sim.notice.text);
+  for (let i = 0; i < 55 && sim.actionBusy; i++) checkedStep(sim);
+  assert.equal(sim.limbs.rightFoot.contact?.hold.id, foot.id);
+  assert.deepEqual(sim.limbs.rightHand.contact?.point, hand.point);
 });
 
 test('one airborne MATCH press adds a separate legal contact and retains post-match inertia', () => {

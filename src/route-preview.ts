@@ -1,27 +1,23 @@
 import {
   AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, Float32BufferAttribute, GridHelper, Group, PlaneGeometry,
-  LineBasicMaterial, LineLoop, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
+  LineBasicMaterial, LineLoop, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
   Raycaster, RingGeometry, Scene, TOUCH, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { contactOutlines } from './holds.ts';
 import { rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
-import type { HoldType, RouteData } from './model.ts';
+import type { RouteData } from './model.ts';
 import { fitPerspective, panelSurfaces, routeLandmarks, routePad, routeVertices } from './route-geometry.ts';
 import type { HoldVolume, Surface } from './route-geometry.ts';
 import type { SegmentFrame } from './wall-segments.ts';
-import { GYM_COLORS, gymStructure } from './gym-environment.ts';
+import { GYM_COLORS, HOLD_COLORS, gymFacets, gymFloorLight, gymMatSeams, gymPanelInlays, gymRasterSize, gymStructure } from './gym-environment.ts';
 
 export type RouteView = 'front' | 'side' | 'oblique';
 
-const colors: Record<HoldType, number> = {
-  Jug: 0x8db584, Crimp: 0xd28361, Sloper: 0xaa7992, Pinch: 0x9aaccd,
-  Pocket: 0x9171a0, Edge: 0xb88739, Foothold: 0x618ea9, Macro: 0xb58064, Volume: 0x485b60,
-};
 const markerColors = { start: 0x9debb1, finish: 0xffce75 };
 const directions: Record<RouteView, [number, number, number]> = {
-  front: [0, -.07, 1], side: [1, -.12, .19], oblique: [.55, -.135, 1],
+  front: [0, -.07, 1], side: [1, -.12, .19], oblique: [.62, .12, 1],
 };
 const panelColors = [0xada28a, 0xbea987, 0xb79a7d, 0xa68773, 0x927e6f];
 const space = ({ x, y, z }: Vec3) => new Vector3(x, y, z);
@@ -77,21 +73,21 @@ export class RoutePreview3D {
   private volumes: readonly HoldVolume[] = [];
   private fitNeedsUpdate = true;
   private pad?: Mesh;
+  private padSeams?: LineSegments<BufferGeometry, LineBasicMaterial>;
   private width = 0;
   private height = 0;
-  private pixelRatio = 0;
   private readonly route: RouteData;
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[],
     onCustomView: () => void, onPick: (holdId: string | null) => void, panels: readonly SegmentFrame[] = []) {
     this.route = route;
-    const context = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'low-power' });
+    const context = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
     if (!context) throw new Error('WebGL 2 is unavailable');
     this.renderer = new WebGLRenderer({ canvas, context });
     this.renderer.shadowMap.enabled = true;
     this.scene.background = new Color(GYM_COLORS.room);
-    this.scene.add(this.wall, new AmbientLight(0xe2edf3, 1.48), this.light, this.light.target);
-    const fill = new DirectionalLight(0xdcebf8, 1.35);
+    this.scene.add(this.wall, new AmbientLight(0xe2edf3, 1.2), this.light, this.light.target);
+    const fill = new DirectionalLight(0xdcebf8, .72);
     fill.position.set(1.5, -3, 4);
     this.scene.add(fill);
     this.light.position.set(-2, 4, 4);
@@ -130,9 +126,13 @@ export class RoutePreview3D {
     floor.position.y = -.018;
     floor.receiveShadow = true;
     this.scene.add(floor);
-    this.grid = new GridHelper(gridSpan, 24, 0x819c9f, 0x92a9aa);
+    this.grid = new GridHelper(gridSpan, 18, 0xa9bab8, 0xb5c3c0);
+    this.grid.material.transparent = true;
+    this.grid.material.opacity = .36;
     this.scene.add(this.grid);
     if (panels.length) {
+      this.scene.add(new Mesh(surfaceMeshGeometry(gymFloorLight(route.bounds)),
+        new MeshBasicMaterial({ color: '#fff0cd', transparent: true, opacity: .42, depthWrite: false })));
       const structure = new Group();
       const geometry = new BoxGeometry(1, 1, 1);
       for (const { center, size, color, light } of gymStructure(route.bounds)) {
@@ -141,6 +141,15 @@ export class RoutePreview3D {
         fixture.position.copy(space(center));
         fixture.scale.copy(space(size));
         structure.add(fixture);
+      }
+      const sceneryColors = new Map<string, Surface[]>();
+      for (const { face, color } of gymFacets(route.bounds)) {
+        const group = sceneryColors.get(color) ?? [];
+        group.push(face);
+        sceneryColors.set(color, group);
+      }
+      for (const [color, faces] of sceneryColors) {
+        structure.add(new Mesh(surfaceMeshGeometry(faces), new MeshStandardMaterial({ color, roughness: .97 })));
       }
       this.scene.add(structure);
     }
@@ -242,11 +251,22 @@ export class RoutePreview3D {
       slab.castShadow = true;
       this.slabs.add(slab);
       this.rayTargets.push(slab);
+      for (const { face, color } of gymPanelInlays(panel)) {
+        const inlay = new Mesh(surfaceMeshGeometry([face]), new MeshStandardMaterial({ color, roughness: .96 }));
+        inlay.receiveShadow = true;
+        this.slabs.add(inlay);
+      }
     }
     if (this.pad) {
       this.scene.remove(this.pad);
       this.pad.geometry.dispose();
       (this.pad.material as MeshStandardMaterial).dispose();
+    }
+    if (this.padSeams) {
+      this.scene.remove(this.padSeams);
+      this.padSeams.geometry.dispose();
+      this.padSeams.material.dispose();
+      this.padSeams = undefined;
     }
     if (panels.length) {
       const { minX, maxX, minZ, maxZ, height } = routePad(panels[0]);
@@ -255,6 +275,10 @@ export class RoutePreview3D {
       this.pad.receiveShadow = true;
       this.pad.position.set((minX + maxX) / 2, height / 2, (minZ + maxZ) / 2);
       this.scene.add(this.pad);
+      const seams = gymMatSeams({ minX, maxX, minZ, maxZ, height }).flat().map(point => space(point).add(new Vector3(0, .002, 0)));
+      this.padSeams = new LineSegments(new BufferGeometry().setFromPoints(seams),
+        new LineBasicMaterial({ color: '#adc2cb', transparent: true, opacity: .34, depthWrite: false }));
+      this.scene.add(this.padSeams);
     }
     this.grid.position.y = -.012;
     this.fitNeedsUpdate = true;
@@ -273,11 +297,12 @@ export class RoutePreview3D {
     const landmarks = routeLandmarks(this.route);
     for (const volume of volumes) {
       const { hold } = volume;
-      const color = new Color(colors[hold.type]);
+      const [edge, mid] = HOLD_COLORS[hold.type];
+      const color = new Color(mid);
       if (hold.onRoute === false) color.lerp(new Color(0x6b665e), .72).multiplyScalar(.69);
       const mesh = new Mesh(holdMeshGeometry(volume), [
         new MeshStandardMaterial({ color, roughness: .86, flatShading: true }),
-        new MeshStandardMaterial({ color: color.clone().multiplyScalar(.53), roughness: .92, flatShading: true }),
+        new MeshStandardMaterial({ color: hold.onRoute === false ? color.clone().multiplyScalar(.74) : edge, roughness: .92, flatShading: true }),
       ]);
       mesh.name = hold.id;
       mesh.castShadow = true;
@@ -307,6 +332,10 @@ export class RoutePreview3D {
     if (this.panels.length) {
       const pad = routePad(this.panels[0]);
       for (const x of [pad.minX, pad.maxX]) for (const z of [pad.minZ, pad.maxZ]) points.push(space(v(x, pad.height, z)));
+      if (view === 'oblique') {
+        const { minX, maxX, maxY } = this.route.bounds;
+        points.push(space(v(minX - 1.9, .16, -.65)), space(v(maxX + 2.1, 2.8, -1.3)), space(v(0, maxY + 1.04, -3.2)));
+      }
     }
     let fit = fitPerspective(points, offset, this.camera.fov, this.camera.aspect);
     if (fit.center.y + offset.y * fit.distance < .32) {
@@ -333,18 +362,13 @@ export class RoutePreview3D {
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     if (width < 1 || height < 1) return;
-    const ratio = Math.min(window.devicePixelRatio || 1, 1.6);
-    if (ratio !== this.pixelRatio) {
-      this.pixelRatio = ratio;
-      this.renderer.setPixelRatio(ratio);
-      this.dirty = true;
-    }
     if (width !== this.width || height !== this.height) {
       this.width = width;
       this.height = height;
       this.camera.aspect = width / height;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(width, height, false);
+      const pixels = gymRasterSize(width, height);
+      this.renderer.setSize(pixels.width, pixels.height, false);
       this.fitNeedsUpdate = true;
       this.dirty = true;
     }

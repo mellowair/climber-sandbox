@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { Vector3 } from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { CharacterRig } from '../src/character-rig.ts';
 import { CLOCK, ENERGY, POSE_STAGE } from '../src/config.ts';
 import { panelContact, wallPoint } from '../src/holds.ts';
 import { distance, length, scale, sub, unit, v } from '../src/math.ts';
@@ -87,6 +91,21 @@ function dynoToEdge(gameplay: RouteGameplay) {
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'E01', sim.notice.text);
 }
 
+test('the migrated route keeps the Dyno catch and allows hanging off both hands before reclaiming a foothold', () => {
+  const { sim, gameplay } = session();
+  start(gameplay);
+  for (const move of approach) staticMove(gameplay, move);
+  dynoToEdge(gameplay);
+  staticMove(gameplay, ['leftHand', 'H01']);
+  const hands = [sim.anchors().leftHand, sim.anchors().rightHand];
+  assert.ok(sim.release('rightFoot'));
+  assert.ok(sim.release('leftFoot'));
+  for (let i = 0; i < 17; i++) tick(gameplay);
+  assert.equal(sim.bodyState, 'RelaxedHang');
+  staticMove(gameplay, ['rightFoot', 'C02']);
+  assert.deepEqual([sim.anchors().leftHand, sim.anchors().rightHand], hands);
+});
+
 function markedCommand(sim: Simulation, limb: Limb, id: string, charge: number) {
   const projection = new WallProjection(0, sim.wall.camera);
   const faces = visibleFaces(projection, sim.wallPanels, sim.holdVolumes);
@@ -97,8 +116,11 @@ function markedCommand(sim: Simulation, limb: Limb, id: string, charge: number) 
     direction: sim.directionToTarget(limb, target), mode: 'ChargedStaticMove' as const };
 }
 
-test('a high left-hand drive reaches the visible 45 degree P02 by pushing before release', () => {
+test('a high left-hand drive reaches the visible 45 degree P02 by pushing before release, with the model tracking all limbs', async () => {
   const { sim, gameplay } = session();
+  const modelBytes = await readFile(new URL('../public/models/quaternius-adventurer.glb', import.meta.url));
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(modelBytes).buffer, '');
+  const character = new CharacterRig(scene);
   start(gameplay);
   for (const entry of steepApproach) staticMove(gameplay, entry);
   const shallow = markedCommand(sim, 'leftHand', 'P02', .38);
@@ -120,6 +142,11 @@ test('a high left-hand drive reaches the visible 45 degree P02 by pushing before
   for (let i = 0; i < 95 && sim.actionBusy; i++) {
     reachAtTick = sim.rig.limbs.leftFoot.reach;
     tick(gameplay);
+    character.sync(sim);
+    for (const id of LIMBS) {
+      const { x, y, z } = sim.rig.limbs[id].end;
+      assert.ok(character.endpoints.get(id)!.distanceTo(new Vector3(x, y, z)) < 1e-6);
+    }
     assert.notEqual(sim.bodyState, 'Airborne');
     assert.deepEqual(sim.anchors().rightFoot, pins.rightFoot);
     assert.deepEqual(sim.anchors().rightHand, pins.rightHand);

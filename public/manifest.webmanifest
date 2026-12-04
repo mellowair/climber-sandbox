@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "攀岩实验场",
-  "short_name": "攀岩实验场",
+  "name": "登峰造极",
+  "short_name": "登峰造极",
   "description": "横屏抱石游戏，独立控制四肢，练习静态与动态攀爬。",
   "lang": "zh-CN",
   "start_url": "./",

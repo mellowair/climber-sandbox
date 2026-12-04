@@ -218,7 +218,7 @@ input[type='range'] { width: 100%; min-height: 24px; margin: 0; accent-color: va
   background: #655e50;
 }
 #wall-canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; user-select: none; cursor: crosshair; }
-#route-canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; cursor: grab; }
+#route-canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; user-select: none; cursor: grab; }
 #route-canvas:active { cursor: grabbing; }
 .route-tools { display: none; }
 .shell[data-overview='true'] .stage { grid-column: 1 / 3; background: #142a23; }

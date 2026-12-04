@@ -65,6 +65,11 @@ export class WallProjection {
       factor * (axis.y + (p.y - base.y) * axis.z / range), factor * factor * axis.z);
   }
 
+  frameForRendering() {
+    return { right: this.right, up: this.up, near: this.near, eye: this.eye, imageOrigin: this.imageOrigin,
+      perspective: this.perspective, distance: this.distance };
+  }
+
   facing(normal: Vec3, at = v()): boolean {
     return dot(this.perspective ? sub(this.eye, at) : this.near, normal) > .0001;
   }
