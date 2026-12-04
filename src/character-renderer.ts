@@ -3,6 +3,7 @@ import { AmbientLight, BufferGeometry, Camera, Color, DataTexture, DirectionalLi
   ShaderMaterial, SkinnedMesh, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CharacterRig } from './character-rig.ts';
+import type { CharacterEffort } from './character-rig.ts';
 import { ClimbFade, bodyBlocksTarget } from './climb-visibility.ts';
 import type { ClimbDepth } from './climb-visibility.ts';
 import type { Camera as ClimbCamera } from './camera.ts';
@@ -73,6 +74,7 @@ export class CharacterRenderer {
   private faces?: readonly { face: Surface }[];
   private lost = false;
   private lastRig: Simulation['rig'] | null = null;
+  private hadEffort = false;
   loadMs = 0;
   frameMs = 0;
   width = 0;
@@ -143,7 +145,7 @@ export class CharacterRenderer {
 
   render(sim: Simulation, projection: WallProjection, camera: ClimbCamera, faces: readonly { face: Surface }[],
     mode: 'model' | 'pixel', density: number, focus: readonly Vec3[], depth: ClimbDepth,
-    project: (p: Vec3) => Vec3, now: number): HTMLCanvasElement | null {
+    project: (p: Vec3) => Vec3, now: number, effort?: Omit<CharacterEffort, 'now'>): HTMLCanvasElement | null {
     if (this.lost) return null;
     const started = performance.now();
     const height = mode === 'pixel' ? Math.min(camera.height, density) : camera.height;
@@ -153,11 +155,12 @@ export class CharacterRenderer {
       this.height = height;
       this.gl.setSize(width, height, false);
     }
-    if (this.lastRig !== sim.rig) {
-      this.rig.sync(sim);
+    if (this.lastRig !== sim.rig || effort || this.hadEffort) {
+      this.rig.sync(sim, effort && { ...effort, now });
       this.lastRig = sim.rig;
       this.error = Math.max(0, ...[...this.rig.endpoints].map(([id, p]) => p.distanceTo(v3(sim.rig.limbs[id].end))));
     }
+    this.hadEffort = !!effort;
     this.mask(faces);
     syncCharacterCamera(this.camera, projection, camera);
     this.updateFades(sim, focus, depth, project, mode, now);

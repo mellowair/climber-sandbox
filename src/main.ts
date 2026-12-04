@@ -1,10 +1,11 @@
 import './styles.css';
+import './gameplay-hud.css';
 import { FixedClock } from './clock.ts';
 import { ClimbSound } from './climb-sound.ts';
 import { DYNO } from './dynamic-config.ts';
 import { STRAIN_FEEDBACK, StrainFeedback } from './strain-feedback.ts';
 import { DEFAULT_BODY, ENERGY, LOAD, POSE, WORLD } from './config.ts';
-import { ACTION_LABELS, CHARGE_ACTIONS, actionTier } from './climb-motion.ts';
+import { ACTION_LABELS, CHARGE_ACTIONS } from './climb-motion.ts';
 import { WALL_DISTANCE_LIMITS, WALL_VIEW_LIMITS } from './wall-projection.ts';
 import type { ProjectionMode } from './wall-projection.ts';
 import { ACTOR_OCCLUSION } from './climb-visibility.ts';
@@ -31,7 +32,8 @@ import type { ContactFeedbackMode } from './contact-feedback.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { BODY_PRESETS, bodyPreset, createBody } from './body-profile.ts';
-import { fatigueLevel } from './energy.ts';
+import { GameplayHUD, hudStyle } from './gameplay-hud.ts';
+import { mountGameplaySettings } from './gameplay-settings.ts';
 import { FOLDED_ROUTE, ROUTES, ROUTE_STYLES } from './route-data.ts';
 import { RouteGameplay } from './route-gameplay.ts';
 import { RouteHistory } from './route-results.ts';
@@ -69,44 +71,21 @@ characterDensity.addEventListener('input', () => {
 const sound = new ClimbSound();
 const strain = new StrainFeedback();
 const vignette = get('strain-vignette');
-const strainIntensity = get<HTMLInputElement>('strain-intensity');
-const breathingToggle = get<HTMLInputElement>('breathing-toggle');
+const settingsPanel = get<HTMLDialogElement>('play-settings');
+const pauseMenu = get<HTMLDialogElement>('pause-menu');
+const settings = mountGameplaySettings(settingsPanel, game, sound, renderer);
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 renderer.strain = strain;
-const audioSettingsKey = 'climber.strain-feedback';
-try {
-  const value = JSON.parse(localStorage.getItem(audioSettingsKey) ?? 'null');
-  if (typeof value?.visual === 'number' && Number.isFinite(value.visual)) strainIntensity.value = String(value.visual);
-  if (typeof value?.breathing === 'boolean') breathingToggle.checked = value.breathing;
-} catch { /* Storage can be unavailable in private browsing. */ }
-const saveFeedback = () => {
-  sound.breathingEnabled = breathingToggle.checked;
-  try { localStorage.setItem(audioSettingsKey, JSON.stringify({ visual: strainIntensity.valueAsNumber, breathing: breathingToggle.checked })); }
-  catch { /* The current settings still apply. */ }
-};
-saveFeedback();
-strainIntensity.addEventListener('input', saveFeedback);
-breathingToggle.addEventListener('change', saveFeedback);
 const dynoMetrics = get('dyno-metrics');
 get<HTMLInputElement>('swing-damping').addEventListener('input', (e) => { DYNO.swingDamping = (e.target as HTMLInputElement).valueAsNumber; });
 get<HTMLInputElement>('swing-visual').addEventListener('input', (e) => { DYNO.swingVisualGain = (e.target as HTMLInputElement).valueAsNumber; });
 get<HTMLInputElement>('match-window').addEventListener('input', (e) => { DYNO.matchWindowScale = (e.target as HTMLInputElement).valueAsNumber; });
 get<HTMLInputElement>('strain-start').addEventListener('input', (e) => { STRAIN_FEEDBACK.coreLight = (e.target as HTMLInputElement).valueAsNumber; });
-const mute = get<HTMLButtonElement>('sound-toggle');
-const volume = get<HTMLInputElement>('master-volume');
-sound.setVolume(volume.valueAsNumber / 100);
-volume.addEventListener('input', () => sound.setVolume(volume.valueAsNumber / 100));
-mute.addEventListener('click', () => {
-  sound.muted = !sound.muted;
-  mute.setAttribute('aria-pressed', String(sound.muted));
-  mute.textContent = sound.muted ? '取消静音' : '静音';
-  if (!sound.muted) sound.enable();
-});
 window.addEventListener('pointerdown', () => sound.enable(), { once: true, passive: true });
 window.addEventListener('keydown', () => sound.enable(), { once: true });
 sim.events.subscribe((event) => {
   sound.play(event);
-  renderer.feedback(event, window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  renderer.feedback(event, reducedMotion.matches);
 });
 const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
@@ -118,18 +97,24 @@ let previewDirty = true;
 const dialog = get<HTMLDialogElement>('debug-dialog');
 let overviewMode = false;
 let portraitBlocked = false;
-const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !sim.paused;
+const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !settingsPanel.open && !pauseMenu.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
-function reflectMatch(): void {
-  const match = sim.dynamic?.matchStatus;
-  matchButton.hidden = !gameplayAllowed() || !sim.canOperate || !match?.visible;
-  if (matchButton.hidden || !match) return;
-  matchButton.disabled = !match.available;
-  text(matchButton, match.pending ? '并手中…' : 'MATCH 并手');
-  matchButton.style.setProperty('--match-progress', String(match.remaining / Math.max(.01, match.duration)));
-}
+const hud = new GameplayHUD(limbButtons, { stick, dyno: get('dyno-ready'), charge: get('charge-readout'), match: matchButton, matchLabel: get('match-label') });
+const reflectMatch = (now = performance.now()) => hud.match(sim.dynamic?.matchStatus, gameplayAllowed() && sim.canOperate, now);
 const useMatch = () => { if (gameplayAllowed() && sim.dynamic?.queueMatch()) reflectMatch(); };
 matchButton.addEventListener('click', useMatch);
+let matchTouch: number | null = null;
+matchButton.addEventListener('pointerdown', (event) => {
+  if (event.pointerType === 'touch' && matchTouch === null) matchTouch = event.pointerId;
+});
+matchButton.addEventListener('pointerup', (event) => {
+  if (matchTouch !== event.pointerId) return;
+  matchTouch = null;
+  if (matchButton.contains(document.elementFromPoint(event.clientX, event.clientY))) useMatch();
+});
+for (const type of ['pointercancel', 'lostpointercapture'] as const) {
+  matchButton.addEventListener(type, (event) => { if (matchTouch === event.pointerId) matchTouch = null; });
+}
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !dialog.open) sim.dynamic?.cancelMatch();
   const target = event.target;
@@ -154,6 +139,7 @@ const playPause = get<HTMLButtonElement>('play-pause');
 const playRetry = get<HTMLButtonElement>('play-retry');
 const debugOpen = get<HTMLButtonElement>('debug-open');
 let devMode = query.get('dev') === '1';
+const developerToggle = get<HTMLInputElement>('developer-toggle');
 const overview = get<HTMLButtonElement>('overview');
 const overviewSheet = get('overview-sheet');
 const begin = get<HTMLButtonElement>('begin');
@@ -161,6 +147,8 @@ const routeBack = get<HTMLButtonElement>('route-back');
 const routeSelection = get('route-selection');
 const routeResult = get('route-result');
 const routeProgress = get('route-progress');
+text(get('play-route-name'), route.name);
+text(get('play-difficulty'), route.difficulty);
 const topPanel = get('top-control');
 const topBar = get<HTMLProgressElement>('top-progress');
 const sessionTitle = get('session-title');
@@ -192,7 +180,6 @@ const segmentSelect = get<HTMLSelectElement>('wall-segment');
 const depth = get<HTMLInputElement>('depth');
 const autoDepth = get<HTMLButtonElement>('auto-depth');
 const notice = get('notice');
-const chargeReadout = get('charge-readout');
 const gestureHint = get('gesture-hint');
 const limbValue = get('preview-limb');
 const directionValue = get('direction-value');
@@ -289,7 +276,25 @@ function togglePause(): void {
   suspendTiming();
 }
 pause.addEventListener('click', togglePause);
-playPause.addEventListener('click', togglePause);
+playPause.addEventListener('click', () => {
+  if (!sim.paused) togglePause();
+  pauseMenu.showModal();
+});
+function resumePlay(): void {
+  pauseMenu.close();
+  if (sim.paused) togglePause();
+}
+function openSettings(): void {
+  if (portraitBlocked || settingsPanel.open) return;
+  settingsPanel.showModal();
+  suspendTiming();
+}
+get('play-resume').addEventListener('click', resumePlay);
+pauseMenu.addEventListener('cancel', (event) => { event.preventDefault(); resumePlay(); });
+get('settings-open').addEventListener('click', openSettings);
+get('pause-settings').addEventListener('click', openSettings);
+get('settings-close').addEventListener('click', () => settingsPanel.close());
+settingsPanel.addEventListener('close', () => { suspendTiming(); if (!sound.muted) sound.enable(); });
 function reflectGameplay(): void {
   const state = gameplay.state;
   if (game.dataset.gameplay === state) return;
@@ -303,6 +308,7 @@ function reflectGameplay(): void {
   if (overviewMode) renderer.camera.overview();
   else renderer.camera.follow();
   if (state === 'Ready') {
+    warningUntil = warningCooldown = 0;
     applyCharacterMode();
     input.reset();
     renderer.resetTracking();
@@ -350,6 +356,7 @@ for (const choice of availableRoutes) {
 
 function renderResult(result: RouteResult): void {
   const success = result.result === 'Completed';
+  routeResult.dataset.outcome = result.result;
   text(get('result-title'), success ? 'TOP! 线路完成' : '本次挑战结束');
   text(get('result-route'), `${route.name} · ${route.difficulty} · ${ROUTE_STYLES[route.style].label}`);
   text(get('result-summary'), success ? '已稳定控制结束点，成绩已记录。' : result.failureReason ?? '失去全部有效支撑');
@@ -387,13 +394,18 @@ function resetView(): void {
   reflectGameplay();
   suspendTiming();
 }
-function retry(): void { if (gameplay.retry()) reflectGameplay(); }
+function retry(): void {
+  if (!gameplay.retry()) return;
+  pauseMenu.close();
+  reflectGameplay();
+}
 function returnToRoutes(): void { gameplay.toSelection(); reflectGameplay(); }
 routeBack.addEventListener('click', returnToRoutes);
 get('result-routes').addEventListener('click', returnToRoutes);
 get('result-retry').addEventListener('click', retry);
 reset.addEventListener('click', () => { if (sim.resetAttempt()) resetView(); });
 playRetry.addEventListener('click', retry);
+get('pause-retry').addEventListener('click', retry);
 function openDebug(): void {
   if (!devMode || portraitBlocked || dialog.open) return;
   debugLimb.value = input.selected;
@@ -404,7 +416,9 @@ function openDebug(): void {
 function reflectDevMode(): void {
   game.dataset.dev = String(devMode);
   debugOpen.hidden = !devMode;
+  developerToggle.checked = devMode;
 }
+developerToggle.addEventListener('change', () => { devMode = developerToggle.checked; reflectDevMode(); });
 debugOpen.addEventListener('click', openDebug);
 let debugTouch: { id: number; x: number; y: number } | undefined;
 debugOpen.addEventListener('pointerdown', (event) => {
@@ -660,36 +674,16 @@ const refreshHoldOccupancy = mountHoldEditor(sim, () => {
 });
 
 const cards = limbMap((id) => {
-  const button = limbButtons.find((element) => element.dataset.limb === id)!;
-  const bar = document.createElement('i');
-  bar.className = 'limb-stamina';
-  bar.setAttribute('aria-hidden', 'true');
-  button.append(bar);
   const card = document.createElement('article');
   card.className = 'limb-stat';
   card.dataset.limb = id;
   card.innerHTML = `<header><strong><i class="limb-dot"></i>${LIMB_LABELS[id]}</strong><span data-phase></span></header>`;
   get('limb-details').append(card);
-  return { button, bar, card, phase: card.querySelector<HTMLElement>('[data-phase]')! };
+  return { card, phase: card.querySelector<HTMLElement>('[data-phase]')! };
 });
 
-function updateCharge(now: number): void {
-  const progress = input.chargeProgress(now);
-  for (const button of limbButtons) {
-    const active = button.dataset.limb === input.activeLimb;
-    const selected = button.dataset.limb === input.selected;
-    button.dataset.selected = String(selected);
-    button.setAttribute('aria-pressed', String(selected));
-    button.dataset.active = String(active);
-    button.dataset.mode = active ? (input.dynamicReady ? 'ready' : 'static') : '';
-    button.dataset.tier = active && input.charging ? actionTier(progress) : '';
-    button.dataset.buffered = String(button.dataset.limb === input.pendingLimb);
-    button.style.setProperty('--charge-angle', `${active && input.charging ? progress * 360 : 0}deg`);
-  }
-  stick.style.setProperty('--dx', `${input.direction.x * 102}%`);
-  stick.style.setProperty('--dy', `${-input.direction.y * 102}%`);
-  text(chargeReadout, input.dynamicReady ? '爆发就绪' : input.charging ? Math.floor(progress * 100) + '%' : '—');
-}
+let lastNotice = sim.notice;
+let warningUntil = 0, warningCooldown = 0;
 
 const actionNames: Record<ClimbInputState, string> = {
   ChargedStaticExecuting: '静态蓄力移动', Idle: '就绪', StaticMoving: '静态移动', StaticAdjusting: '局部调整',
@@ -710,7 +704,6 @@ function updateInterface(aim: Preview | null, fps: number): void {
   playPause.hidden = !gameplay.canInput;
   playRetry.hidden = !gameplay.canInput;
   playPause.setAttribute('aria-pressed', String(sim.paused));
-  text(playPause, sim.paused ? '继续' : '暂停');
 
   overview.setAttribute('aria-pressed', String(overviewMode));
   overview.disabled = !gameplay.canInput;
@@ -741,13 +734,22 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(liveMove, `${LIMB_LABELS[input.activeLimb ?? input.selected]} · ${modeLabel}`);
   statusValue.dataset.tone = aim && (!aim.pose || aim.obstacle) && !sim.actionBusy ? 'warn' : 'normal';
   statusValue.title = aim?.reason || (input.mode === 'ChargedStaticMove' ? '静态蓄力' : aim?.tier ? ACTION_LABELS[aim.tier] : '');
-  const limited = !devMode && sim.notice.level === 'warn' && sim.reachDebug?.failure && sim.bodyState === 'Supported';
-  text(notice, sim.completed ? `TOP! 线路完成 · ${sim.completedTime!.toFixed(1)} 秒` : limited ? '动作受限，请调整方向或支点。' : sim.notice.text);
+  const now = performance.now();
+  if (lastNotice !== sim.notice) {
+    lastNotice = sim.notice;
+    if (sim.notice.level === 'warn' && gameplay.canInput && now > warningCooldown) {
+      warningUntil = now + 730;
+      warningCooldown = now + 1700;
+    } else if (sim.notice.level === 'ok') warningUntil = 0;
+  }
+  const complete = gameplay.state === 'Completed';
+  const failed = gameplay.state === 'Failed';
+  text(notice, complete ? 'TOP!' : failed ? '本次挑战结束' : devMode ? sim.notice.text : '动作受限');
   topPanel.hidden = !gameplay.canInput || sim.topTime <= 0;
   if (!topPanel.hidden) { topBar.max = sim.topStatus.seconds; topBar.value = sim.topTime; }
   game.dataset.attempt = ended ? gameplay.result?.result ?? gameplay.state : stageActive ? 'Active' : 'Idle';
-  notice.hidden = gameplay.state !== 'Falling' && !sim.completed && !devMode && !sim.paused && sim.notice.level !== 'warn';
-  notice.dataset.tone = sim.completed ? 'ok' : sim.notice.level;
+  notice.hidden = !complete && !failed && !devMode && !(gameplay.canInput && now < warningUntil);
+  notice.dataset.tone = complete ? 'top' : failed ? 'landed' : devMode ? sim.notice.level : 'warn';
   const currentAngle = sim.wallAngle;
   text(angleValue, `${angle.value}°`);
   text(wallType, `墙角 ${currentAngle}°`);
@@ -763,18 +765,14 @@ function updateInterface(aim: Preview | null, fps: number): void {
     : sim.completed ? '已完攀' : gameplay.state === 'Falling' ? '掉落' : movement[sim.bodyState]);
   text(simTime, `${gameplay.elapsed.toFixed(1)}s`);
   routeProgress.hidden = !stageActive && !ended;
-  text(routeProgress, `进度 ${pct(gameplay.progress)}`);
+  text(routeProgress, pct(gameplay.progress));
+  hudStyle(game, '--route-progress', pct(gameplay.progress));
   for (const id of LIMBS) {
     const state = sim.limbs[id];
     const panel = cards[id];
     panel.card.dataset.focus = String(id === selection);
     text(panel.phase, state.contact ? state.contact.hold.id + (state.phase === 'Adjusting' ? ' · 微调' : '') : meterHeading[state.phase]);
-    const label = `${LIMB_LABELS[id]} · 体力 ${Math.round(state.stamina)} / ${Math.round(state.maxStamina)}`;
-    panel.button.title = label;
-    panel.button.setAttribute('aria-label', label);
-    panel.button.dataset.fatigue = fatigueLevel(state.stamina);
-    panel.bar.style.setProperty('--stamina', pct(state.stamina / ENERGY.max));
-    panel.bar.style.setProperty('--recoverable', pct(state.maxStamina / ENERGY.max));
+    hud.energy(id, state);
   }
   livePointers.hidden = !devMode || !drawPointers.checked || overviewMode;
   if (!livePointers.hidden || dialog.open) {
@@ -832,17 +830,25 @@ function suspendTiming(): void {
   last = undefined;
   clock.clear();
   input.clearGestures();
+  matchTouch = null;
   sound.updateBreathing(0, false);
   matchButton.hidden = true;
   preview = null;
   previewDirty = true;
-  updateCharge(performance.now());
+  hud.input(input, performance.now());
   updateInterface(preview, fps);
 }
 document.addEventListener('visibilitychange', suspendTiming);
+let restorePauseMenu = false;
 new ViewportManager(game, get('rotate-prompt'), (blocked) => {
   portraitBlocked = blocked;
   if (blocked && dialog.open) dialog.close();
+  if (blocked && settingsPanel.open) settingsPanel.close();
+  if (blocked && pauseMenu.open) { restorePauseMenu = true; pauseMenu.close(); }
+  if (!blocked && restorePauseMenu) {
+    restorePauseMenu = false;
+    if (sim.paused && gameplay.canInput) pauseMenu.showModal();
+  }
   suspendTiming();
 }, () => renderer.resize(), [canvas, routeCanvas]);
 
@@ -851,7 +857,7 @@ function frame(now: number): void {
   last = now;
   if (document.hidden) { requestAnimationFrame(frame); return; }
   if (elapsed > 0 && elapsed < 0.21) fps = fps ? fps * 0.91 + (1 / elapsed) * 0.09 : 1 / elapsed;
-  if (!portraitBlocked && !dialog.open && !['RouteSelection', 'RoutePreview', 'Result'].includes(gameplay.state)) {
+  if (!portraitBlocked && !dialog.open && !settingsPanel.open && !pauseMenu.open && !['RouteSelection', 'RoutePreview', 'Result'].includes(gameplay.state)) {
     clock.advance(elapsed, (seconds) => {
       const inputBefore = gameplayAllowed();
       if (inputBefore) input.prepare(now);
@@ -862,14 +868,17 @@ function frame(now: number): void {
     reflectGameplay();
   }
   const playing = gameplayAllowed() && sim.canOperate && sim.phase !== 'Ground' && sim.bodyState !== 'Landed';
-  reflectMatch();
+  reflectMatch(now);
   strain.step(sim, elapsed, playing || dialog.open && sim.phase === 'Climbing');
   if (strain.takeRecovery() && playing) sim.events.emit({ type: 'recovery', point: sim.rig.centerOfMass });
-  const visual = strainIntensity.valueAsNumber / 100;
-  vignette.hidden = !playing || visual === 0;
-  const amplitude = reducedMotion.matches ? visual * .65 : visual;
-  vignette.style.opacity = String(strain.vignette * amplitude);
+  const visual = settings.visual.valueAsNumber / 100;
+  const darkness = settings.vignette.valueAsNumber / 100;
+  vignette.hidden = (!playing && strain.vignette < .01) || darkness === 0;
+  const amplitude = darkness * (reducedMotion.matches ? .65 : 1);
+  const opacity = (strain.vignette * amplitude).toFixed(3);
+  if (vignette.style.opacity !== opacity) vignette.style.opacity = opacity;
   renderer.strainVisual = reducedMotion.matches ? 0 : visual;
+  renderer.feedbackVisual = visual;
   previewTime += elapsed;
   uiTime += elapsed;
   if (uiTime > .055) sound.updateBreathing(strain.breath, playing);
@@ -887,7 +896,7 @@ function frame(now: number): void {
     renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget);
   }
   else if (overviewMode && !portraitBlocked && !dialog.open) routePreview?.render();
-  updateCharge(now);
+  hud.input(input, now);
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
   if (devMode && dialog.open) text(characterMetrics, renderer.characterMetrics);
   requestAnimationFrame(frame);

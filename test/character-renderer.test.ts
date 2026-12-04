@@ -13,6 +13,7 @@ import { WallProjection } from '../src/wall-projection.ts';
 import { trainingLab } from '../src/training-lab.ts';
 import { panelContact } from '../src/holds.ts';
 import { v } from '../src/math.ts';
+import { StrainFeedback } from '../src/strain-feedback.ts';
 
 async function character() {
   const buffer = await readFile(new URL('../public/models/quaternius-adventurer.glb', import.meta.url));
@@ -28,6 +29,11 @@ test('the shipped skin follows four exact render anchors without mutating the Fo
   binding.sync(sim);
   assert.equal(JSON.stringify([sim.rig, sim.anchors(), sim.support]), state);
   verifyEndpoints(sim, binding);
+  const effort = new StrainFeedback();
+  effort.torso = effort.breath = effort.tremor.rightHand = 1;
+  binding.sync(sim, { feedback: effort, gain: 1, now: 170 });
+  verifyEndpoints(sim, binding);
+  assert.equal(JSON.stringify([sim.rig, sim.anchors(), sim.support]), state);
   let triangles = 0;
   scene.traverse((part) => {
     if (!(part instanceof SkinnedMesh)) return;

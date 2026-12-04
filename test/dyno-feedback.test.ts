@@ -76,14 +76,18 @@ test('a reachable foot can be planted after a real swing and keeps the captured 
 
 test('one airborne MATCH press adds a separate legal contact and retains post-match inertia', () => {
   const { sim, dynamic, events } = setup('dyno-match');
+  assert.equal(dynamic.matchStatus.presentation, 'open');
   let pressed = false;
+  let moved = false;
   for (let i = 0; i < 85; i++) {
     checkedStep(sim);
     if (!pressed && dynamic.matchStatus.available && ['Airborne', 'Falling'].includes(sim.bodyState)) {
       assert.ok(dynamic.queueMatch());
+      assert.equal(dynamic.matchStatus.presentation, 'queued');
       assert.equal(dynamic.queueMatch(), false);
       pressed = true;
     }
+    moved ||= dynamic.matchStatus.presentation === 'moving';
   }
   assert.ok(pressed);
   const hands = ['leftHand', 'rightHand'] as const;
@@ -100,6 +104,8 @@ test('one airborne MATCH press adds a separate legal contact and retains post-ma
   assert.equal(events.some(({ type }) => type === 'HandSwap'), false);
   assert.equal(dynamic.matchStatus.available, false);
   assert.equal(dynamic.matchStatus.pending, false);
+  assert.ok(moved);
+  assert.equal(dynamic.matchStatus.presentation, 'success');
 });
 
 test('MATCH can be queued at release with no target and retries remain locked to one request', () => {
@@ -113,6 +119,7 @@ test('MATCH can be queued at release with no target and retries remain locked to
   assert.equal(dynamic.queueMatch(), false);
   for (let i = 0; i < 105; i++) checkedStep(sim);
   assert.equal(dynamic.matchStatus.visible, false);
+  assert.equal(dynamic.matchStatus.presentation, 'expired');
 });
 
 test('a primary catch opens a fresh MATCH window and accepts input after the old timeout', () => {

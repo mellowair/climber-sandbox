@@ -305,11 +305,20 @@ test('occlusion fades only the depth-verified part, and that part recovers over 
 
 test('sound prioritizes real impact or perfect feedback and coalesces a single contact per limb', async () => {
   const event = { limb: 'rightHand', holdId: 'G', point: v() } as const;
-  const audio = new ClimbSound();
+  const audio = new ClimbSound({ actionAudio: true });
   audio.play({ ...event, type: 'grip' });
   audio.play({ ...event, type: 'ContactPerfect' });
   await Promise.resolve();
   assert.match(audio.latest, /^perfect_grip/);
   assert.ok(soundCue({ ...event, type: 'impact', intensity: 610 })!.level > soundCue({ ...event, type: 'impact', intensity: 25 })!.level);
   assert.equal(soundCue({ ...event, type: 'foot-friction' })!.sample, 'foot_friction');
+});
+
+test('the game audio defaults to recorded breathing without dispatching any temporary action cue', async () => {
+  const audio = new ClimbSound();
+  for (const type of ['grip', 'step', 'ContactPerfect', 'HandMatch', 'burst', 'impact', 'finish'] as const) {
+    audio.play({ type, limb: 'rightHand', holdId: 'G', point: v(), intensity: 620 });
+  }
+  await Promise.resolve();
+  assert.equal(audio.latest, '—');
 });

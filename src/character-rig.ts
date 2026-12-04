@@ -5,6 +5,7 @@ import { LIMBS } from './model.ts';
 import type { Limb } from './model.ts';
 import type { Simulation } from './simulation.ts';
 import type { Vec3 } from './math.ts';
+import type { StrainFeedback } from './strain-feedback.ts';
 
 const UP = new Vector3(0, 1, 0);
 const FRONT = new Vector3(0, 0, 1);
@@ -23,6 +24,7 @@ function axisFrame(direction: Vector3, guide: Vector3, at: Vector3, lengthScale 
 
 type Segment = { name: string; inverse: Matrix4; length: number; marker: Vector3 };
 type LimbBinding = { upper: Segment; lower: Segment; terminal: Segment };
+export type CharacterEffort = { feedback: StrainFeedback; gain: number; now: number };
 
 /** Maps render bones only. The simulation owns bone lengths, position, collider and support state. */
 export class CharacterRig {
@@ -102,7 +104,7 @@ export class CharacterRig {
     return { name, inverse: axisFrame(direction, guide, at).invert(), marker, length: direction.length() };
   }
 
-  sync(sim: Pick<Simulation, 'rig' | 'body' | 'abilities' | 'pose' | 'limbs'>): void {
+  sync(sim: Pick<Simulation, 'rig' | 'body' | 'abilities' | 'pose' | 'limbs'>, effort?: CharacterEffort): void {
     const { rig, body } = sim;
     const bodyFrame = frame(sim.pose, body);
     const bodyScale = body.heightCm / 175;
@@ -110,8 +112,9 @@ export class CharacterRig {
     const x = point(bodyFrame.right).negate(), y = point(bodyFrame.up);
     const z = new Vector3().crossVectors(x, y).normalize();
     const pelvis = point(rig.pelvis), chest = point(rig.chest);
+    const inhale = effort ? Math.sin(effort.now * (.0036 + .003 * effort.feedback.breath)) * effort.feedback.torso * effort.gain * .024 : 0;
     const bodyMatrix = new Matrix4().makeBasis(x.clone().multiplyScalar(body.shoulderWidthCm / 36.6),
-      y.clone().multiplyScalar(pelvis.distanceTo(chest) / this.restTorsoLength), z.clone().multiplyScalar(bodyScale));
+      y.clone().multiplyScalar(pelvis.distanceTo(chest) / this.restTorsoLength), z.clone().multiplyScalar(bodyScale * (1 + inhale)));
     bodyMatrix.setPosition(pelvis.clone().sub(this.pelvis.clone().applyMatrix4(bodyMatrix)));
     this.transforms.clear();
     this.transforms.set('Root', bodyMatrix);
@@ -147,12 +150,13 @@ export class CharacterRig {
       bend.normalize();
       const terminal = end.clone().sub(wrist);
       // The knee and shin face into the flexion plane. Its normal points out to the side.
-      const upperFront = arm ? bend : new Vector3().crossVectors(upper, bend).normalize();
-      const lowerFront = arm ? bend : new Vector3().crossVectors(lower, bend).normalize();
+      const shiver = arm && effort ? Math.sin(effort.now * .055 + (limb === 'leftHand' ? 0 : 1.9)) * effort.feedback.tremor[limb] * effort.gain * .085 : 0;
+      const upperFront = arm ? bend.clone().applyAxisAngle(upper.clone().normalize(), shiver * .55) : new Vector3().crossVectors(upper, bend).normalize();
+      const lowerFront = arm ? bend.clone().applyAxisAngle(lower.clone().normalize(), shiver) : new Vector3().crossVectors(lower, bend).normalize();
       const contact = arm ? sim.limbs[limb].contact : null;
       const normal = contact && (contact.normal ?? contact.wallNormal);
       // Keep the instep aligned to the shin as the foot attaches or releases.
-      const guide = normal && Math.abs(point(normal).dot(terminal.clone().normalize())) < .85 ? point(normal) : lowerFront;
+      const guide = normal && Math.abs(point(normal).dot(terminal.clone().normalize())) < .85 ? point(normal) : arm ? bend : lowerFront;
       this.drive(binding.upper, root, upper, upperFront, bodyScale);
       this.drive(binding.lower, joint, lower, lowerFront, bodyScale);
       this.drive(binding.terminal, wrist, terminal, guide, arm ? body.handWidthCm / 8.6 : body.footWidthCm / 9.6);

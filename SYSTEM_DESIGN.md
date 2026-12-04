@@ -1,5 +1,12 @@
 # 攀岩核心系统设计 V0.5.4
 
+## 正式攀爬 HUD 与反馈
+
+- `gameplay-hud.ts` 读取 `InputController`、`LimbState` 与 `DynamicMove.matchStatus`。蓄力外环与摇杆在动画帧更新，体力与线路信息维持约 18 Hz 的界面更新。DOM 只在显示值变化时写入。MATCH 的执行和成功取自合法二手接触，短暂结果提示使用界面时钟。
+- `gameplay-settings.ts` 保存音量、呼吸、HUD 透明度、暗角、视觉强度和攀爬像素档。暂停、设置和开发者弹窗使用现有输入清理逻辑，阻止固定步及计时积压。视口和 CSS 安全区决定控件位置，视觉透明度与实际 Pointer Events 映射独立。
+- `renderer.ts` 从深度裁切后的岩点贴图缓存描边，接触和 TOP 以 `ClimbEvents` 驱动。`StrainFeedback` 继续读取核心、疲劳和失稳。三维角色用轻微袖口轴向转动及躯干蒙皮深度变化表现紧张和呼吸，渲染锚点仍落在实际 IK 末端。
+- `ClimbSound` 正式模式使用已有三档呼吸录音，并在原交叉淡化上应用独立呼吸增益。临时动作音频路径保留为显式测试选项。
+
 ## 攀岩馆与镜头边界
 
 - `route-data.ts` 登记扩大后的五段「折角」主墙。预览和正式攀爬继续从同一 `Simulation` 读取墙面、体块、接触位置和标记。旧 `GYM_ROUTE` 继续供基础物理测试使用。

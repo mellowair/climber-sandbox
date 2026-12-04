@@ -25,7 +25,7 @@ type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; lau
 type Hand = Extract<Limb, 'leftHand' | 'rightHand'>;
 type MatchAttempt = {
   primary: Limb; hand: Hand; target: Contact | null; remaining: number; queued: boolean; finished: boolean;
-  window: number; initial: number; nextSearch: number; candidate?: Contact; reason: string;
+  window: number; initial: number; nextSearch: number; candidate?: Contact; reason: string; succeeded?: boolean;
 };
 type CatchReading = {
   limb: Limb; before: Vec3; after: Vec3; endpointVelocity: Vec3; angularBefore: number; angularAfter: number;
@@ -89,8 +89,11 @@ export class DynamicMove {
   get matchStatus() {
     const match = this.match;
     const visible = !!match && !match.finished && match.remaining > 0;
+    const presentation = match?.succeeded ? 'success' : visible ? !match.queued ? 'open' : match.candidate ? 'moving' : 'queued'
+      : match?.finished && match.reason !== '并手输入取消' ? 'expired' : 'idle';
     return {
       visible, available: visible && !match.queued, pending: visible && match.queued,
+      presentation,
       remaining: match?.remaining ?? 0, duration: match?.initial ?? 0,
       candidate: match?.candidate?.point, reason: match?.reason ?? '',
     };
@@ -605,7 +608,8 @@ export class DynamicMove {
     if (!fit) { match.candidate = undefined; match.nextSearch = 0; match.reason = '另一只手暂时无法合法接触'; return; }
     match.finished = true;
     match.remaining = 0;
-    match.reason = this.grasp(hand, fit, true) ? '空中并手抓点成功' : '另一只手未能承受冲击';
+    match.succeeded = this.grasp(hand, fit, true);
+    match.reason = match.succeeded ? '空中并手抓点成功' : '另一只手未能承受冲击';
   }
 
   private catch(action: Active): boolean {

@@ -106,6 +106,8 @@ function lit(color: string, light: number): string {
 
 export class Renderer {
   strainVisual = 1;
+  feedbackVisual = 1;
+  private scenePixelHeight = GYM_PIXELS.height;
   characterMode: CharacterMode = 'original';
   characterPixelHeight = GYM_PIXELS.height;
   characterStatus = '进入攀爬时载入人物';
@@ -118,7 +120,7 @@ export class Renderer {
   private referenceHeight = 0;
   private volumes: readonly HoldVolume[] = [];
   private panels: readonly SegmentFrame[];
-  private rockArt = new Map<HoldVolume, { canvas: HTMLCanvasElement; x: number; y: number; label: Vec2; areas: Partial<Record<'hand' | 'foot', Vec2[][]>> }>();
+  private rockArt = new Map<HoldVolume, { canvas: HTMLCanvasElement; outline: HTMLCanvasElement; x: number; y: number; label: Vec2; areas: Partial<Record<'hand' | 'foot', Vec2[][]>> }>();
   private lastFrame?: { rig: Skeleton; aim: Preview | null; key: string };
   private ctx: CanvasRenderingContext2D;
   private background: HTMLCanvasElement;
@@ -215,6 +217,12 @@ export class Renderer {
     this.lastFrame = undefined;
   }
 
+  setScenePixelHeight(height: number): void {
+    if (!Number.isFinite(height)) return;
+    this.scenePixelHeight = clamp(height, 180, GYM_PIXELS.height);
+    this.resize();
+  }
+
   get characterMetrics(): string {
     if (!this.character || this.characterMode === 'original') return this.characterStatus;
     const c = this.character;
@@ -234,9 +242,11 @@ export class Renderer {
 
   feedback(event: ClimbEvent, reduced = false): void {
     const quality = event.type === 'ContactGood' || event.type === 'ContactPerfect';
-    if (event.type === 'HandMatch' || event.type === 'FootMatch' || event.type === 'HandSwap' || event.type === 'FootSwap'
-      || (reduced && !quality && event.type !== 'finish')) return;
+    const contact = event.type === 'step' || event.type === 'grip' || event.type === 'regrip';
+    const motion = event.type === 'push' || event.type === 'burst' || event.type === 'impact' || event.type === 'foot-slip' || event.type === 'hand-slip';
+    if (!(quality || contact || event.type === 'finish' || (motion && !reduced))) return;
     const now = performance.now();
+    if (event.type === 'finish') this.impulses = [];
     if (quality) this.impulses = this.impulses.filter(({ event: old, start }) =>
       !(old.limb === event.limb && old.holdId === event.holdId && now - start < 20
         && (old.type === 'step' || old.type === 'grip' || old.type === 'regrip')));
@@ -277,7 +287,7 @@ export class Renderer {
     const box = this.canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
     const detail = this.characterMode === 'model' && this.character?.available ? 2 : 1;
-    const { width, height } = gymRasterSize(box.width, box.height, detail);
+    const { width, height } = gymRasterSize(box.width, box.height, detail, this.scenePixelHeight);
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
@@ -346,7 +356,16 @@ export class Renderer {
         if (!this.depth.rockPixelVisible(x + col, y + row, index)) paint.data[(row * canvas.width + col) * 4 + 3] = 0;
       }
       ctx.putImageData(paint, 0, 0);
-      this.rockArt.set(volume, { canvas, x, y, areas: {}, label: { x: this.project(volume.point).x, y: bounds.maxY + 4 } });
+      const outline = document.createElement('canvas');
+      outline.width = canvas.width;
+      outline.height = canvas.height;
+      const border = outline.getContext('2d')!;
+      border.fillStyle = '#fff2ce';
+      const alpha = (col: number, row: number) => paint.data[(row * canvas.width + col) * 4 + 3] > 62;
+      for (let row = 1; row < canvas.height - 1; row++) for (let col = 1; col < canvas.width - 1; col++) {
+        if (!alpha(col,row) && (alpha(col-1,row) || alpha(col+1,row) || alpha(col,row-1) || alpha(col,row+1))) border.fillRect(col,row,1,1);
+      }
+      this.rockArt.set(volume, { canvas, outline, x, y, areas: {}, label: { x: this.project(volume.point).x, y: bounds.maxY + 4 } });
     }
     for (const [canvas, paint] of [[this.background, true], [this.qualityLayer, false]] as const) {
       const ctx = canvas.getContext('2d')!;
@@ -422,15 +441,17 @@ export class Renderer {
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
     const moving = this.visualMotion.update(sim.limbs, sim.rig.limbs, now);
+    const candidate = aim?.possibleContact?.hold.id ?? target?.holdId;
+    const strained = this.strainVisual > 0 && !!this.strain && (this.strain.torso > .10 || Math.max(...Object.values(this.strain.tremor)) > .18);
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 760
       : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
-    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview,
+    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, candidate, strained, this.feedbackVisual,
       !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z, view.range && sim.reachLevels?.result,
       view.range && sim.reachDebug?.goal.x, view.range && sim.reachDebug?.goal.y, view.range && sim.reachDebug?.goal.z,
       view.assist && sim.contactAssist?.targetHold, view.assist && sim.contactAssist?.candidate?.point.x,
       view.assist && sim.contactAssist?.candidate?.point.y, view.assist && sim.contactAssist?.candidate?.point.z,
       view.endpointDetails && sim.directContactTrace?.outcome].join('|');
-    if (!this.impulses.length && !this.actor.animating && !this.character?.animating &&
+    if (!this.impulses.length && !strained && !this.actor.animating && !this.character?.animating &&
       this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
@@ -462,9 +483,9 @@ export class Renderer {
     }
     const focus = sim.actionLimb ?? sim.staticLimb ?? (aim || target ? selected : undefined);
     const targetPoint = aim?.possibleContact?.point ?? target?.point;
-    this.drawActor(sim, view.bones, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : []);
+    this.drawActor(sim, view.bones, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : [], candidate, strained);
     if (view.ids) this.canvas.dataset.transparentParts = this.transparentParts.join(' ');
-    this.drawFeedback(now, 1 / ratio);
+    if (this.feedbackVisual > 0 || sim.completed) this.drawFeedback(now, 1 / ratio);
     if (sim.canOperate) {
       const selectedPoint = this.project(sim.rig.limbs[selected].end);
       ctx.strokeStyle = LIMB_COLOR[selected];
@@ -607,7 +628,9 @@ export class Renderer {
     for (const { start, event, reduced } of this.impulses) {
       if ((event.type === 'ContactGood' || event.type === 'ContactPerfect') && event.limb) {
         const point = this.project(event.point);
-        this.drawContactQuality(point, event.limb, event.type === 'ContactPerfect', now - start, pixel, reduced);
+        const showLabel = !this.impulses.some(({ event: later, start: time }) => later.holdId === event.holdId &&
+          (later.type === 'ContactPerfect' || (this.contactFeedbackMode === 'text' && later.type === 'ContactGood')) && time > start);
+        this.drawContactQuality(point, event.limb, event.type === 'ContactPerfect', now - start, pixel, reduced, showLabel);
         continue;
       }
       const finish = event.type === 'finish';
@@ -615,7 +638,7 @@ export class Renderer {
       const p = this.project(event.point);
       const attack = event.type === 'burst' || event.type === 'push' || event.type === 'impact';
       const reach = 3 + t * (finish ? 22 : attack ? 12 : 7);
-      ctx.globalAlpha = Math.max(0, 1 - t);
+      ctx.globalAlpha = Math.max(0, 1 - t) * (finish ? 1 : this.feedbackVisual);
       const color = finish || attack ? '#ffe1a0' : event.limb ? LIMB_COLOR[event.limb] : '#e8b19d';
       if (finish) {
         ctx.beginPath();
@@ -635,7 +658,7 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawContactQuality(point: Vec2, limb: Limb, perfect: boolean, age: number, pixel: number, reduced: boolean): void {
+  private drawContactQuality(point: Vec2, limb: Limb, perfect: boolean, age: number, pixel: number, reduced: boolean, showLabel: boolean): void {
     const ctx = this.ctx;
     const { ringMs, labelMs } = CONTACT_FEEDBACK;
     const mode = this.contactFeedbackMode;
@@ -645,26 +668,26 @@ export class Renderer {
     if (mode !== 'text' && age < ringMs) {
       const t = age / ringMs;
       const radius = reduced ? 8 : 4 + 11 * t;
-      ctx.globalAlpha = reduced ? 1 : 1 - t;
-      ctx.strokeStyle = '#ffd675';
+      ctx.globalAlpha = (reduced ? 1 : 1 - t) * this.feedbackVisual;
+      ctx.strokeStyle = perfect ? '#ffd675' : '#e2eee2';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(0, 0, radius, 0, 2 * Math.PI);
       ctx.stroke();
-      if (perfect && !reduced) for (let i = 0; i < 5; i++) {
-        const angle = (i + .37) * Math.PI * .4;
+      if (perfect && !reduced) for (let i = 0; i < 4; i++) {
+        const angle = (i + .37) * Math.PI * .5;
         const scatter = radius + 3 + 5 * t;
         pixelRect(ctx, Math.cos(angle) * scatter, Math.sin(angle) * scatter, 2, 2, '#fff1b8');
       }
     }
-    if (mode !== 'ring' && age < labelMs) {
-      ctx.globalAlpha = reduced ? 1 : clamp((labelMs - age) / 200, 0, 1);
+    if (showLabel && (mode === 'text' || (mode === 'both' && perfect)) && age < labelMs) {
+      ctx.globalAlpha = (reduced ? 1 : clamp((labelMs - age) / 200, 0, 1)) * this.feedbackVisual;
       ctx.font = 'bold 10px monospace';
       ctx.textAlign = 'center';
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#253532';
       ctx.fillStyle = perfect ? '#ffe199' : '#f4db9b';
-      const label = contactFeedbackLabel(perfect ? 'Perfect' : 'Good', limb);
+      const label = mode === 'text' ? contactFeedbackLabel(perfect ? 'Perfect' : 'Good', limb) : 'PERFECT';
       const y = isHand(limb) ? -16 : 23;
       ctx.strokeText(label, 0, y);
       ctx.fillText(label, 0, y);
@@ -1018,7 +1041,8 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number, focus?: Limb, targets?: readonly Vec3[]): void {
+  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number, focus: Limb | undefined,
+    targets: readonly Vec3[], candidate: string | undefined, strained: boolean): void {
     const { rig, body, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
     const chest = this.project(rig.chest);
@@ -1065,11 +1089,27 @@ export class Renderer {
     }
     ctx.restore();
     for (const volume of volumes) this.hold(ctx, volume, names);
+    for (const volume of volumes) {
+      const art = this.rockArt.get(volume);
+      if (!art) continue;
+      const finish = this.impulses.find(({ event }) => event.holdId === volume.id && event.type === 'finish');
+      const contact = this.impulses.find(({ event }) => event.holdId === volume.id &&
+        ['grip', 'step', 'regrip', 'ContactGood', 'ContactPerfect'].includes(event.type));
+      const flash = contact ? Math.max(0, 1 - (now - contact.start) / 270) : 0;
+      const highlight = finish ? Math.max(0, 1 - (now - finish.start) / 760)
+        : Math.max(volume.id === candidate ? .40 : 0, flash * this.feedbackVisual);
+      if (!highlight) continue;
+      ctx.save();
+      ctx.globalAlpha = highlight;
+      ctx.drawImage(art.outline, art.x, art.y);
+      ctx.restore();
+    }
     if (model && this.characterMode !== 'original') {
       const points = focus && (moving & (1 << LIMBS.indexOf(focus)))
         ? [...(targets ?? []), this.projectDepth(rig.limbs[focus].end)] : targets ?? [];
       const layer = model.render(sim, this.projection, this.camera, this.faces, this.characterMode,
-        this.characterPixelHeight, points, this.depth, (p) => this.projectDepth(p), now);
+        this.characterPixelHeight, points, this.depth, (p) => this.projectDepth(p), now,
+        strained && this.strain ? { feedback: this.strain, gain: this.strainVisual } : undefined);
       if (layer) {
         ctx.save();
         ctx.resetTransform();

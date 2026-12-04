@@ -15,18 +15,25 @@
   <title>登峰造极</title>
 </head>
 <body>
+  <svg class="hud-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-hand" viewBox="0 0 24 24"><path d="M7 11V6a1.3 1.3 0 0 1 2.6 0v4h.9V3.8a1.25 1.25 0 0 1 2.5 0V10h.8V4.7a1.2 1.2 0 0 1 2.4 0V11h.8V7.5a1.2 1.2 0 0 1 2.4 0v7.8c0 4-2.4 6.7-6 6.7h-1.1c-2.5 0-4.2-1.2-5.8-3.5l-3-4.2a1.5 1.5 0 0 1 2.3-1.9l1.2 1.2Z" fill="currentColor"/><path d="M9 15c2-1 4-.7 5.5 1" fill="none" stroke="var(--icon-cut,#263b3c)" stroke-width="1.1" stroke-linecap="round"/></symbol>
+    <symbol id="icon-shoe" viewBox="0 0 24 24"><path d="M3 13.2c3.5.4 6.3-.6 8.2-2.8l2.2-4.1c.7-1.2 2.3-1.4 3.1-.3l1.7 2.4 2.5.1 1.5 4.9v3c-1.8 1.9-4.5 2.5-8.4 2.5l-8.4-.1C2.7 18.7 1 17.8 1 16.3c0-1.3.7-2.2 2-3.1Z" fill="currentColor"/><path d="M2 16.2c2.3.8 7 .9 11.7.9 3.6 0 5.6-.5 7.8-1.5M11.5 11.3l4.2 1.2m-2.5-3.4 3.9 1.1" fill="none" stroke="var(--icon-cut,#263b3c)" stroke-width="1.2" stroke-linecap="round"/></symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M7 5h3v14H7zm7 0h3v14h-3z"/></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></symbol>
+    <symbol id="icon-retry" viewBox="0 0 24 24"><path d="M5 10a7.2 7.2 0 1 1 1 7M5 5v5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M9 4.7v4.6m6 .4v4.6m-5 .4v4.6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  </svg>
   <main class="shell" id="game" data-overview="false" data-dev="false" data-gameplay="RouteSelection">
     <header class="hud">
       <div class="identity"><span class="mark" aria-hidden="true"></span><div><h1>登峰造极</h1><span>抱石攀岩</span></div></div>
       <div class="hud-end">
-        <div class="hud-stats"><span id="wall-type" title="墙面角度">0°</span><span id="route-progress" hidden title="最高线路进度">0%</span><time id="sim-time" title="攀爬时间">0.0s</time></div>
-        <div class="hud-buttons"><button id="fullscreen-toggle" type="button" aria-pressed="false" hidden>全屏</button><button id="play-pause" type="button" hidden>暂停</button><button id="play-retry" type="button" hidden>重新挑战</button><button id="debug-open" type="button" hidden>开发者</button>
-        <details class="feedback-settings"><summary>设置</summary><div>
-          <label class="master-volume"><span>主音量</span><input id="master-volume" aria-label="主音量" type="range" min="0" max="100" value="66"></label>
-          <button id="sound-toggle" type="button" aria-pressed="false">静音</button>
-          <label>视觉强度 <input id="strain-intensity" aria-label="视觉负荷反馈强度" type="range" min="0" max="100" value="100"></label>
-          <label><input id="breathing-toggle" type="checkbox" checked> 人物呼吸与发力声</label>
-        </div></details></div>
+        <div class="hud-stats"><div class="hud-route"><strong id="play-route-name"></strong><span id="play-difficulty"></span></div><span id="wall-type" title="墙面角度">0°</span><span id="route-progress" hidden title="最高线路进度">0%</span><time id="sim-time" title="攀爬时间">0.0s</time><i class="hud-progress-track" aria-hidden="true"></i></div>
+        <div class="hud-buttons">
+          <button id="play-pause" class="hud-icon-button" type="button" aria-label="暂停" title="暂停" hidden><svg aria-hidden="true"><use href="#icon-pause"/></svg></button>
+          <button id="play-retry" class="hud-icon-button" type="button" aria-label="重新挑战" title="重新挑战" hidden><svg aria-hidden="true"><use href="#icon-retry"/></svg></button>
+          <button id="settings-open" class="hud-icon-button" type="button" aria-label="设置" title="设置"><svg aria-hidden="true"><use href="#icon-settings"/></svg></button>
+          <button id="debug-open" type="button" hidden>开发者</button>
+        </div>
       </div>
     </header>
 
@@ -66,12 +73,13 @@
       <section class="action-zone pane" aria-labelledby="controls-title">
         <div class="zone-heading"><h2 id="controls-title">肢体</h2><output id="charge-readout" aria-label="蓄力进度">—</output></div>
         <div class="limb-choice" role="group" aria-label="肢体选择与体力" data-game-surface>
-          <button class="limb-button" type="button" data-limb="leftHand" disabled><span>左手 <kbd>1</kbd></span></button>
-          <button class="limb-button" type="button" data-limb="rightHand" disabled><span>右手 <kbd>2</kbd></span></button>
-          <button class="limb-button" type="button" data-limb="leftFoot" disabled><span>左脚 <kbd>3</kbd></span></button>
-          <button class="limb-button" type="button" data-limb="rightFoot" disabled><span>右脚 <kbd>4</kbd></span></button>
+          <button class="limb-button" type="button" data-limb="leftHand" aria-label="左手" disabled><svg class="limb-icon mirrored" aria-hidden="true"><use href="#icon-hand"/></svg><span class="limb-side" aria-hidden="true">L</span><i class="limb-contact" aria-hidden="true"></i></button>
+          <button class="limb-button" type="button" data-limb="rightHand" aria-label="右手" disabled><svg class="limb-icon" aria-hidden="true"><use href="#icon-hand"/></svg><span class="limb-side" aria-hidden="true">R</span><i class="limb-contact" aria-hidden="true"></i></button>
+          <button class="limb-button" type="button" data-limb="leftFoot" aria-label="左脚" disabled><svg class="limb-icon mirrored" aria-hidden="true"><use href="#icon-shoe"/></svg><span class="limb-side" aria-hidden="true">L</span><i class="limb-contact" aria-hidden="true"></i></button>
+          <button class="limb-button" type="button" data-limb="rightFoot" aria-label="右脚" disabled><svg class="limb-icon" aria-hidden="true"><use href="#icon-shoe"/></svg><span class="limb-side" aria-hidden="true">R</span><i class="limb-contact" aria-hidden="true"></i></button>
         </div>
-        <button id="air-match" class="air-match" type="button" aria-label="MATCH 空中并手" data-game-surface hidden>MATCH 并手</button>
+        <button id="air-match" class="air-match" type="button" aria-label="MATCH 空中并手" data-game-surface hidden><i class="match-icon" aria-hidden="true"><svg class="mirrored"><use href="#icon-hand"/></svg><svg><use href="#icon-hand"/></svg></i><span id="match-label">MATCH</span></button>
+        <div id="dyno-ready" class="dyno-ready" role="status" hidden><strong>DYNO</strong><span>松手爆发</span></div>
         <p class="gesture-hint" id="gesture-hint">点选肢体后推摇杆</p>
         <output id="live-move" class="live-move" aria-hidden="true"></output>
         <div class="overview-sheet" id="overview-sheet" hidden>
@@ -108,6 +116,24 @@
       </section>
     </div>
   </main>
+
+  <dialog id="pause-menu" class="play-dialog" aria-labelledby="pause-title">
+    <header><h2 id="pause-title">已暂停</h2></header>
+    <div class="pause-actions"><button id="play-resume" class="primary" type="button"><svg aria-hidden="true"><use href="#icon-play"/></svg>继续攀爬</button><button id="pause-settings" type="button">设置</button><button id="pause-retry" type="button">重新挑战</button></div>
+  </dialog>
+
+  <dialog id="play-settings" class="play-dialog settings-dialog" aria-labelledby="play-settings-title">
+    <header><h2 id="play-settings-title">设置</h2><button id="settings-close" type="button">关闭</button></header>
+    <div class="play-settings-grid">
+      <label>主音量<input id="master-volume" type="range" min="0" max="100" value="66"></label>
+      <label>呼吸音量<input id="breathing-volume" type="range" min="0" max="100" value="100"></label>
+      <label>界面不透明度<input id="hud-opacity" type="range" min="45" max="100" value="90"></label>
+      <label>屏幕暗角<input id="vignette-intensity" type="range" min="0" max="100" value="100"></label>
+      <label>视觉反馈<input id="strain-intensity" type="range" min="0" max="100" value="100"></label>
+      <label>像素精细度<select id="pixel-detail"><option value="180">粗颗粒</option><option value="234">柔和</option><option value="270" selected>清晰</option></select></label>
+    </div>
+    <div class="play-settings-options"><button id="sound-toggle" type="button" aria-pressed="false">静音</button><label><input id="breathing-toggle" type="checkbox" checked> 呼吸</label><label><input id="developer-toggle" type="checkbox"> 开发者模式</label><button id="fullscreen-toggle" type="button" aria-pressed="false" hidden>全屏</button><span>横屏游玩</span></div>
+  </dialog>
 
   <div id="rotate-prompt" class="rotate-prompt" role="dialog" aria-modal="true" aria-labelledby="rotate-title" tabindex="-1" hidden>
     <div class="rotate-card"><span class="rotate-icon" aria-hidden="true"></span><h2 id="rotate-title">请横过手机</h2><p id="rotate-help">横屏后可以双手同时操作摇杆和动作按钮。</p><button id="try-landscape" class="primary" type="button">尝试切换横屏</button></div>

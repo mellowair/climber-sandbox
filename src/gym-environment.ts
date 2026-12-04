@@ -6,8 +6,8 @@ import type { routePad } from './route-geometry.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 
 export const GYM_PIXELS = { width: 680, height: 270 };
-export function gymRasterSize(width: number, height: number, detail = 1) {
-  const ratio = Math.min(detail === 1 ? 1 : 2, GYM_PIXELS.width * detail / width, GYM_PIXELS.height * detail / height);
+export function gymRasterSize(width: number, height: number, detail = 1, pixelHeight = GYM_PIXELS.height) {
+  const ratio = Math.min(detail === 1 ? 1 : 2, GYM_PIXELS.width * detail / width, pixelHeight * detail / height);
   return { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)) };
 }
 
