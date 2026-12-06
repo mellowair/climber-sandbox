@@ -322,3 +322,24 @@ test('the game audio defaults to recorded breathing without dispatching any temp
   await Promise.resolve();
   assert.equal(audio.latest, '—');
 });
+
+test('the recorded tap plays for each perfect hand event and skips feet, ordinary contacts and mute', () => {
+  const audio = new ClimbSound();
+  const buffer = {};
+  let starts = 0;
+  Object.assign(audio, { perfectHandTap: buffer, master: {}, audio: {
+    state: 'running', createGain: () => ({ gain: { value: 0 }, connect() {}, disconnect() {} }),
+    createBufferSource: () => ({ buffer: null, connect(node: object) { return node; }, disconnect() {},
+      start() { assert.equal(this.buffer, buffer); starts++; } }),
+  } });
+  const point = v();
+  audio.play({ type: 'ContactGood', limb: 'leftHand', point });
+  audio.play({ type: 'grip', limb: 'rightHand', point });
+  audio.play({ type: 'ContactPerfect', limb: 'rightFoot', point });
+  assert.equal(starts, 0);
+  for (const limb of ['leftHand', 'rightHand'] as const) audio.play({ type: 'ContactPerfect', limb, point });
+  assert.equal(starts, 2);
+  audio.muted = true;
+  audio.play({ type: 'ContactPerfect', limb: 'leftHand', point });
+  assert.equal(starts, 2);
+});

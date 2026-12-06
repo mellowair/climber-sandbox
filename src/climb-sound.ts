@@ -1,5 +1,6 @@
 import type { ClimbEvent } from './climb-events.ts';
 import { clamp01 } from './math.ts';
+import { isHand } from './model.ts';
 import { BREATH_FILES } from './strain-feedback.ts';
 
 const cues: Partial<Record<ClimbEvent['type'], readonly [start: number, end: number, gain: number, seconds: number]>> = {
@@ -16,6 +17,14 @@ const files = {
 } as const;
 type Sample = typeof files[keyof typeof files];
 const VOICE_FILES = ['effort_light', 'effort_heavy', 'dyno_effort', 'catch_effort', 'recovery', 'fall_effort'] as const;
+const PERFECT_HAND_TAP = 'perfect_hand_tap';
+const BREATH_MIX = { attack: 1.10, release: .62, rate: [.94, .88, .72], rateRange: [.06, .10, .10] } as const;
+
+function breathFade(level: number, start: number, end: number): number {
+  const progress = clamp01((level - start) / (end - start));
+  return progress * progress * (3 - 2 * progress);
+}
+
 type Voice = typeof VOICE_FILES[number];
 export function voiceCue(event: ClimbEvent): Voice | undefined {
   switch (event.type) {
@@ -43,15 +52,17 @@ export class ClimbSound {
   private audio?: AudioContext;
   private master?: GainNode;
   private buffers = new Map<Sample, AudioBuffer>();
+  private perfectHandTap?: AudioBuffer;
   private pending = new Map<string, { event: ClimbEvent; priority: number }>();
   private volume = .66;
   private breathVolume = 1;
   private readonly actionAudio: boolean;
-  private breathVoices: { source: AudioBufferSourceNode; gain: GainNode; index: number }[] = [];
+  private breathVoices: { source: AudioBufferSourceNode; gain: GainNode }[] = [];
+  private breathIntensity = 0;
+  private breathUpdatedAt?: number;
   private breathSamples: (AudioBuffer | undefined)[] = [];
   private voiceBuffers = new Map<Voice, AudioBuffer>();
   private voiceTime = new Map<Voice, number>();
-  private breathChanged = false;
   muted = false;
   breathingEnabled = true;
   latest = '—';
@@ -74,6 +85,10 @@ export class ClimbSound {
         this.master = audio.createGain();
         this.master.connect(audio.destination);
         this.setVolume(this.volume);
+        void fetch(import.meta.env.BASE_URL + 'audio/' + PERFECT_HAND_TAP + '.wav')
+          .then((response) => response.ok ? response.arrayBuffer() : undefined)
+          .then((bytes) => bytes ? audio.decodeAudioData(bytes) : undefined)
+          .then((buffer) => { this.perfectHandTap = buffer; }).catch(() => undefined);
         if (this.actionAudio) for (const file of VOICE_FILES) {
           void fetch(import.meta.env.BASE_URL + 'audio/' + file + '.wav')
             .then((result) => result.ok ? result.arrayBuffer() : undefined)
@@ -84,7 +99,7 @@ export class ClimbSound {
           void fetch(import.meta.env.BASE_URL + 'audio/' + file + '.wav')
             .then((result) => { if (!result.ok) return; return result.arrayBuffer(); })
             .then((bytes) => bytes ? audio.decodeAudioData(bytes) : undefined)
-            .then((buffer) => { if (buffer) { this.breathSamples[i] = buffer; this.breathChanged = true; } }).catch(() => undefined);
+            .then((buffer) => { if (buffer) this.breathSamples[i] = buffer; }).catch(() => undefined);
         });
         if (this.actionAudio) for (const file of new Set(Object.values(files))) {
           void fetch(import.meta.env.BASE_URL + 'audio/' + file + '.wav')
@@ -99,37 +114,48 @@ export class ClimbSound {
   updateBreathing(level: number, active: boolean): void {
     const ready = active && this.breathingEnabled && this.breathVolume > 0 && !this.muted;
     const audio = this.audio;
-    if (!audio || audio.state !== 'running' || !this.master) return;
+    const master = this.master;
+    if (!audio || !master) return;
     const t = audio.currentTime;
-    if (!ready || this.breathChanged) {
-      for (const { source, gain } of this.breathVoices) {
+    if (!ready) {
+      this.breathVoices.forEach(({ source, gain }) => {
         gain.gain.cancelScheduledValues(t);
         gain.gain.setTargetAtTime(0, t, .07);
         source.onended = () => { source.disconnect(); gain.disconnect(); };
         source.stop(t + .34);
-      }
+      });
       this.breathVoices = [];
-      this.breathChanged = false;
+      this.breathIntensity = 0;
+      this.breathUpdatedAt = undefined;
+      return;
     }
-    if (!ready) return;
-    if (!this.breathVoices.length) {
-      this.breathVoices = this.breathSamples.flatMap((buffer, i) => {
-        if (!buffer) return [];
+    if (audio.state !== 'running' || !this.breathSamples.some(Boolean)) return;
+    const target = Number.isFinite(level) ? clamp01(level) : 0;
+    const elapsed = Math.min(.20, Math.max(0, t - (this.breathUpdatedAt ?? t)));
+    this.breathUpdatedAt = t;
+    const timeConstant = target > this.breathIntensity ? BREATH_MIX.attack : BREATH_MIX.release;
+    this.breathIntensity += (target - this.breathIntensity) * -Math.expm1(-elapsed / timeConstant);
+    const intensity = this.breathIntensity;
+    const medium = breathFade(intensity, .08, .58);
+    const heavy = breathFade(intensity, .58, 1);
+    const weights = [1 - medium, medium - heavy, heavy];
+    this.breathSamples.forEach((buffer, i) => {
+      if (!buffer) return;
+      const rate = BREATH_MIX.rate[i] + BREATH_MIX.rateRange[i] * intensity;
+      if (!this.breathVoices[i]) {
         const source = audio.createBufferSource();
         const gain = audio.createGain();
         source.buffer = buffer;
         source.loop = true;
+        source.playbackRate.value = rate;
         gain.gain.value = 0;
-        source.connect(gain).connect(this.master!);
+        source.connect(gain).connect(master);
         source.start(t, .12 * i);
-        return [{ source, gain, index: i }];
-      });
-    }
-    const intensity = clamp01(level);
-    this.breathVoices.forEach(({ source, gain, index }) => {
-      const weight = Math.max(0, 1 - Math.abs(intensity * 2 - index));
-      gain.gain.setTargetAtTime(weight * (.06 + .38 * intensity) * this.breathVolume, t, .14);
-      source.playbackRate.setTargetAtTime(.94 + .30 * intensity + .05 * index, t, .19);
+        this.breathVoices[i] = { source, gain };
+      }
+      const { source, gain } = this.breathVoices[i];
+      gain.gain.setTargetAtTime(weights[i] * (.06 + .38 * intensity) * this.breathVolume, t, .18);
+      source.playbackRate.setTargetAtTime(rate, t, .24);
     });
   }
 
@@ -151,7 +177,7 @@ export class ClimbSound {
   }
 
   play(event: ClimbEvent): void {
-    if (!this.actionAudio) return;
+    if (!this.actionAudio) { this.playPerfectHandTap(event); return; }
     const file = voiceCue(event);
     if (file) this.voice(file);
     const cue = soundCue(event);
@@ -167,22 +193,34 @@ export class ClimbSound {
     if (!current || cue.priority > current.priority) this.pending.set(key, { event, priority: cue.priority });
   }
 
+  private playPerfectHandTap(event: ClimbEvent): boolean {
+    if (event.type !== 'ContactPerfect' || !event.limb || !isHand(event.limb) || !this.perfectHandTap) return false;
+    if (!this.playSample(this.perfectHandTap, .8)) return false;
+    this.latest = PERFECT_HAND_TAP + ' · ' + event.limb;
+    return true;
+  }
+
+  private playSample(buffer: AudioBuffer, level: number): boolean {
+    const audio = this.audio;
+    if (this.muted || audio?.state !== 'running' || !this.master) return false;
+    const source = audio.createBufferSource();
+    const gain = audio.createGain();
+    source.buffer = buffer;
+    gain.gain.value = level;
+    source.connect(gain).connect(this.master);
+    source.onended = () => { source.disconnect(); gain.disconnect(); };
+    source.start();
+    return true;
+  }
+
   private output(event: ClimbEvent) {
+    if (this.playPerfectHandTap(event)) return;
     const sound = soundCue(event)!;
     this.latest = (sound.sample ?? event.type) + (event.limb ? ' · ' + event.limb : '');
     const audio = this.audio;
     if (this.muted || audio?.state !== 'running' || !this.master) return;
     const buffer = sound.sample && this.buffers.get(sound.sample);
-    if (buffer) {
-      const source = audio.createBufferSource();
-      const gain = audio.createGain();
-      source.buffer = buffer;
-      gain.gain.value = sound.level;
-      source.connect(gain).connect(this.master);
-      source.onended = () => { source.disconnect(); gain.disconnect(); };
-      source.start();
-      return;
-    }
+    if (buffer && this.playSample(buffer, sound.level)) return;
     const cue = cues[event.type];
     if (!cue) return;
     const [start, end, level, duration] = cue;
