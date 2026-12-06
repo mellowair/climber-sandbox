@@ -6,6 +6,7 @@ import { CharacterRig } from './character-rig.ts';
 import type { CharacterEffort } from './character-rig.ts';
 import { ClimbFade, bodyBlocksTarget } from './climb-visibility.ts';
 import type { ClimbDepth } from './climb-visibility.ts';
+import { GYM_SUN } from './gym-light.ts';
 import type { Camera as ClimbCamera } from './camera.ts';
 import type { Vec3 } from './math.ts';
 import { clamp, v } from './math.ts';
@@ -117,13 +118,13 @@ export class CharacterRenderer {
       this.meshes.push({ mesh: object, ordinary, pixel, part });
     });
     if (!this.meshes.length) throw new Error('模型没有可绘制的蒙皮网格');
-    const key = new DirectionalLight(0xffedd2, 2.2);
-    key.position.set(-3, 5, 5);
-    const bounce = new DirectionalLight(0xb6ded9, .52);
+    const key = new DirectionalLight(0xffebc8, 2.25);
+    key.position.copy(v3(GYM_SUN).multiplyScalar(8));
+    const bounce = new DirectionalLight(0xb7dedb, .52);
     bounce.position.set(3, 1, -2);
     this.wallMask.renderOrder = -10;
     this.wallMask.frustumCulled = false;
-    this.scene.add(root, new AmbientLight(0xfff1d8, 1.12), key, bounce, this.wallMask);
+    this.scene.add(root, new AmbientLight(0xe7e9df, 1.12), key, bounce, this.wallMask);
     this.pixelScene.add(new Mesh(new PlaneGeometry(2, 2), this.pixelShader));
   }
 

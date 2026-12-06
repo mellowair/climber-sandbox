@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FOOT_SUPPORT, wallSmear } from '../src/foot-support.ts';
 import { gymFacets, gymRasterSize } from '../src/gym-environment.ts';
+import { floorWindowLight, GYM_SUN, shadowOnFloor, wallWindowLight } from '../src/gym-light.ts';
 import { add, distance, scale, unit, v } from '../src/math.ts';
 import { defineRoute, FOLDED_ROUTE, ROUTES, routeRules, validateRoute } from '../src/route-data.ts';
 import type { AuthoredRoute } from '../src/route-data.ts';
@@ -77,6 +78,33 @@ test('the moderate pixel raster respects viewport ratio, and enlarged Folded fit
       assert.ok(Math.abs(point.x) < .85 && Math.abs(point.y) < .85 && Math.abs(point.z) < 1);
     }
   }
+});
+
+test('shared window light hugs the active wall and pad, while foreground art stays outside the climb', () => {
+  const panels = wallFrames(FOLDED_ROUTE);
+  const pad = routePad(panels[0], FOLDED_ROUTE.landingZone);
+  let illuminated = 0;
+  for (const panel of panels) {
+    const patches = wallWindowLight(FOLDED_ROUTE.bounds, panel);
+    illuminated += Number(patches.length > 0);
+    for (const points of patches) for (const point of points) {
+      const { x, y, z } = panel.local(point);
+      assert.ok(Math.abs(z) < 1e-8 && Math.abs(x) <= panel.segment.width / 2 + 1e-8);
+      assert.ok(y >= -1e-8 && y <= panel.segment.length + 1e-8);
+    }
+  }
+  assert.ok(illuminated >= 2);
+  assert.deepEqual(wallWindowLight(FOLDED_ROUTE.bounds, panels.at(-1)!), []);
+  const floor = floorWindowLight(FOLDED_ROUTE.bounds, pad.height, pad).flat();
+  assert.ok(floor.length > 0);
+  assert.ok(floor.every(({ x, y, z }) => y === pad.height && x >= pad.minX - 1e-8 && x <= pad.maxX + 1e-8
+    && z >= pad.minZ - 1e-8 && z <= pad.maxZ + 1e-8));
+  const top = v(7, 4, 3), shadow = shadowOnFloor(top);
+  assert.equal(shadow.y, 0);
+  assert.ok(distance(add(shadow, scale(GYM_SUN, top.y / GYM_SUN.y)), top) < 1e-8);
+  const foreground = gymFacets(FOLDED_ROUTE.bounds).filter(({ foreground }) => foreground);
+  assert.ok(foreground.length > 0);
+  assert.ok(foreground.every(({ face }) => face.points.every(({ x }) => x > pad.maxX)));
 });
 
 test('style defaults and local rules vary independently from the authored wall angles', () => {
