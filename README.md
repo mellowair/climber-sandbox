@@ -35,7 +35,7 @@ iPhone 可在 Safari 打开「分享」菜单，选择「添加到主屏幕」�
 
 重试恢复初始姿态和体力。用开发者面板检查抓点速度、冲击、摆荡、并手窗口、体力和疲劳。顶栏「反馈」可调整负荷暗角及抖动强度，并开关呼吸音效。
 
-正式游玩使用 `public/audio/` 下的 `breathing_idle`、`breathing_medium`、`breathing_heavy` 三档录音。动作声的事件与素材名称留给后续正式音效接入。
+正式游玩使用 `public/audio/` 下的 `breathing_idle`、`breathing_medium`、`breathing_heavy` 三档录音，随负荷渐进混合。手部 PERFECT 抓点另播放 `perfect_hand_tap.wav`。
 
 ## 项目文档
 

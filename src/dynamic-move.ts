@@ -4,11 +4,12 @@ import { DYNAMIC as C, DYNO, IMPACT_TOLERANCE } from './dynamic-config.ts';
 import { dynamicPoint, planDynamic } from './dynamic-plan.ts';
 import type { DynamicPlan } from './dynamic-plan.ts';
 import { barrier, dynamicPose, stepDynamicPose } from './dynamic-pose.ts';
-import { add, angleBetween, clamp, clamp01, cross, distance, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
+import { add, angleBetween, blend, clamp, clamp01, cross, distance, dot, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Contact, Limb, PlayerIntent, Pose } from './model.ts';
 import { routePad } from './route-geometry.ts';
+import { outsideFallScene, sweptLanding } from './fall-geometry.ts';
 import type { Skeleton } from './rig.ts';
 import type { Simulation } from './simulation.ts';
 import { ENERGY, LOAD } from './config.ts';
@@ -19,6 +20,8 @@ import type { ContactFailure } from './stability.ts';
 import { FAILURE_LABELS } from './stability.ts';
 import { sharingSamples } from './contact-assist.ts';
 import { contactCapacity } from './contact-management.ts';
+import { dynamicMatchWindow, growthFraction, performanceRating } from './growth.ts';
+import { readAbility } from './support-profile.ts';
 
 export type BodyMotionState = 'Supported' | 'DynamicExecuting' | 'Airborne' | 'Swinging' | 'RelaxedHang' | 'Unstable' | 'Falling' | 'Landed' | 'Failed';
 type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; blockedBy?: string };
@@ -61,6 +64,7 @@ export class DynamicMove {
   private slipping = new Map<Limb, number>();
   private active: Active | null = null;
   private landed = 0;
+  private fallStall = 0;
   private fallReported = false;
   private match: MatchAttempt | null = null;
   private catchReading: CatchReading | null = null;
@@ -135,6 +139,7 @@ export class DynamicMove {
     this.brakingEffort = limbMap(() => 0);
     this.velocity = v();
     this.angularVelocity = this.airTime = this.energy = this.effectiveMass = this.impactForce = this.landed = 0;
+    this.fallStall = 0;
     this.impactResidual = 0;
     this.limbVelocity = limbMap(() => v());
     this.loads = limbMap(() => 0);
@@ -171,9 +176,9 @@ export class DynamicMove {
     this.hanging = false;
     this.relaxDelta = null;
     this.active = { plan, age: 0, prepare: this.contacts().length && plan.charge > .50 ? .067 : 0, base: sim.pose, launched: false };
-    const coordination = clamp01(sim.abilities.Coordination / 100);
+    const coordination = readAbility(sim.profile, 'Coordination', { limb: plan.limb, action: 'dynamic-match', holdType: plan.target?.hold.type });
     const rules = sim.rulesAt(plan.target?.hold.id ?? sim.limbs[plan.limb].contact?.hold.id);
-    const window = mix(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale * rules.matchWindowMultiplier;
+    const window = dynamicMatchWindow(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale * rules.matchWindowMultiplier;
     const initial = plan.duration + .17;
     this.match = { primary: plan.limb, hand: plan.limb === 'leftHand' ? 'rightHand' : 'leftHand',
       target: plan.target, queued: false, finished: false, remaining: initial, initial, window, nextSearch: 0, reason: '' };
@@ -208,13 +213,12 @@ export class DynamicMove {
 
   releaseFromLoad(id: Limb, reason: ContactFailure): void {
     this.release(id, 'load', reason);
-    this.updateState(0);
   }
 
-  loseSupport(): void {
+  loseSupport(velocity = this.velocity): void {
     if (this.active || this.contacts().length || this.state === 'Landed' || this.state === 'Failed') return;
-    this.velocity = v(this.velocity.x, Math.min(this.velocity.y, -.12), this.velocity.z);
-    this.state = 'Falling';
+    this.velocity = velocity;
+    this.state = velocity.y <= 0 ? 'Falling' : 'Airborne';
     this.supportAcceleration = null;
     this.updateState(0);
   }
@@ -226,13 +230,13 @@ export class DynamicMove {
     this.updateState(0);
   }
 
-  stopForRouteFall(): void {
+  stopForRouteFall(velocity = this.velocity): void {
     this.active = null;
     this.slipping.clear();
     this.hanging = false;
     this.brakingEffort = limbMap(() => 0);
     this.cancelMatch('已进入掉落');
-    this.loseSupport();
+    this.loseSupport(velocity);
   }
 
   reactToSupport(load: SupportSnapshot, dt: number, balance: number, core: number, tension = 0): void {
@@ -247,8 +251,8 @@ export class DynamicMove {
     this.supportAcceleration = limitSpeed(add(add(scale(load.residualForce, physical * SUPPORT.balanceAcceleration), centering),
       v(0, -Math.min(1.8, tension * 2.4))), C.gravity);
     const inertia = this.sim.body.weightKg * LOAD.baseGravity / LOAD.baseWeight * .24;
-    this.angularVelocity += clamp(load.residualMoment.z / inertia, -4, 4) * dt * (1.4 - core * .007);
-    this.supportAcceleration = scale(this.supportAcceleration, .72 + balance * .004);
+    this.angularVelocity += clamp(load.residualMoment.z / inertia, -4, 4) * dt * (1.4 - performanceRating(core, 'Core') * .007);
+    this.supportAcceleration = scale(this.supportAcceleration, .72 + performanceRating(balance, 'Balance') * .004);
     this.state = 'Unstable';
   }
 
@@ -293,9 +297,7 @@ export class DynamicMove {
     if (this.state === 'Landed') {
       this.landed += dt;
       if (this.landed >= C.landingTime) {
-        this.state = 'Failed';
-        this.sim.phase = 'Ground';
-        this.sim.say('本次挑战失败。可以重新挑战。', 'warn');
+        this.fail();
       }
       return;
     }
@@ -311,7 +313,7 @@ export class DynamicMove {
     }
     for (let i = 0; i < C.substeps; i++) {
       this.integrate(dt / C.substeps, controlled);
-      if ((this.state as BodyMotionState) === 'Landed') break;
+      if (['Landed', 'Failed'].includes(this.state)) break;
     }
     this.supportAcceleration = null;
     if (this.metrics && action?.launched && this.metrics.trace.length < 120) {
@@ -327,6 +329,11 @@ export class DynamicMove {
     }
     sim.reconcileSupport();
     const supports = this.contacts();
+    const pad = sim.wallPanels[0] ? routePad(sim.wallPanels[0], sim.wall.landingZone) : sim.wall.landingZone;
+    if (supports.length === 0 && (outsideFallScene(sim.rig.pelvis, sim.wall.bounds, pad) || !finitePoint(this.velocity))) {
+      this.fail('超出场地边界，已结束本次尝试');
+      return;
+    }
     const action = this.active;
     const swing = !action && supports.length > 0;
     if (this.match && !this.match.finished && !action) {
@@ -350,10 +357,15 @@ export class DynamicMove {
     }
     const fatigueControl = hands.length ? hands.reduce((n, id) => n + sim.fatigue[id], 0) / hands.length : 1;
     const handControl = hands.length ? hands.reduce((total, id) => {
-      const { Grip, Strength } = sim.profile.limbs[id];
-      return total + ((Grip ?? 60) + Strength) / 200;
+      const contact = sim.limbs[id].contact;
+      const context = { limb: id, action: 'dyno' as const, holdType: contact?.hold.type, gripMode: contact?.placement?.gripMode };
+      const grip = contact?.placement?.fingers || contact?.style === 'pocket' ? 'FingerStrength' : 'GripStrength';
+      return total + (performanceRating(readAbility(sim.profile, grip, context), grip)
+        + performanceRating(readAbility(sim.profile, 'Strength', context), 'Strength')) / 200;
     }, 0) / hands.length : 0;
-    const activeBrake = (.18 + .0032 * sim.abilities.Core + .0026 * sim.abilities.Coordination + .27 * handControl) * fatigueControl;
+    const core = performanceRating(readAbility(sim.profile, 'Core', { action: 'dyno' }), 'Core');
+    const coordination = performanceRating(readAbility(sim.profile, 'Coordination', { action: 'dyno' }), 'Coordination');
+    const activeBrake = (.18 + .0032 * core + .0026 * coordination + .27 * handControl) * fatigueControl;
     const brakeAbility = .48 + activeBrake;
     const speed = length(this.velocity);
     const effort = this.hanging && swing && !rest ? Math.min(12, sim.body.weightKg / 70 * speed * activeBrake * 4.8) : 0;
@@ -402,26 +414,46 @@ export class DynamicMove {
       const momentum = scale(this.limbVelocity[id], C.idleCarry * dt);
       return add(point, add(scale(advance, .84), add(momentum, v(0, -dt * (isHand(id) ? .14 : .26)))));
     });
-    const { solution: solved, collision } = rest ? this.relax(dt, hands) : stepDynamicPose(sim, advance,
+    let { solution: solved, collision } = rest ? this.relax(dt, hands) : stepDynamicPose(sim, advance,
       this.velocity.z * dt * .21, this.angularVelocity * dt, free, !!action && !controlled, controlled, followTurn);
+    if (!supports.length && !action && advance.y < -.0001 && (!solved || solved.fraction === 0) && this.fallStall > .07) {
+      const outward = collision?.normal ?? sim.panelAt(before.pelvis)?.normal ?? v(0, 0, 1);
+      const down = v(0, Math.min(-.004, advance.y), 0);
+      const glance = add(sub(down, scale(outward, Math.min(0, dot(down, outward)))), scale(outward, .020));
+      const tucked = limbMap((id) => blend(free[id], before.limbs[id].wrist, .24));
+      const recovery = stepDynamicPose(sim, glance, 0, 0, tucked, false);
+      if (recovery.solution && recovery.solution.fraction > 0) solved = recovery.solution;
+      collision ??= recovery.collision;
+    }
     if (collision) sim.lastDynamicCollision = { ...collision, corrected: !!solved };
-    const bodyHit = collision && (collision.part === 'head' || collision.part === 'torso' || collision.part === 'pelvis');
+    const bodyHit = collision && ['head', 'torso', 'pelvis'].includes(collision.part) ? collision : undefined;
     if (solved) {
-      const ground = supports.length === 0 && this.velocity.y <= 0 ? this.landingPoint(solved.rig) : undefined;
-      if (ground) { this.land(ground); return; }
+      const ground = supports.length === 0 && this.velocity.y <= 0 ? sweptLanding(before, solved.rig, sim.wall.bounds, pad) : undefined;
+      if (ground) {
+        const landingPose = ground.fraction === 1 ? solved : ground.fraction > 0
+          ? dynamicPose(sim, { ...solved.pose, pelvis: blend(before.pelvis, solved.pose.pelvis, ground.fraction) }, {},
+            limbMap((id) => blend(before.limbs[id].end, solved.rig.limbs[id].end, ground.fraction))) : null;
+        if (landingPose) this.hooks.commit(landingPose.pose, landingPose.rig);
+        this.land(ground.point);
+        return;
+      }
       for (const id of solved.released) this.release(id, 'constraint');
       this.hooks.commit(solved.pose, solved.rig);
       sim.reconcileSupport();
       if (solved.fraction < 1) {
-        const normal = bodyHit ? collision.normal : sim.panelAt(before.pelvis)?.normal ?? v(0,0,1);
+        const normal = bodyHit?.normal ?? sim.panelAt(before.pelvis)?.normal ?? v(0,0,1);
         const into = Math.min(0, dot(this.velocity, normal));
         this.velocity = scale(sub(this.velocity, scale(normal, into)), solved.fraction ? .79 : .63);
       }
     } else {
-      const normal = bodyHit ? collision.normal : undefined;
+      const normal = bodyHit?.normal;
       if (normal) this.velocity = sub(this.velocity, scale(normal, Math.min(0, dot(this.velocity, normal))));
       this.velocity = scale(this.velocity, .63);
     }
+
+    const blockedFall = !supports.length && !action && advance.y < -.0001 && before.pelvis.y - sim.rig.pelvis.y < .0006;
+    this.fallStall = blockedFall ? this.fallStall + dt : 0;
+    if (this.fallStall >= C.fallStallSeconds) { this.fail('下坠路径无法恢复，已结束本次尝试'); return; }
 
     for (const id of LIMBS) {
       this.limbVelocity[id] = scale(sub(sim.rig.limbs[id].end, before.limbs[id].end), 1 / dt);
@@ -617,8 +649,11 @@ export class DynamicMove {
     const { limb, target } = action.plan;
     if (!target) return false;
     const end = sim.rig.limbs[limb].end;
-    const sample = sim.findContact(limb, end, false, undefined, C.captureGap, target.hold.id, true);
-    if (!sample || distance(end, sample.point) > C.captureGap || distance(sample.point, target.point) > .14
+    const context = { limb, action: 'dyno' as const, holdType: target.hold.type, gripMode: target.placement?.gripMode };
+    const gap = C.captureGap + C.trainedCapture.coordination * growthFraction(readAbility(sim.profile, 'Coordination', context), 'Coordination')
+      + C.trainedCapture.precision * growthFraction(readAbility(sim.profile, 'Precision', context), 'Precision');
+    const sample = sim.findContact(limb, end, false, undefined, gap, target.hold.id, true);
+    if (!sample || distance(end, sample.point) > gap || distance(sample.point, target.point) > .14
       || barrier(sim, end, sample.point)) return false;
     const matched = this.match;
     const otherCaught = matched?.reason === '空中并手抓点成功' && sim.limbs[matched.hand].contact?.hold.id === target.hold.id;
@@ -636,7 +671,8 @@ export class DynamicMove {
     const moving = this.limbVelocity[limb];
     const relativeSpeed = length(moving) * .32 + Math.max(0, -dot(moving, normal)) * .45;
     const speed = length(this.velocity);
-    const coordination = sim.abilities.Coordination / 100;
+    const context = { limb, action: 'dyno' as const, holdType: contact.hold.type, gripMode: contact.placement?.gripMode };
+    const coordination = performanceRating(readAbility(sim.profile, 'Coordination', context), 'Coordination') / 100;
 
     const mass = sim.body.weightKg * clamp(.29 + (others.length ? .07 : .31) + speed * .037, .29, .82);
     this.effectiveMass = mass;
@@ -646,7 +682,10 @@ export class DynamicMove {
     const forceDirection = unit(sub(contact.point, sim.rig.centerOfMass), v(0,1));
     const alignment = dot(forceDirection, unit(contact.preferredWorldDirection ?? contact.hold.preferredDirection));
     const quality = Math.max(.06, contact.quality) * (isHand(limb) ? contact.hold.grip : contact.hold.step);
-    const ability = isHand(limb) ? sim.abilities.Grip * .58 + sim.abilities.Strength * .42 : sim.abilities.Strength * .63 + sim.abilities.Balance * .37;
+    const grip = contact.placement?.fingers || contact.style === 'pocket' ? 'FingerStrength' : 'GripStrength';
+    const factor = (attribute: typeof grip | 'Strength' | 'LegStrength' | 'Balance') =>
+      performanceRating(readAbility(sim.profile, attribute, context), attribute);
+    const ability = isHand(limb) ? factor(grip) * .58 + factor('Strength') * .42 : factor('LegStrength') * .63 + factor('Balance') * .37;
     const stamina = clamp01(sim.limbs[limb].stamina / 100);
     const toleranceFactor = Number.isFinite(tolerance) ? clamp(tolerance,.1,2.5) : 1;
     const chain = result.rig.limbs[limb];
@@ -752,11 +791,7 @@ export class DynamicMove {
       this.state = this.velocity.y < -C.fallSpeed || this.state === 'Falling' && this.velocity.y <= 0 ? 'Falling' : 'Airborne';
       this.sim.phase = this.state === 'Falling' ? 'Falling' : 'Climbing';
       if (!this.active && this.state === 'Falling') this.cancelMatch('已进入掉落');
-      if (this.state === 'Falling' && !this.fallReported) {
-        this.fallReported = true;
-        if (!this.sim.lastMotionFailure) this.sim.lastMotionFailure = '失去全部有效支撑';
-        this.sim.events.emit({ type: 'fall', point: this.sim.rig.centerOfMass });
-      }
+      if (this.state === 'Falling') this.reportFall();
       return;
     }
     this.sim.phase = 'Climbing';
@@ -771,24 +806,36 @@ export class DynamicMove {
     if (this.state === 'Supported') { this.velocity = v(); this.angularVelocity = 0; this.yawSpeed = 0; }
   }
 
-  private landingPoint(rig: Skeleton): Vec3 | undefined {
-    const sim = this.sim;
-    const pad = sim.wallPanels[0] ? routePad(sim.wallPanels[0]) : null;
-    for (const p of [rig.limbs.leftFoot.end, rig.limbs.rightFoot.end, rig.pelvis]) {
-      const height = pad && p.x >= pad.minX && p.x <= pad.maxX && p.z >= pad.minZ && p.z <= pad.maxZ ? pad.height : C.floor;
-      if (p.y <= height + .018) return v(p.x, height, p.z);
-    }
-    if (rig.pelvis.y < .19 || Math.abs(rig.pelvis.x) > Math.max(Math.abs(sim.wall.bounds.minX), sim.wall.bounds.maxX) + 4) {
-      return v(rig.pelvis.x, C.floor, rig.pelvis.z);
-    }
+  private reportFall(): void {
+    if (this.fallReported) return;
+    this.fallReported = true;
+    if (!this.sim.lastMotionFailure) this.sim.lastMotionFailure = '失去全部有效支撑';
+    this.sim.events.emit({ type: 'fall', point: this.sim.rig.centerOfMass });
+  }
+
+  private fail(reason?: string): void {
+    if (reason) this.sim.lastMotionFailure = reason;
+    this.reportFall();
+    if (reason) this.finishMotion();
+    this.state = 'Failed';
+    this.sim.phase = 'Ground';
+    this.sim.say(reason ?? '本次挑战失败。', 'warn');
   }
 
   private land(point: Vec3): void {
-    const sim = this.sim;
-    sim.events.emit({ type: 'land', point, intensity: length(this.velocity) });
-    for (const id of LIMBS) this.hooks.detach(id);
+    this.reportFall();
+    this.sim.events.emit({ type: 'land', point, intensity: length(this.velocity) });
+    this.finishMotion();
     this.state = 'Landed';
-    this.cancelMatch('已落地');
+    this.sim.phase = 'Falling';
+    this.sim.say('落地。', 'warn');
+  }
+
+  private finishMotion(): void {
+    const sim = this.sim;
+    for (const id of LIMBS) this.hooks.detach(id);
+    this.cancelMatch('掉落动作已结束');
+    this.slipping.clear();
     this.hanging = false;
     this.yawSpeed = 0;
     this.brakingEffort = limbMap(() => 0);
@@ -797,7 +844,5 @@ export class DynamicMove {
     this.velocity = v();
     this.angularVelocity = 0;
     this.limbVelocity = limbMap(() => v());
-    sim.phase = 'Falling';
-    sim.say('落地。', 'warn');
   }
 }

@@ -10,6 +10,7 @@ import type { Camera as ClimbCamera } from './camera.ts';
 import type { Vec3 } from './math.ts';
 import { clamp, v } from './math.ts';
 import type { Simulation } from './simulation.ts';
+import type { Limb } from './model.ts';
 import type { Surface } from './route-geometry.ts';
 import type { WallProjection } from './wall-projection.ts';
 
@@ -84,6 +85,12 @@ export class CharacterRenderer {
   get animating() { return this.fade.animating; }
   get endpointError() { return this.error; }
   private error = 0;
+
+  contactMarkers(frame: Simulation['rig'], limb: Limb): { tip: Vec3; palm?: Vec3 } | undefined {
+    if (this.lastRig !== frame || this.lost) return undefined;
+    const tip = this.rig.endpoints.get(limb), palm = this.rig.palms.get(limb);
+    return tip && { tip: v(tip.x, tip.y, tip.z), palm: palm && v(palm.x, palm.y, palm.z) };
+  }
 
   private constructor(root: import('three').Object3D, refresh: () => void) {
     this.gl = new WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: false, powerPreference: 'low-power' });

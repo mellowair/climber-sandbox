@@ -8,7 +8,7 @@ import { LIMB_LABELS } from './simulation.ts';
 import type { PoseActionPhase, Simulation } from './simulation.ts';
 import { ACTION_LABELS } from './climb-motion.ts';
 import { FAILURE_LABELS } from './stability.ts';
-import { BODY_ABILITIES, LIMB_ABILITIES } from './support-profile.ts';
+import { BODY_ABILITIES, BODY_GROWTH, readAbility } from './support-profile.ts';
 
 const phaseText: Record<PoseActionPhase, string> = {
   Preparing: '准备', Detaching: '解除原接触', Moving: '肢体移动', Following: '身体跟随', Contact: '确认接触', Settling: '稳定姿态',
@@ -79,8 +79,15 @@ export function mountPoseDebug(sim: Simulation) {
     const product = (factors: number[]) => factors.map((value) => value.toFixed(2)).join(' × ');
     const factors = active ? `接触 ${product([active.holdQuality, active.positionQuality, active.directionQuality, active.fitFactor,
       active.engagement, active.fatigueFactor])} · 肌力 ${product([active.jointFactor, active.fatigueFactor])}` : '—';
-    const level = [60, 80, 100].find((n) => BODY_ABILITIES.every((key) => sim.profile.body[key] === n)
-      && LIMBS.every((id) => LIMB_ABILITIES.every((key) => key === 'Grip' && !isHand(id) || sim.profile.limbs[id][key] === n)));
+    const ratings = [...BODY_ABILITIES, ...BODY_GROWTH].map((attribute) => readAbility(sim.profile, attribute));
+    for (const limb of LIMBS) {
+      const strength = isHand(limb) ? ['Strength', 'FingerStrength', 'GripStrength'] as const : ['LegStrength'] as const;
+      for (const attribute of [...strength, 'Power', 'Endurance', 'Recovery', 'FatigueResistance'] as const) {
+        ratings.push(readAbility(sim.profile, attribute, { limb }));
+      }
+    }
+    const highest = Math.max(...ratings);
+    const profileLabel = ratings.every((rating) => rating === highest) ? String(highest) : `自定义 · 最高 ${highest}`;
     const releaseLabels = { ...FAILURE_LABELS, manual: '主动释放', constraint: '运动约束', impact: '抓点冲击', push: '蹬离', load: '负荷' };
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
       [posture.depths.pelvis, posture.depths.shoulders[0], posture.depths.center].map((n) => n.toFixed(3)).join(' / '),
@@ -107,15 +114,18 @@ export function mountPoseDebug(sim: Simulation) {
       sim.supportCascade.map(({ limb, cause }) => LIMB_LABELS[limb] + ' ' + releaseLabels[cause]).join(' → ') || '—',
       detour ? `${detour.obstacle} · ${detour.candidates.length} 条 · ${detour.reason || '已采用'}` : '—',
       detour ? detour.extra.toFixed(2) : '—', `${deg(sim.pose.turn ?? 0).toFixed(1)}° · ${report?.reason ? poseFailureText[report.reason] : '—'}`,
-      factors, level === undefined ? '自定义' : String(level)];
+      factors, profileLabel];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];
       const contact = sim.limbs[id].contact;
+      const fingers = contact?.placement?.fingers;
+      const hold = contact ? contact.hold.id + (fingers ? ` · ${fingers} 指` : '') : state;
       const target = (sim.actionLimb === id ? sim.actionTarget : undefined) ?? contact?.point ?? sim.limbs[id].point;
-      const data = [contact?.hold.id ?? state, vector(target), vector(end), vector(root), vector(joint), vector(wrist),
+      const data = [hold, vector(target), vector(end), vector(root), vector(joint), vector(wrist),
         lengths.map((n) => n.toFixed(4)).join(' / '), `${(extension * 100).toFixed(1)}% · ${minReach.toFixed(3)}–${maxReach.toFixed(3)} m`,
-        `${deg(baseAngle).toFixed(1)}° / ${deg(bend).toFixed(1)}°`, check.contactErrors[id]?.toExponential(1) ?? '—'];
+        [baseAngle, bend, sim.rig.limbs[id].terminalAngle].map((angle) => deg(angle).toFixed(1) + '°').join(' / '),
+        check.contactErrors[id]?.toExponential(1) ?? '—'];
       cells[id].forEach((cell, index) => assign(cell, data[index]));
     }
     assign(document.querySelector('#sim-fps')!, fps ? `${Math.round(fps)} FPS` : '— FPS');

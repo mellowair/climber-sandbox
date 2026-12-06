@@ -30,10 +30,52 @@ test('losing both hands cascades ordinary overhang feet immediately and leaves s
     assert.equal(sim.bodyState, route === 'vertical' ? 'Supported' : 'Falling');
     if (route !== 'vertical') {
       assert.deepEqual(sim.supportCascade.map(({ cause }) => cause), ['manual','manual','foot-only','foot-only']);
-      assert.ok(sim.dynamic!.velocity.y < 0);
+      assert.equal(sim.dynamic!.velocity.y, 0);
       assert.equal(sim.support!.externalMagnitude, 0);
+      sim.stepPose();
+      assert.ok(sim.dynamic!.velocity.y < 0);
     }
   }
+});
+
+test('exhausted hands peel in one tick, clear occupancy, and leave only real foot support', () => {
+  for (const route of ['vertical', 'overhang', 'reach-45']) {
+    const sim = new Simulation(trainingLab(route)!);
+    const slips: string[] = [];
+    sim.events.subscribe(({ type, limb, holdId }) => {
+      if (type !== 'hand-slip') return;
+      assert.equal(sim.limbs[limb!].contact, null);
+      assert.equal(sim.limbs[limb!].phase, 'Free');
+      assert.ok(sim.occupiedContacts(holdId).every(({ limb: occupant }) => occupant !== limb));
+      slips.push(limb!);
+    });
+    sim.setLimbEnergy('leftHand', 0, 70);
+    sim.setLimbEnergy('rightHand', 0, 70);
+    sim.stepPose();
+    assert.deepEqual(slips, ['leftHand', 'rightHand']);
+    assert.equal(sim.time, 1 / 30);
+    assert.deepEqual(Object.keys(sim.anchors()), route === 'vertical' ? ['leftFoot', 'rightFoot'] : []);
+    assert.equal(sim.bodyState, route === 'vertical' ? 'Supported' : 'Falling');
+    if (route !== 'vertical') assert.equal(sim.support!.externalMagnitude, 0);
+  }
+});
+
+test('one-hand release redistributes support and last contact preserves actual velocity before gravity', () => {
+  const sim = new Simulation(trainingLab('vertical')!);
+  const other = sim.anchors().rightHand;
+  sim.setLimbEnergy('leftHand', 0, 65);
+  sim.stepPose();
+  assert.equal(sim.anchors().leftHand, undefined);
+  assert.deepEqual(sim.anchors().rightHand, other);
+  assert.equal(length(sim.support!.forces.leftHand), 0);
+  assert.ok(sim.release('leftFoot') && sim.release('rightFoot'));
+  const velocity = v(.27, -.18, .11);
+  sim.dynamic!.velocity = velocity;
+  sim.velocity = velocity;
+  assert.ok(sim.release('rightHand'));
+  assert.deepEqual(sim.dynamic!.velocity, velocity);
+  sim.stepPose();
+  assert.ok(sim.dynamic!.velocity.y < velocity.y);
 });
 
 test('fatigued feet on an overhang peel when the core cannot maintain tension', () => {

@@ -12,7 +12,7 @@ import { ACTOR_OCCLUSION } from './climb-visibility.ts';
 import { mountPoseDebug } from './pose-debug.ts';
 import { mountHoldEditor } from './hold-editor.ts';
 import { InputController } from './input.ts';
-import { mountAssistDebug } from './assist-debug.ts';
+import { contactTraceLabel, mountAssistDebug } from './assist-debug.ts';
 import { FullscreenManager } from './fullscreen-manager.ts';
 import { ViewportManager } from './viewport-manager.ts';
 import { protectGameGestures } from './game-gestures.ts';
@@ -20,9 +20,10 @@ import { mountAppInstallation, standaloneApp } from './install-app.ts';
 import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, LIMBS, limbMap } from './model.ts';
-import type { Ability, Body, Limb, LimbPhase } from './model.ts';
-import { abilityPreset, ABILITY_PRESETS, BODY_ABILITIES, LIMB_ABILITIES } from './support-profile.ts';
-import type { BodyAbility, LimbAbilities, LimbAbility } from './support-profile.ts';
+import type { Body, Limb, LimbPhase } from './model.ts';
+import { abilityPreset, ABILITY_PRESETS, BODY_ABILITIES, BODY_GROWTH, readAbility } from './support-profile.ts';
+import type { AbilityProfile } from './support-profile.ts';
+import type { GrowthAttribute } from './growth.ts';
 import { mountSupportDebug } from './support-debug.ts';
 import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
@@ -154,7 +155,8 @@ const topBar = get<HTMLProgressElement>('top-progress');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
 const refreshPoseDebug = mountPoseDebug(sim);
-const refreshAssistDebug = mountAssistDebug(sim, input, () => renderer.transparentParts, () => sound.latest);
+const refreshAssistDebug = mountAssistDebug(sim, input, () => renderer.transparentParts, () => sound.latest,
+  (limb) => renderer.contactMarkers(sim.rig, limb));
 const refreshSupportDebug = mountSupportDebug(sim);
 const release = get<HTMLButtonElement>('release');
 const releaseAll = get<HTMLButtonElement>('release-all');
@@ -163,7 +165,8 @@ const debugNote = get('debug-action-note');
 const reachLevels = get('reach-levels');
 get('reach-export').addEventListener('click', () => {
   const data = reachSnapshot(sim, input.selected, input.selectedTarget, input.heading, input.direction, renderer.view);
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const visual = renderer.contactMarkers(sim.rig, input.selected);
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, visual }, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = `climber-${data.route}-reach-${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -172,6 +175,7 @@ get('reach-export').addEventListener('click', () => {
 });
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+  rockSolids: get<HTMLInputElement>('draw-rock-solids'), supportForces: get<HTMLInputElement>('draw-support-forces'),
   avoidance: get<HTMLInputElement>('draw-avoidance'), endpointDetails: get<HTMLInputElement>('draw-contact-endpoints'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
   motion: get<HTMLInputElement>('draw-motion') };
@@ -295,9 +299,12 @@ get('settings-open').addEventListener('click', openSettings);
 get('pause-settings').addEventListener('click', openSettings);
 get('settings-close').addEventListener('click', () => settingsPanel.close());
 settingsPanel.addEventListener('close', () => { suspendTiming(); if (!sound.muted) sound.enable(); });
+let lastSpawnVersion = -1;
 function reflectGameplay(): void {
   const state = gameplay.state;
-  if (game.dataset.gameplay === state) return;
+  const spawned = lastSpawnVersion !== gameplay.spawnVersion;
+  if (game.dataset.gameplay === state && !spawned) return;
+  lastSpawnVersion = gameplay.spawnVersion;
   game.dataset.gameplay = state;
   overviewMode = state === 'RoutePreview';
   game.dataset.overview = String(overviewMode);
@@ -307,7 +314,7 @@ function reflectGameplay(): void {
   routeResult.hidden = state !== 'Result';
   if (overviewMode) renderer.camera.overview();
   else renderer.camera.follow();
-  if (state === 'Ready') {
+  if (state === 'Ready' || spawned && state === 'Climbing') {
     warningUntil = warningCooldown = 0;
     applyCharacterMode();
     input.reset();
@@ -458,7 +465,7 @@ get<HTMLButtonElement>('pose-step').addEventListener('click', () => {
 release.addEventListener('click', () => { sim.release(debugLimb.value as Limb); text(debugNote, sim.notice.text); });
 releaseAll.addEventListener('click', () => {
   for (const id of LIMBS) if (sim.limbs[id].contact) sim.release(id);
-  text(debugNote, '已释放所有支撑。关闭面板后可尝试补抓。');
+  text(debugNote, '已释放所有支撑。关闭面板后继续计算掉落。');
 });
 angle.addEventListener('input', () => {
   input.clearGestures();
@@ -484,9 +491,10 @@ const shifts: Record<string, [Vec3, number, number?, number?]> = {
 };
 for (const button of poseButtons) button.addEventListener('click', () => { sim.shiftBody(...shifts[button.dataset.shift!]); previewDirty = true; });
 
-const abilityLabels: Record<Ability, string> = {
-  Strength: '力量', Grip: '指力', Power: '爆发力', Core: '核心', Flexibility: '柔韧性',
-  Balance: '平衡', Coordination: '协调', Endurance: '耐力', Recovery: '恢复能力',
+const abilityLabels: Record<GrowthAttribute, string> = {
+  Strength: '上肢力量', LegStrength: '下肢力量', FingerStrength: '指力', GripStrength: '握力',
+  Power: '爆发力', Core: '核心', Flexibility: '柔韧性', Balance: '平衡', Coordination: '协调',
+  Precision: '精准', Endurance: '耐力', Recovery: '恢复能力', FatigueResistance: '抗疲劳', Focus: '专注',
 };
 const bodyLabels: Record<keyof Body, [string, number, number, number]> = {
   heightCm: ['身高 cm', 125, 225, 1], armSpanCm: ['臂展 cm', 100, 245, 1], weightKg: ['体重 kg', 35, 155, 0.5],
@@ -574,8 +582,10 @@ get('camera-defaults').addEventListener('click', () => {
 text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。直接移动使用摇杆，手部未满为静态，满蓄后松手才爆发。脚部蓄力保持静态。改动墙段角度从起步重置本次测试。`);
 text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。墙上体力随综合负荷更新，地面休息以真实时间计算。`);
 
-const bodyAbilities = Object.fromEntries(BODY_ABILITIES.map((key) => [key,
-  field(get('ability-fields'), key, abilityLabels[key], sim.profile.body[key], 0, 100, 1)])) as Record<BodyAbility, HTMLInputElement>;
+const abilityField = (parent: HTMLElement, name: string, attribute: GrowthAttribute, limb?: Limb) =>
+  field(parent, name, abilityLabels[attribute], readAbility(sim.profile, attribute, { limb }), 0, Number.MAX_SAFE_INTEGER, 1);
+const bodyAbilities = [...BODY_ABILITIES, ...BODY_GROWTH].map((key) =>
+  [key, abilityField(get('ability-fields'), key, key)] as const);
 const limbFields = limbMap((id) => {
   const group = document.createElement('div');
   const title = document.createElement('h3');
@@ -584,16 +594,19 @@ const limbFields = limbMap((id) => {
   fields.className = 'fields';
   group.append(title, fields);
   get('limb-ability-fields').append(group);
-  const keys = LIMB_ABILITIES.filter((key) => key !== 'Grip' || isHand(id));
-  return { keys, inputs: Object.fromEntries(keys.map((key) => [key,
-    field(fields, id + '-' + key, abilityLabels[key], sim.profile.limbs[id][key]!, 0, 100, 1)])) as Record<LimbAbility, HTMLInputElement> };
+  const keys = isHand(id) ? ['Strength', 'FingerStrength', 'GripStrength'] as const : ['LegStrength'] as const;
+  return Object.fromEntries(([...keys, 'Power', 'Endurance', 'Recovery', 'FatigueResistance'] as const).map((key) =>
+    [key, abilityField(fields, id + '-' + key, key, id)])) as Partial<Record<GrowthAttribute, HTMLInputElement>>
+      & Record<'Endurance' | 'Recovery', HTMLInputElement>;
 });
 const preset = get<HTMLSelectElement>('ability-preset');
 for (const [id, label] of Object.entries(ABILITY_PRESETS)) preset.add(new Option(label, id));
 function choosePreset(name: keyof typeof ABILITY_PRESETS) {
   const values = abilityPreset(name);
-  for (const key of BODY_ABILITIES) bodyAbilities[key].value = String(values.body[key]);
-  for (const id of LIMBS) for (const key of limbFields[id].keys) limbFields[id].inputs[key].value = String(values.limbs[id][key]);
+  for (const [key, field] of bodyAbilities) field.value = String(readAbility(values, key));
+  for (const limb of LIMBS) for (const [key, field] of Object.entries(limbFields[limb])) {
+    field.value = String(readAbility(values, key as GrowthAttribute, { limb }));
+  }
 }
 preset.addEventListener('change', () => choosePreset(preset.value as keyof typeof ABILITY_PRESETS));
 get('apply-ability-preset').addEventListener('click', () => {
@@ -611,8 +624,8 @@ get('apply-energy-preset').addEventListener('click', () => {
     sim.setLimbEnergy(id, fatigued ? 20 : ENERGY.max, fatigued ? 27 : 0);
     next.limbs[id].Endurance = name === 'endurance' ? 100 : ENERGY.abilityNeutral;
     next.limbs[id].Recovery = name === 'recovery' ? 100 : ENERGY.abilityNeutral;
-    limbFields[id].inputs.Endurance.value = String(next.limbs[id].Endurance);
-    limbFields[id].inputs.Recovery.value = String(next.limbs[id].Recovery);
+    limbFields[id].Endurance.value = String(next.limbs[id].Endurance);
+    limbFields[id].Recovery.value = String(next.limbs[id].Recovery);
   }
   sim.setAbilityProfile(next);
   previewDirty = true;
@@ -637,9 +650,11 @@ get('body-proportions').addEventListener('click', () => {
 });
 get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const nextAbilities = {
-    body: Object.fromEntries(BODY_ABILITIES.map((key) => [key, bodyAbilities[key].valueAsNumber])) as Record<BodyAbility, number>,
-    limbs: limbMap((id) => Object.fromEntries(limbFields[id].keys.map((key) => [key, limbFields[id].inputs[key].valueAsNumber])) as LimbAbilities),
+  const nextAbilities: AbilityProfile = {
+    ...sim.profile,
+    body: { ...sim.profile.body, ...Object.fromEntries(bodyAbilities.map(([key, field]) => [key, field.valueAsNumber])) },
+    limbs: limbMap((id) => ({ ...sim.profile.limbs[id],
+      ...Object.fromEntries(Object.entries(limbFields[id]).map(([key, field]) => [key, field.valueAsNumber])) })),
   };
   const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
   if (sim.reset(nextBody, nextAbilities)) {
@@ -744,7 +759,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   }
   const complete = gameplay.state === 'Completed';
   const failed = gameplay.state === 'Failed';
-  text(notice, complete ? 'TOP!' : failed ? '本次挑战结束' : devMode ? sim.notice.text : '动作受限');
+  text(notice, complete ? 'TOP!' : failed ? (sim.session.expired ? '本次挑战结束' : '失手 · 返回起点') : devMode ? sim.notice.text : '动作受限');
   topPanel.hidden = !gameplay.canInput || sim.topTime <= 0;
   if (!topPanel.hidden) { topBar.max = sim.topStatus.seconds; topBar.value = sim.topTime; }
   game.dataset.attempt = ended ? gameplay.result?.result ?? gameplay.state : stageActive ? 'Active' : 'Idle';
@@ -801,7 +816,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
       `等级 ${levels?.allowed ?? '—'}  ·  固定支撑 ${levels?.fixed ?? '—'}  ·  执行 ${levels?.result ?? (reach ? '可行或待确认' : '—')}`,
       `肩/髋世界坐标 m  ${roots}`,
       `目标 ${coords(reach?.goal)} m  ·  实际距离 ${reach?.distance.toFixed(3) ?? '—'} m  ·  实际最大骨长 ${reach?.maximum.toFixed(3) ?? '—'} m`,
-      ...(trace ? [`直接移动 ${trace.target?.holdId ?? '—'} · 原末端 ${coords(trace.origin)} · 输入目标 ${coords(trace.attempted)} · 最终 ${trace.outcome ?? '—'}`,
+      ...(trace ? [`直接移动 ${trace.target?.holdId ?? '—'} · 原末端 ${coords(trace.origin)} · 输入目标 ${coords(trace.attempted)} · ${contactTraceLabel(trace)}`,
+        `提交末端 ${coords(trace.finalTip)} · 固定锚点 ${coords(trace.anchor)}`,
         ...(trials ?? [])] : []),
       drive ? `发力脚 ${drive.feet.map(({ limb }) => LIMB_LABELS[limb]).join('、')} · 输出 ${pct(drive.output)} · 主动脱脚 ${levels?.released ? LIMB_LABELS[levels.released] : '—'} · 抓点间隙 ${levels?.captureGap?.toFixed(3) ?? '—'} m`
         : `协同发力  ${levels?.pushFailure ?? '—'}`,

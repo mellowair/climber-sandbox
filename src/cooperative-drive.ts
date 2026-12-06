@@ -7,8 +7,9 @@ import type { Support } from './loads.ts';
 import type { Skeleton } from './rig.ts';
 import { forceQuality, supportCone } from './support-cone.ts';
 import type { SupportSnapshot } from './support-loads.ts';
-import { abilityScale } from './support-profile.ts';
+import { abilityScale, readAbility } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
+import { performanceRating } from './growth.ts';
 
 export const COOP = { starts: .46, release: .80, minimumFoot: .12, minimumOutput: .14, minimumStep: .0025,
   maximumSetbacks: .23, maximumPelvisDrive: .042, maxYaw: 7, maxForceError: .39, maxMomentError: .49 };
@@ -40,10 +41,11 @@ export function cooperativeDrive(acting: Limb, direction: Vec3, charge: number, 
     const engagement = hand ? contact.placement?.engagement ?? 1 : footSupportFactor(contact, chain.wrist);
     const quality = contact.quality * (contact.volumeSurface?.quality ?? (hand ? contact.hold.grip : contact.hold.step))
       * (contact.placement?.fit ?? 1) * engagement;
-    const ability = profile.limbs[limb];
+    const context = { limb, action: 'charged-static' as const, holdType: contact.hold.type, gripMode: contact.placement?.gripMode };
+    const strengthAttribute = hand ? 'Strength' : 'LegStrength';
     const leverage = hand ? .58 : (.69 + .28 * Math.sin(chain.flex));
     const score = clamp01(quality) * alignment * bearing * strength * leverage * fatigue[limb] *
-      Math.sqrt(abilityScale(ability.Power) * abilityScale(ability.Strength));
+      Math.sqrt(abilityScale(readAbility(profile, 'Power', context), 'Power') * abilityScale(readAbility(profile, strengthAttribute, context), strengthAttribute));
     if (!hand && score < COOP.minimumFoot) continue;
     shares[limb] = score;
     if (!hand) {
@@ -53,8 +55,11 @@ export function cooperativeDrive(acting: Limb, direction: Vec3, charge: number, 
   }
   feet.sort((a, b) => b.score - a.score);
   if (!feet.length) return null;
-  const coordinated = .33 + .0032 * profile.body.Coordination + .0037 * profile.body.Core + .0014 * profile.body.Flexibility;
-  const arm = Math.sqrt(abilityScale(profile.limbs[acting].Strength)) * fatigue[acting];
+  const context = { limb: acting, action: 'charged-static' as const };
+  const coordinated = .33 + .0032 * performanceRating(readAbility(profile, 'Coordination', context), 'Coordination')
+    + .0037 * performanceRating(readAbility(profile, 'Core', context), 'Core')
+    + .0014 * performanceRating(readAbility(profile, 'Flexibility', context), 'Flexibility');
+  const arm = Math.sqrt(abilityScale(readAbility(profile, 'Strength', context), 'Strength')) * fatigue[acting];
   const leg = feet.length === 1 ? clamp(traits.oneFootPower ?? 1, .75, 1.25) : 1;
   const raw = feet.reduce((sum, { score }) => sum + score, 0) * coordinated * arm * leg * (.55 + .45 * charge);
   const output = raw <= .80 ? raw : .80 + .20 * (1 - Math.exp(-(raw - .80) / .20));

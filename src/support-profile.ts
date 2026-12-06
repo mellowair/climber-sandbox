@@ -1,35 +1,62 @@
-import { clamp } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
-import type { Abilities, LimbMap } from './model.ts';
+import type { Abilities, Limb, LimbMap } from './model.ts';
+import { GROWTH_ATTRIBUTES, modifyAbility, validAbilityValue } from './growth.ts';
+import type { AbilityContext, CharacterTrait, GrowthAttribute } from './growth.ts';
+export { abilityScale } from './growth.ts';
 
 export const BODY_ABILITIES = ['Core', 'Balance', 'Coordination', 'Flexibility'] as const;
 export const LIMB_ABILITIES = ['Strength', 'Power', 'Endurance', 'Recovery', 'Grip'] as const;
+export const BODY_GROWTH = ['Precision', 'Focus'] as const;
+export const LIMB_GROWTH = ['LegStrength', 'FingerStrength', 'GripStrength', 'FatigueResistance'] as const;
 export type BodyAbility = typeof BODY_ABILITIES[number];
 export type LimbAbility = typeof LIMB_ABILITIES[number];
-export type LimbAbilities = Record<Exclude<LimbAbility, 'Grip'>, number> & { Grip?: number };
-export type AbilityProfile = { body: Record<BodyAbility, number>; limbs: LimbMap<LimbAbilities> };
+export type LimbAbilities = Record<Exclude<LimbAbility, 'Grip'>, number> & { Grip?: number } & Partial<Record<typeof LIMB_GROWTH[number], number>>;
+export type AbilityProfile = { body: Record<BodyAbility, number> & Partial<Record<typeof BODY_GROWTH[number], number>>;
+  limbs: LimbMap<LimbAbilities>; traits?: readonly CharacterTrait[] };
 export const ABILITY_CURVE = { neutral: 60, floor: .25, exponent: 2, handStrength: 120, handGrip: 120, legStrength: 160, core: 110 };
 
-export function abilityScale(value: number): number {
-  const { neutral, floor, exponent } = ABILITY_CURVE;
-  return floor + (1 - floor) * (clamp(value, 0, 100) / neutral) ** exponent;
+export function readAbility(profile: AbilityProfile, attribute: GrowthAttribute, context: AbilityContext = {}): number {
+  const limb = context.limb ? profile.limbs[context.limb] : undefined;
+  let value: number | undefined;
+  switch (attribute) {
+    case 'Strength': case 'Power': case 'Endurance': case 'Recovery': case 'FatigueResistance':
+      value = limb?.[attribute];
+      break;
+    case 'LegStrength': value = limb?.LegStrength ?? limb?.Strength; break;
+    case 'FingerStrength': case 'GripStrength': value = limb?.[attribute] ?? limb?.Grip; break;
+    default: value = profile.body[attribute];
+  }
+  return modifyAbility(value ?? ABILITY_CURVE.neutral, attribute, profile.traits ?? [], context);
+}
+
+export function rigAbilities(profile: AbilityProfile, base: Abilities): Abilities {
+  return { ...base, ...profile.body, Flexibility: readAbility(profile, 'Flexibility', { action: 'joint' }),
+    jointFlexibility: profile.traits?.length ? limbMap((limb: Limb) => readAbility(profile, 'Flexibility', { limb, action: 'joint' })) : undefined };
 }
 
 export function abilityProfile(source?: Abilities): AbilityProfile {
-  const selected = (key: keyof Abilities) => source?.[key] ?? ABILITY_CURVE.neutral;
-  return { body: { Core: selected('Core'), Balance: selected('Balance'), Coordination: selected('Coordination'), Flexibility: selected('Flexibility') },
+  const selected = (key: Exclude<keyof Abilities, 'jointFlexibility'>) => source?.[key] ?? ABILITY_CURVE.neutral;
+  return { body: { Core: selected('Core'), Balance: selected('Balance'), Coordination: selected('Coordination'), Flexibility: selected('Flexibility'),
+    Precision: selected('Precision'), Focus: selected('Focus') },
     limbs: limbMap((id) => ({ Strength: selected('Strength'), Power: selected('Power'), Endurance: selected('Endurance'),
-      Recovery: selected('Recovery'), ...(isHand(id) ? { Grip: selected('Grip') } : {}) })) };
+      Recovery: selected('Recovery'), FatigueResistance: selected('FatigueResistance'),
+      ...(isHand(id) ? { Grip: selected('Grip'), FingerStrength: source?.FingerStrength, GripStrength: source?.GripStrength }
+        : { LegStrength: source?.LegStrength }) })) };
 }
 
 export function validAbilityProfile(profile: AbilityProfile): boolean {
-  const valid = (value: number | undefined) => value !== undefined && Number.isFinite(value) && value >= 0 && value <= 100;
-  return BODY_ABILITIES.every((key) => valid(profile.body[key]))
-    && LIMBS.every((id) => LIMB_ABILITIES.every((key) => key === 'Grip' && !isHand(id) || valid(profile.limbs[id][key])));
+  const optional = (value: unknown) => value === undefined || validAbilityValue(value);
+  return BODY_ABILITIES.every((key) => validAbilityValue(profile.body[key]))
+    && BODY_GROWTH.every((key) => optional(profile.body[key]))
+    && LIMBS.every((id) => LIMB_ABILITIES.every((key) => key === 'Grip' || validAbilityValue(profile.limbs[id][key]))
+      && optional(profile.limbs[id].Grip) && LIMB_GROWTH.every((key) => optional(profile.limbs[id][key])))
+    && (profile.traits ?? []).every(({ id, modifiers }) => id.length > 0 && modifiers.every(({ attribute, add, multiplier }) =>
+      GROWTH_ATTRIBUTES.includes(attribute) && (add === undefined || validAbilityValue(Math.abs(add))) && optional(multiplier)));
 }
 
 export const ABILITY_PRESETS = { normal: '标准人物 60', enhanced: '强化人物 80', extreme: '极限人物 100',
-  strength: '高力量', grip: '高指力', core: '高核心', right: '极限右手', left: '极限左手', power: '爆发型' };
+  strength: '高力量', grip: '高指力', core: '高核心', right: '极限右手', left: '极限左手', power: '爆发型',
+  superFlex: '超常柔韧 240', superFinger: '超常指力 360', superCore: '超常核心 260', superCoordination: '超常协调 240' };
 export function abilityPreset(name: keyof typeof ABILITY_PRESETS): AbilityProfile {
   const profile = abilityProfile();
   if (name === 'right') Object.assign(profile.limbs.rightHand, { Strength: 100, Grip: 100 });
@@ -38,10 +65,16 @@ export function abilityPreset(name: keyof typeof ABILITY_PRESETS): AbilityProfil
   if (name === 'power') for (const id of LIMBS) profile.limbs[id].Power = 100;
   if (name === 'strength') for (const id of LIMBS) profile.limbs[id].Strength = 100;
   if (name === 'grip') for (const id of ['leftHand', 'rightHand'] as const) profile.limbs[id].Grip = 100;
+  if (name === 'superFlex') profile.body.Flexibility = 240;
+  if (name === 'superFinger') for (const id of ['leftHand', 'rightHand'] as const) profile.limbs[id].FingerStrength = 360;
+  if (name === 'superCore') profile.body.Core = 260;
+  if (name === 'superCoordination') profile.body.Coordination = 240;
   if (name === 'extreme' || name === 'enhanced') {
     const level = name === 'extreme' ? 100 : 80;
     for (const key of BODY_ABILITIES) profile.body[key] = level;
+    for (const key of BODY_GROWTH) profile.body[key] = level;
     for (const id of LIMBS) for (const key of LIMB_ABILITIES) if (key !== 'Grip' || isHand(id)) profile.limbs[id][key] = level;
+    for (const id of LIMBS) profile.limbs[id].FatigueResistance = level;
   }
   return profile;
 }

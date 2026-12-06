@@ -4,6 +4,10 @@ import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS, side } from './model.ts';
 import type { Abilities, Body, Contact, Limb, LimbMap, LimbState, Pose } from './model.ts';
 import type { Skeleton } from './rig.ts';
+import { performanceRating } from './growth.ts';
+import type { GrowthAttribute } from './growth.ts';
+import { abilityProfile, readAbility } from './support-profile.ts';
+import type { AbilityProfile } from './support-profile.ts';
 
 export type Support = { limb: Limb; contact: Contact; strength: number };
 type WarmContact = { holdId: string; force: Vec3; weights: number[] };
@@ -162,19 +166,26 @@ export function safeLoadRatio(demand: number, capacity: number): number {
   return capacity < LOAD.zeroCapacity ? LOAD.ratioCeiling : Math.min(LOAD.ratioCeiling, demand / capacity);
 }
 
-function baseAbility(limb: Limb, hold: Contact['hold'], a: Abilities): number {
+function baseAbility(limb: Limb, contact: Contact, profile: AbilityProfile): number {
+  const { hold } = contact;
+  const context = { limb, action: 'support' as const, holdType: hold.type, gripMode: contact.placement?.gripMode };
+  const rating = (key: GrowthAttribute) => performanceRating(readAbility(profile, key, context), key);
   if (isHand(limb)) {
     const weight = CONTACT_ABILITY.grip[hold.type];
     const { strength, core } = CONTACT_ABILITY.handRemaining;
-    return LOAD.handAbility * (a.Grip * weight + (a.Strength * strength + a.Core * core) * (1 - weight)) / ENERGY.abilityNeutral;
+    const finger = contact.placement?.fingers || hold.type === 'Crimp' || hold.type === 'Pocket' || hold.type === 'Edge';
+    return LOAD.handAbility * (rating(finger ? 'FingerStrength' : 'GripStrength') * weight
+      + (rating('Strength') * strength + rating('Core') * core) * (1 - weight)) / ENERGY.abilityNeutral;
   }
   const { strength, core, balance } = CONTACT_ABILITY.foot;
-  return LOAD.footAbility * (a.Strength * strength + a.Balance * balance + a.Core * core) / ENERGY.abilityNeutral;
+  return LOAD.footAbility * (rating('LegStrength') * strength + rating('Balance') * balance + rating('Core') * core) / ENERGY.abilityNeutral;
 }
 
-export function evaluateLoads(pose: Pose, skeleton: Skeleton, gravity: Vec3, body: Body, abilities: Abilities, limbs: LimbMap<LimbState>, support: readonly Support[], previous: Warm): LoadSnapshot {
+export function evaluateLoads(pose: Pose, skeleton: Skeleton, gravity: Vec3, body: Body, abilities: Abilities,
+  limbs: LimbMap<LimbState>, support: readonly Support[], previous: Warm, profile = abilityProfile(abilities)): LoadSnapshot {
   const wrench = solveWrench(gravity, skeleton.centerOfMass, support, body.heightCm / 100 * LOAD.referenceLengthScale, previous);
-  const tension = LOAD.coreTension * Math.max(0, gravity.z) / LOAD.baseGravity * clamp01(skeleton.centerOfMass.z / 0.55) * (1.55 - abilities.Core / 110);
+  const core = performanceRating(readAbility(profile, 'Core', { action: 'support' }), 'Core');
+  const tension = LOAD.coreTension * Math.max(0, gravity.z) / LOAD.baseGravity * clamp01(skeleton.centerOfMass.z / 0.55) * (1.55 - core / 110);
   const loads = limbMap((id): LimbLoad => {
     const state = limbs[id];
     const anchor = support.find((item) => item.limb === id);
@@ -188,7 +199,7 @@ export function evaluateLoads(pose: Pose, skeleton: Skeleton, gravity: Vec3, bod
     const highHold = clamp01((chain.end.y - chain.root.y - (hand ? 0.28 : 0.05)) / (hand ? 0.35 : 0.43));
     const freeMuscle = LOAD.freeHoldCost * clamp01(chain.reach) + LOAD.freeStretch * clamp01((chain.reach - 0.68) / 0.32) ** 1.4
       + LOAD.freeCross * crossBody + LOAD.freeHigh * highHold;
-    const coordination = mix(1.18, 0.72, abilities.Coordination / 100);
+    const coordination = mix(1.18, 0.72, performanceRating(readAbility(profile, 'Coordination', { limb: id, action: 'support' }), 'Coordination') / 100);
     const fatigueFactor = state.stamina <= 0 ? 0 : mix(LOAD.minimumFatigue, 1, (state.stamina / ENERGY.max) ** LOAD.fatigueExponent);
     const jointFactor = mix(1, LOAD.jointEndFactor, Math.max(clamp01((chain.reach - 0.95) / 0.05), clamp01((chain.flex - rad(126)) / rad(40))));
     const actionMuscle = (state.phase === 'Adjusting' ? LOAD.adjustingMuscle : state.phase === 'Moving' ? LOAD.motionMuscle : 0) * coordination;
@@ -200,7 +211,8 @@ export function evaluateLoads(pose: Pose, skeleton: Skeleton, gravity: Vec3, bod
     const { contact } = anchor;
     const dq = directionQuality(contact, force);
     const holdQuality = hand ? contact.hold.grip : contact.hold.step;
-    const capacity = baseAbility(id, contact.hold, abilities) * holdQuality * contact.quality * dq * fatigueFactor * (contact.placement?.fit ?? 1) * jointFactor * anchor.strength;
+    const capacity = baseAbility(id, contact, profile) * holdQuality * contact.quality * dq * fatigueFactor
+      * (contact.placement?.fit ?? 1) * (contact.placement?.engagement ?? 1) * jointFactor * anchor.strength;
     const demand = length(force) + state.impulse;
     const preferredDirection = unit(contact.hold.preferredDirection);
     const actualDirection = length(force) > 1e-7 ? unit(force) : null;

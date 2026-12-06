@@ -2,7 +2,7 @@ import { DEFAULT_BODY } from './config.ts';
 import { clamp, clamp01, dot, length, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand } from './model.ts';
-import type { Body, Contact, ContactFitGeometry, ContactFootprint, ContactPlacement, ContactStyle, Limb } from './model.ts';
+import type { Body, Contact, ContactFitGeometry, ContactFootprint, ContactPlacement, ContactStyle, GripMode, Limb } from './model.ts';
 import { positionInContactRegion } from './holds.ts';
 
 export const CONTACT_FIT = {
@@ -10,7 +10,18 @@ export const CONTACT_FIT = {
   engagedRadius: .46, engagedSamples: 8, minimumFit: .46, comfortable: .78,
   nominalDepth: .020,
   partial: { across: .58, along: .70, minCoverage: .375, maxFingers: 3, areaSupport: .70, fingerSupport: .36 },
+  fingerClearance: 1.14, fingerEngagement: [0, .27, .51, .76, 1],
 };
+
+const fingerModes = ['oneFinger', 'twoFinger', 'threeFinger', 'fourFinger'] as const;
+function fullGrip(style: ContactStyle): GripMode {
+  switch (style) {
+    case 'edge': return 'fourFinger';
+    case 'palm': return 'openHand';
+    case 'pocket': case 'crimp': case 'pinch': case 'sloper': return style;
+    default: return 'palm';
+  }
+}
 
 function styleOf(limb: Limb, contact: Contact): ContactStyle {
   if (!isHand(limb)) return contact.style === 'sole' || contact.style === 'sideEdge' || contact.style === 'palm' ? contact.style : 'toe';
@@ -68,7 +79,7 @@ function footprintCoverage(contact: Contact, footprint: ContactFootprint): numbe
   return within / CONTACT_FIT.engagedSamples;
 }
 
-function geometricFit(limb: Limb, contact: Contact, body: Body, footprint: ContactFootprint): number {
+function geometricFit(limb: Limb, contact: Contact, body: Body, footprint: ContactFootprint, fingerCount?: number): number {
   const { hold, region } = contact;
   const configured: ContactFitGeometry = { ...hold.fitGeometry, ...contact.fitGeometry };
   const width = 2 * (region?.radius.x ?? hold.effective.x);
@@ -91,7 +102,8 @@ function geometricFit(limb: Limb, contact: Contact, body: Body, footprint: Conta
   switch (footprint.mode) {
     case 'jug': return Math.min(fit(.62 * handWidth + .30 * finger, configured.openingWidth ?? Math.max(.082, width * 1.30)),
       fit(.22 * palm, configured.openingDepth ?? Math.max(.042, depth * .62)));
-    case 'edge': case 'crimp': return Math.min(fit(1.5 * finger, configured.edgeWidth ?? Math.max(.049, width)),
+    case 'edge': case 'crimp': return Math.min(fit((fingerCount === undefined ? 1.5 : fingerCount * CONTACT_FIT.fingerClearance) * finger,
+      configured.edgeWidth ?? Math.max(.049, width)),
       fit(.46 * finger, configured.edgeDepth ?? Math.max(.014, Math.min(depth * .34, height * .50))));
     case 'pinch': return fit(configured.pinchWidth ?? hold.size.x * 1.12, handWidth * 1.18 + reach * .95);
     case 'pocket': return Math.min(fit(1.14 * finger, configured.openingWidth ?? Math.max(.029, width * .66)),
@@ -114,24 +126,39 @@ export function contactPlacement(limb: Limb, contact: Contact, body: Body, appro
   const tangent = sub(heading, scale(normal, dot(normal, heading)));
   const x = dot(tangent, right), y = dot(tangent, up);
   const angle = Math.hypot(x, y) >= .06 ? Math.atan2(y, x) : Math.PI * .5;
-  const footprint = footprintFor(limb, contact, body, styleOf(limb, contact), angle);
+  const style = styleOf(limb, contact);
+  const hand = isHand(limb);
+  let footprint = footprintFor(limb, contact, body, style, angle);
+  const authored = { ...contact.hold.fitGeometry, ...contact.fitGeometry };
+  const fingerWidth = body.fingerWidthCm / 100;
+  const opening = style === 'pocket' ? authored.openingWidth : style === 'crimp' || style === 'edge' ? authored.edgeWidth : undefined;
+  const count = hand && (opening !== undefined || authored.maxFingers !== undefined)
+    ? Math.min(authored.maxFingers ?? 4, opening === undefined ? 4 : Math.floor(opening / (fingerWidth * CONTACT_FIT.fingerClearance) + 1e-8)) : undefined;
+  if (count !== undefined && (!Number.isInteger(count) || count < 1)) return { footprint, fit: 0, reason: 'geometry' };
+  const fingerContact = count !== undefined && (count < 4 || style === 'pocket');
+  if (fingerContact) footprint = { ...footprint, x: fingerWidth * count! / 2,
+    y: Math.min(footprint.y, authored.openingDepth !== undefined ? authored.openingDepth / 2 : footprint.y) };
   if (!isHand(limb) && contact.auxiliary) return { footprint, fit: 1, footMode: contact.auxiliary,
     coverage: contact.auxiliary === 'BraceContact' ? .25 : .34 };
   const coverage = footprintCoverage(contact, footprint);
   if (coverage < .125) return { footprint, fit: 0, reason: 'region' };
-  const factor = contact.volumeSurface ? 1 : geometricFit(limb, contact, body, footprint);
+  const factor = contact.volumeSurface ? 1 : geometricFit(limb, contact, body, footprint, count);
   const sideBrace = contact.volumeSurface?.mode === 'friction' && contact.volumeSurface.id.startsWith('side-');
   const footMode = !isHand(limb) ? contact.treadEdge || coverage < .75 ? 'PartialContact' : sideBrace ? 'BraceContact' : 'FullContact' : undefined;
   // Partial tread accepts genuine overlap, while an authored incompatible shoe opening still fails at full coverage.
   const fit = factor || (footMode === 'PartialContact' && contact.region && !contact.fitGeometry && !contact.hold.fitGeometry ? 1 : 0);
-  return fit > 0 ? { footprint, fit, coverage, footMode } : { footprint, fit: 0, reason: 'geometry' };
+  if (fit <= 0) return { footprint, fit: 0, reason: 'geometry' };
+  return { footprint, fit, coverage, footMode, ...(hand ? {
+    gripMode: fingerContact ? fingerModes[count! - 1] : fullGrip(style), fingers: count ?? (style === 'crimp' || style === 'edge' ? 4 : undefined),
+    ...(fingerContact ? { engagement: CONTACT_FIT.fingerEngagement[count!] } : {}),
+  } : {}) };
 }
 
 export function partialContact(contact: Contact, limb: Limb, body: Body): Contact | null {
   const full = contact.placement ?? contactPlacement(limb, contact, body);
   const mode = full.footprint.mode;
   const hand = isHand(limb);
-  if (full.reason || full.physicalFootprint || contact.auxiliary || (!contact.region && !contact.volumeSurface)
+  if (full.reason || full.physicalFootprint || full.engagement !== undefined || contact.auxiliary || (!contact.region && !contact.volumeSurface)
     || (hand ? !['jug', 'crimp', 'edge', 'sloper', 'palm'].includes(mode) : mode !== 'toe' && mode !== 'sideEdge')) return null;
   const rule = CONTACT_FIT.partial;
   const pad = full.footprint;
@@ -142,7 +169,8 @@ export function partialContact(contact: Contact, limb: Limb, body: Body): Contac
   if (fingers === 0) return null;
   return { ...contact, placement: { ...full, footprint, physicalFootprint: pad,
     coverage: hand ? coverage : coverage * rule.across, footMode: hand ? undefined : 'PartialContact',
-    fingers, engagement: hand ? rule.areaSupport * coverage * rule.across * rule.along + rule.fingerSupport * (fingers ?? 0) / 4 : undefined } };
+    fingers, ...(fingers ? { gripMode: fingerModes[fingers - 1] } : {}),
+    engagement: hand ? rule.areaSupport * coverage * rule.across * rule.along + rule.fingerSupport * (fingers ?? 0) / 4 : undefined } };
 }
 
 export function placeContact(limb: Limb, contact: Contact, body: Body, approach: Vec3): Contact {

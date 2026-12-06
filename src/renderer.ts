@@ -35,7 +35,7 @@ export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; endpointDetails?: boolean; colliders?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; endpointDetails?: boolean; colliders?: boolean; rockSolids?: boolean; supportForces?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -436,7 +436,7 @@ export class Renderer {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
     const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas,
-      view.assist, view.endpointDetails, view.colliders, view.avoidance, view.quality, view.motion, view.ids]
+      view.assist, view.endpointDetails, view.colliders, view.rockSolids, view.supportForces, view.avoidance, view.quality, view.motion, view.ids]
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
@@ -451,7 +451,7 @@ export class Renderer {
       view.assist && sim.contactAssist?.targetHold, view.assist && sim.contactAssist?.candidate?.point.x,
       view.assist && sim.contactAssist?.candidate?.point.y, view.assist && sim.contactAssist?.candidate?.point.z,
       view.endpointDetails && sim.directContactTrace?.outcome].join('|');
-    if (!this.impulses.length && !strained && !this.actor.animating && !this.character?.animating &&
+    if (!view.supportForces && !this.impulses.length && !strained && !this.actor.animating && !this.character?.animating &&
       this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
@@ -495,8 +495,13 @@ export class Renderer {
       ctx.stroke();
     }
     const assist = view.assist && sim.moveMode !== 'DynamicMove' ? aim?.assist ?? sim.inspectContactAssist(selected) : undefined;
+    if (view.rockSolids) {
+      for (const panel of sim.wallPanels) this.drawCollisionFaces(panelSurfaces(panel), '#e8eff87b');
+      for (const volume of sim.holdVolumes) this.drawCollisionFaces(volume.surfaces, '#fbb783af');
+    }
     if (view.areas || assist) this.drawContactRegions(sim, selected, !!view.areas, assist);
     if (view.endpointDetails) this.drawContactEndpoints(sim, selected);
+    if (view.supportForces) this.drawSupportForces(sim);
     if (view.colliders) {
       ctx.save();
       const collision = sim.lastDynamicCollision ?? sim.poseReport?.collision;
@@ -510,6 +515,11 @@ export class Renderer {
         ctx.strokeStyle = collision?.part === part ? '#fc977085' : '#91e4d563';
         ctx.lineWidth = tip === undefined ? radius * 2 : radius * (1 + tip / r);
         ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x + .01, end.y); ctx.stroke();
+      }
+      if (collision) {
+        const at = this.project(collision.point);
+        pixelRect(ctx, at.x - 2, at.y - 2, 5, 5, '#ff9876');
+        label(ctx, `${collision.part} / ${collision.obstacle} · ${(collision.depth * 100).toFixed(1)}cm`, at, '#ffe0c9');
       }
       ctx.restore();
     }
@@ -801,7 +811,7 @@ export class Renderer {
         pixelRect(ctx,q.x,q.y,1,1,'#76695735');
       }
     }
-    const pad = routePad(this.panels[0]);
+    const pad = routePad(this.panels[0], this.route.landingZone);
     const [a, b, c, d] = [floor(pad.minX,pad.minZ,pad.height), floor(pad.maxX,pad.minZ,pad.height),
       floor(pad.maxX,pad.maxZ,pad.height), floor(pad.minX,pad.maxZ,pad.height)];
     poly(ctx,[b,c,floor(pad.maxX,pad.maxZ),floor(pad.maxX,pad.minZ)],GYM_COLORS.padEdge);
@@ -946,6 +956,38 @@ export class Renderer {
       ? this.character?.visibleFades ?? [] : this.actor.transparentParts;
   }
 
+  private drawCollisionFaces(faces: readonly Surface[], color: string): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const { points } of faces) {
+      const [first, ...rest] = points.map((point) => this.project(point));
+      ctx.moveTo(first.x, first.y);
+      for (const { x, y } of rest) ctx.lineTo(x, y);
+      ctx.closePath();
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawSupportForces(sim: Simulation): void {
+    if (!sim.support) return;
+    const weight = Math.max(1, length(sim.support.gravity));
+    for (const id of LIMBS) {
+      const contact = sim.limbs[id].contact;
+      const load = sim.support.limbs[id];
+      if (!contact) continue;
+      const start = this.project(contact.point);
+      const end = this.project(add(contact.point, scale(load.force, .48 / weight)));
+      const color = LIMB_COLOR[id];
+      line(this.ctx, start, end, 2, color);
+      pixelRect(this.ctx, end.x - 1, end.y - 1, 3, 3, color);
+      label(this.ctx, `${load.demand.toFixed(1)} / ${(load.ratio * 100).toFixed(0)}%`, end, color);
+    }
+  }
+
   private drawContactRegions(sim: Simulation, limb: Limb, areas: boolean, assist?: AssistReading): void {
     const ctx = this.ctx;
     const stroke = (points: readonly Vec3[]) => {
@@ -1019,13 +1061,24 @@ export class Renderer {
     for (const id of LIMBS) {
       const { root } = sim.rig.limbs[id];
       const shoulder = this.project(root);
-      const tip = this.project(sim.rig.bones[`${id}End`].end);
+      const tip = this.project(sim.rig.limbs[id].end);
       const anchor = sim.limbs[id].contact?.point;
+      const visual = id === selected ? this.contactMarkers(sim.rig, id) : undefined;
       ctx.strokeStyle = LIMB_COLOR[id];
       ctx.strokeRect(shoulder.x - 2.5, shoulder.y - 2.5, 5, 5);
       ctx.beginPath();
       ctx.arc(tip.x, tip.y, id === selected ? 5 : 3, 0, Math.PI * 2);
       ctx.stroke();
+      if (visual) {
+        const drawn = this.project(visual.tip);
+        const palm = visual.palm && this.project(visual.palm);
+        if (palm) {
+          line(ctx, palm, drawn, 1, '#dfb8ff');
+          pixelRect(ctx, palm.x - 1, palm.y - 1, 3, 3, '#dfb8ff');
+        }
+        ctx.strokeStyle = '#dfb8ff';
+        ctx.strokeRect(drawn.x - 3, drawn.y - 3, 6, 6);
+      }
       if (anchor) {
         const at = this.project(anchor);
         line(ctx, tip, at, 1, '#fff3b6');
@@ -1039,6 +1092,10 @@ export class Renderer {
       label(ctx, trace.outcome, { x: tip.x, y: tip.y + 11 }, '#ffb090');
     }
     ctx.restore();
+  }
+
+  contactMarkers(rig: Simulation['rig'], limb: Limb) {
+    return this.canvas.dataset.characterMode === 'original' ? undefined : this.character?.contactMarkers(rig, limb);
   }
 
   private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number, focus: Limb | undefined,

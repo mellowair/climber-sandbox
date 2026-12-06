@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { Bone, Camera, SkinnedMesh, Vector3 } from 'three';
+import { Bone, Camera, Matrix4, SkinnedMesh, Vector3 } from 'three';
 import type { Object3D } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CharacterRig } from '../src/character-rig.ts';
@@ -14,6 +14,12 @@ import { trainingLab } from '../src/training-lab.ts';
 import { panelContact } from '../src/holds.ts';
 import { v } from '../src/math.ts';
 import { StrainFeedback } from '../src/strain-feedback.ts';
+import { DEFAULT_ABILITIES, DEFAULT_BODY, MASS } from '../src/config.ts';
+import { abilityPreset, rigAbilities } from '../src/support-profile.ts';
+import { chainFor, solveSkeleton } from '../src/rig.ts';
+import { add, rad } from '../src/math.ts';
+import { isHand, limbMap } from '../src/model.ts';
+import { checkPose } from '../src/pose-solver.ts';
 
 async function character() {
   const buffer = await readFile(new URL('../public/models/quaternius-adventurer.glb', import.meta.url));
@@ -68,7 +74,7 @@ test('the same bind mapping holds through live Dyno, catch, swing and settled ha
   assert.ok(states.has('Swinging') || states.has('RelaxedHang'), [...states].join('/'));
 });
 
-test('the front of each kneecap, shin and shoe follows the bend through the Folded start and a hip turn', async () => {
+test('the kneecap and shin face the bend through the Folded start and a hip turn', async () => {
   const sim = new Simulation(FOLDED_ROUTE);
   const { binding, scene } = await character();
   const checkLegs = legOrientationCheck(scene);
@@ -78,6 +84,86 @@ test('the front of each kneecap, shin and shoe follows the bend through the Fold
   binding.sync(sim);
   checkLegs(sim);
   verifyEndpoints(sim, binding);
+});
+
+test('both palms track their real contact face without a half turn at the old surface threshold', async () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const { scene, binding } = await character();
+  for (const [id, suffix] of [['rightHand', 'R'], ['leftHand', 'L']] as const) {
+    const { root, joint, wrist, end } = sim.rig.limbs[id];
+    const axis = worldVector(end).sub(worldVector(wrist)).normalize();
+    const tangent = worldVector(joint).sub(worldVector(root)).cross(worldVector(wrist).sub(worldVector(joint))).normalize().negate();
+    const original = sim.limbs[id].contact!;
+    const hand = scene.getObjectByName('Hand' + suffix)!;
+    const readDorsal = () => {
+      const across = new Vector3().setFromMatrixPosition(scene.getObjectByName('Index1' + suffix)!.matrixWorld)
+        .sub(new Vector3().setFromMatrixPosition(scene.getObjectByName('Pinky1' + suffix)!.matrixWorld));
+      return axis.clone().cross(across).normalize().multiplyScalar(suffix === 'L' ? -1 : 1);
+    };
+    const sample = (along: number) => {
+      const normal = axis.clone().multiplyScalar(along).addScaledVector(tangent, Math.sqrt(1 - along ** 2));
+      sim.limbs[id].contact = { ...original, normal: v(normal.x, normal.y, normal.z) };
+      sim.time += 1 / 30;
+      binding.sync(sim);
+      return readDorsal();
+    };
+    const before = sample(.8499);
+    const after = sample(.8501);
+    assert.ok(before.angleTo(after) < rad(15));
+    assert.ok(hand.matrixWorld.determinant() > 0);
+    verifyEndpoints(sim, binding);
+  }
+});
+
+test('each climbing shoe rolls its sole to a changed support face while the ankle and toe anchors stay exact', async () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const { scene, binding } = await character();
+  const shoes = (['leftFoot', 'rightFoot'] as const).map((id) => {
+    const shoe = scene.getObjectByName(id === 'leftFoot' ? 'FootL' : 'FootR')!;
+    const restInverse = shoe.matrixWorld.clone().invert();
+    return { id, read: () => new Vector3(0, 1, 0).transformDirection(new Matrix4().multiplyMatrices(shoe.matrixWorld, restInverse)) };
+  });
+  binding.sync(sim);
+  for (const { id, read } of shoes) {
+    const { wrist, end } = sim.rig.limbs[id];
+    const axis = worldVector(end).sub(worldVector(wrist)).normalize();
+    const before = read();
+    const face = before.clone().addScaledVector(axis, -before.dot(axis)).normalize().applyAxisAngle(axis, rad(36));
+    sim.limbs[id].contact = { ...sim.limbs[id].contact!, supportNormal: v(face.x, face.y, face.z) };
+    for (let i = 0; i < 28; i++) { sim.time += 1 / 30; binding.sync(sim); }
+    assert.ok(before.angleTo(read()) > rad(16), id);
+    assert.ok(read().dot(face) > .93, id);
+    verifyEndpoints(sim, binding);
+  }
+});
+
+test('the shipped mesh retains finite skinning and exact anchors in superhuman high-step and folded-ankle poses', async () => {
+  const sim = new Simulation(trainingLab('reach-0')!);
+  const body = DEFAULT_BODY;
+  const abilities = rigAbilities(abilityPreset('superFlex'), DEFAULT_ABILITIES);
+  const pose = { pelvis: v(0, 1.4, .62), lean: 0, pitch: .1 };
+  const free = limbMap((id) => {
+    const side = id.startsWith('left') ? -1 : 1;
+    return add(chainFor(body, DEFAULT_ABILITIES, pose, id).anchor, isHand(id) ? v(side * .3, .35) : v(side * .26, -.48));
+  });
+  const previous = solveSkeleton(body, DEFAULT_ABILITIES, pose, free, undefined, MASS, sim.wallPanels);
+  const { scene, binding } = await character();
+  for (const target of [v(-.4, 2.075, .36), v(.025, 1.38, .61)]) {
+    const { rig, feasible } = checkPose({ current: pose, previous, body, abilities, anchors: {}, free, goals: { rightFoot: target },
+      mass: MASS, panels: sim.wallPanels, volumes: sim.holdVolumes, bounds: sim.wall.bounds }, pose);
+    assert.ok(feasible);
+    binding.sync({ ...sim, rig, body, abilities, pose });
+    verifyEndpoints({ rig }, binding);
+    scene.traverse((part) => {
+      if (!(part instanceof SkinnedMesh)) return;
+      const positions = part.geometry.getAttribute('position');
+      for (let i = 0; i < positions.count; i++) {
+        const vertex = part.getVertexPosition(i, new Vector3()).applyMatrix4(part.matrixWorld);
+        assert.ok([vertex.x, vertex.y, vertex.z].every(Number.isFinite));
+        assert.ok(vertex.distanceTo(worldVector(pose.pelvis)) < 1.6, part.name);
+      }
+    });
+  }
 });
 
 const worldVector = ({ x, y, z }: { x: number; y: number; z: number }) => new Vector3(x, y, z);
@@ -90,7 +176,6 @@ function legOrientationCheck(scene: Object3D) {
       assert.ok(bone instanceof Bone);
       return bone;
     });
-    const toe = new Vector3(worldPosition(shoe).x, .013, .2592);
     const sample = (bone: Bone, end: Vector3, front: Vector3) => {
       const axis = end.sub(worldPosition(bone)).normalize();
       const local = front.addScaledVector(axis, -front.dot(axis)).transformDirection(bone.matrixWorld.clone().invert());
@@ -98,7 +183,7 @@ function legOrientationCheck(scene: Object3D) {
     };
     return { limb, bones: [thigh, shin, shoe],
       fronts: [sample(thigh, worldPosition(shin), new Vector3(0, 0, 1)),
-        sample(shin, worldPosition(shoe), new Vector3(0, 0, 1)), sample(shoe, toe, new Vector3(0, 1, 0))] };
+        sample(shin, worldPosition(shoe), new Vector3(0, 0, 1))] };
   });
   return (sim: Simulation) => {
     for (const { limb, bones, fronts } of legs) {
@@ -108,16 +193,16 @@ function legOrientationCheck(scene: Object3D) {
       const alignment = thigh.dot(shin);
       const shinFront = thigh.clone().addScaledVector(shin, -alignment).normalize();
       const thighFront = thigh.clone().multiplyScalar(alignment).sub(shin).normalize();
-      const expected = [thighFront, shinFront, shinFront];
+      const expected = [thighFront, shinFront];
       for (const [index, p] of [root, joint, wrist].entries()) {
         assert.ok(worldPosition(bones[index]).distanceTo(worldVector(p)) < 1e-6, bones[index].name + ' position');
-        assert.ok(fronts[index]().dot(expected[index]) > .999, bones[index].name + ' front rotated off the bend plane');
+        if (index < expected.length) assert.ok(fronts[index]().dot(expected[index]) > .999, bones[index].name + ' front rotated off the bend plane');
       }
     }
   };
 }
 
-function verifyEndpoints(sim: Simulation, binding: CharacterRig) {
+function verifyEndpoints(sim: Pick<Simulation, 'rig'>, binding: CharacterRig) {
   for (const limb of LIMBS) {
     const { x, y, z } = sim.rig.limbs[limb].end;
     assert.ok(binding.endpoints.get(limb)!.distanceTo(new Vector3(x, y, z)) < 1e-6);

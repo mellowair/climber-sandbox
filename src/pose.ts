@@ -6,6 +6,7 @@ import type { Abilities, Body, LimbMap, Pose, RouteData } from './model.ts';
 import { chainFor, frame, solveLimb } from './rig.ts';
 import { tracePanels } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
+import { torsoJointRanges } from './joint-ranges.ts';
 
 export type Targets = Partial<LimbMap<Vec3>>;
 export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t),
@@ -13,14 +14,15 @@ export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend
   ...(a.headPitch !== undefined || b.headPitch !== undefined ? { headPitch: mix(a.headPitch ?? 0, b.headPitch ?? 0, t) } : {}),
   ...(a.turn !== undefined || b.turn !== undefined ? { turn: mix(a.turn ?? 0, b.turn ?? 0, t) } : {}) });
 
-export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD): Pose {
+export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD, flexibility = 60): Pose {
+  const ranges = torsoJointRanges(flexibility, bounds.maxZ !== undefined);
   return {
     pelvis: v(clamp(pose.pelvis.x, bounds.minX + 0.06, bounds.maxX - 0.06), clamp(pose.pelvis.y, bounds.minY + 0.28, bounds.maxY - 0.18),
       clamp(pose.pelvis.z, bounds.minZ ?? POSE.minDepth, bounds.maxZ ?? POSE.maxDepth)),
-    lean: clamp(pose.lean, -rad(POSE.maxLean), rad(POSE.maxLean)),
-    pitch: clamp(pose.pitch, -rad(POSE.maxPitch), rad(bounds.maxZ === undefined ? POSE.maxPitch : 65)),
-    ...(pose.headPitch !== undefined ? { headPitch: clamp(pose.headPitch, -rad(36), rad(36)) } : {}),
-    ...(pose.turn !== undefined ? { turn: clamp(pose.turn, -rad(35), rad(35)) } : {}),
+    lean: clamp(pose.lean, -ranges.lean, ranges.lean),
+    pitch: clamp(pose.pitch, ranges.pitchMin, ranges.pitchMax),
+    ...(pose.headPitch !== undefined ? { headPitch: clamp(pose.headPitch, -ranges.neck, ranges.neck) } : {}),
+    ...(pose.turn !== undefined ? { turn: clamp(pose.turn, -ranges.turn, ranges.turn) } : {}),
   };
 }
 
@@ -40,7 +42,7 @@ export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets:
 export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets, bounds?: RouteData['bounds'],
   panels?: readonly SegmentFrame[]): { pose: Pose; limited: boolean } {
   if (!finitePoint(to.pelvis) || !Number.isFinite(to.lean) || !Number.isFinite(to.pitch)) return { pose: from, limited: true };
-  const target = boundedPose(to, bounds);
+  const target = boundedPose(to, bounds, abilities.Flexibility);
   const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(Math.abs(from.lean - target.lean) / rad(3)),
     Math.ceil(Math.abs(from.pitch - target.pitch) / rad(3)), Math.ceil(Math.abs((from.turn ?? 0) - (target.turn ?? 0)) / rad(3)));
   for (let i = 1; i <= slices; i++) {
@@ -62,7 +64,7 @@ export function searchPose(from: Pose, body: Body, abilities: Abilities, anchors
   const preferred = boundedPose({
     pelvis: add(from.pelvis, v(movement.x * POSE.bodyFollow, movement.y * POSE.bodyFollow, clamp(depth - from.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
     lean: from.lean - movement.x * POSE.leanFollow, pitch: from.pitch + movement.y * POSE.pitchFollow,
-  });
+  }, undefined, abilities.Flexibility);
   const all = { ...anchors, ...goal };
   if (legalPose(preferred, body, abilities, all) && !limitPose(from, preferred, body, abilities, anchors).limited) return preferred;
   const leanDeltas = [0, rad(-9), rad(9), rad(-17), rad(17)];
@@ -73,7 +75,8 @@ export function searchPose(from: Pose, body: Body, abilities: Abilities, anchors
     for (const direction of radius === 0 ? [v()] : directions) {
       for (const z of [0, -0.65 * radius, 0.65 * radius]) {
         for (const lean of leanDeltas) {
-          const candidate = boundedPose({ pelvis: add(preferred.pelvis, add(scale(direction, radius), v(0, 0, z))), lean: preferred.lean + lean, pitch: preferred.pitch });
+          const candidate = boundedPose({ pelvis: add(preferred.pelvis, add(scale(direction, radius), v(0, 0, z))), lean: preferred.lean + lean, pitch: preferred.pitch },
+            undefined, abilities.Flexibility);
           const cost = distance(candidate.pelvis, preferred.pelvis) + Math.abs(candidate.lean - from.lean) * POSE.leanCost + Math.abs(candidate.pelvis.z - depth) * POSE.depthCost;
           if (cost >= bestCost || !legalPose(candidate, body, abilities, all) || limitPose(from, candidate, body, abilities, anchors).limited) continue;
           best = candidate;

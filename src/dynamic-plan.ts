@@ -10,7 +10,8 @@ import { traceHoldPath } from './route-geometry.ts';
 import type { PathObstacle } from './route-geometry.ts';
 import type { Preview, Simulation } from './simulation.ts';
 import { currentSupports, supportDrive } from './support-loads.ts';
-import { abilityScale } from './support-profile.ts';
+import { abilityScale, readAbility } from './support-profile.ts';
+import { growthFraction, performanceRating } from './growth.ts';
 import { tracePanels } from './wall-segments.ts';
 import { volumeContacts, volumeFaces } from './volume-contact.ts';
 
@@ -58,10 +59,11 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const kSupport = clamp(.20 + footQuality * .31 + handQuality * .11, .18, 1);
   const kDirection = .62 + .38 * clamp01(feet.length ? leverage : handQuality * .23);
   const support = sim.numericSupport ? supportDrive(currentSupports(sim.limbs), sim.profile, limb, direction, sim.fatigue, sim.rig) : null;
+  const power = readAbility(sim.profile, 'Power', { limb, action: 'dyno', holdType: sim.limbs[limb].contact?.hold.type });
   const potential = support
-    ? C.launchSpeed * Math.sqrt(abilityScale(sim.profile.limbs[limb].Power)) * charge
+    ? C.launchSpeed * Math.sqrt(abilityScale(power, 'Power')) * charge
       * support.leverage * kDirection
-    : supports.length ? C.launchSpeed * (.58 + sim.abilities.Power * .007) * charge * kSupport * kDirection : 0;
+    : supports.length ? C.launchSpeed * (.58 + performanceRating(power, 'Power') * .007) * charge * kSupport * kDirection : 0;
   const fatigue = support?.fatigue ?? 1;
   const speed = potential * fatigue;
   const drive = unit(add(direction, scale(normal, C.outwardSpeed * (.32 + charge * .68))));
@@ -108,7 +110,10 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   }
 
   const goal = chosen?.point ?? expected;
-  if (chosen) launch = scale(drive, Math.min(potential, 1.8 + distance(origin, goal) * 2.75) * fatigue);
+  if (chosen) {
+    const limit = (1.8 + distance(origin, goal) * 2.75) * (1 + C.trainedLaunchHeadroom * growthFraction(power, 'Power'));
+    launch = scale(drive, Math.min(potential, limit) * fatigue);
+  }
   const arrival = chosen ? sim.panelAt(chosen.point, chosen.hold.wallRegion)?.normal : undefined;
   const averageNormal = unit(add(normal, arrival ?? normal), normal);
   const allowance = Math.min(C.maxArc, .10 + charge * (.36 + speed * .025));

@@ -1,5 +1,5 @@
 import { DEFAULT_BODY, MASS, RIG } from './config.ts';
-import { add, angleBetween, clamp, dot, length, rad, rotateZ, scale, sub, unit, v } from './math.ts';
+import { add, angleBetween, clamp, dot, length, rotateZ, scale, sub, unit, v } from './math.ts';
 import { bodyMass } from './center-of-mass.ts';
 import type { MassPoint, MassProfile } from './center-of-mass.ts';
 import type { Vec3 } from './math.ts';
@@ -7,14 +7,16 @@ import { isHand, limbMap, LIMBS, side } from './model.ts';
 import type { Abilities, Body, Limb, LimbMap, Pose } from './model.ts';
 import { nearestPanel, tracePanels } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
+import { limbJointRanges } from './joint-ranges.ts';
 
 export type Chain = {
   anchor: Vec3; lengths: readonly [number, number, number]; bend: Vec3; rest: Vec3;
   minFlex: number; maxFlex: number; baseLimit: number;
+  terminalRange: { min: number; max: number }; useTerminalBend: boolean;
 };
 export type LimbSolution = {
   root: Vec3; joint: Vec3; wrist: Vec3; end: Vec3; reach: number; flex: number; baseAngle: number;
-  valid: boolean; error: number; minReach: number; maxReach: number;
+  terminalAngle: number; valid: boolean; error: number; minReach: number; maxReach: number;
 };
 export type Bone = { parent: string | null; start: Vec3; end: Vec3; imageAnchor: Vec3 };
 export type Skeleton = {
@@ -54,15 +56,16 @@ export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb,
     Math.max(.08, (hand ? body.forearmCm : body.shinCm) / 100 + adjustment * .48),
     hand ? RIG.palm * palmScale : RIG.foot * body.footLengthCm / DEFAULT_BODY.footLengthCm,
   ];
-  const flexibility = 1 + (abilities.Flexibility - RIG.flexibilityNeutral) * RIG.flexibilityRange / 40;
-  const minFlex = rad(hand ? body.elbowMinDeg : body.kneeMinDeg);
-  const maxFlex = Math.max(minFlex + rad(1), rad(clamp(hand ? body.elbowMaxDeg : body.kneeMaxDeg, 35, 172) * flexibility));
+  const flexibility = abilities.jointFlexibility?.[id] ?? abilities.Flexibility;
+  const limits = limbJointRanges(body, flexibility);
+  const hinge = hand ? limits.elbow : limits.knee;
   const outward = scale(right, sign);
   return {
     anchor, lengths,
     bend: add(scale(outward, hand ? 0.94 : 0.79), add(scale(up, hand ? -0.17 : 0.22), v(0, 0, hand ? 0.44 : 0.66))),
     rest: unit(add(scale(outward, 0.56), scale(up, hand ? 0.83 : -0.83))),
-    minFlex, maxFlex: Math.min(rad(175), maxFlex), baseLimit: Math.min(rad(178), rad(hand ? body.shoulderRangeDeg : body.hipRangeDeg) * flexibility),
+    minFlex: hinge.min, maxFlex: hinge.max, baseLimit: hand ? limits.shoulder : limits.hip,
+    terminalRange: hand ? limits.wrist : limits.ankle, useTerminalBend: flexibility > 100,
   };
 }
 
@@ -75,8 +78,33 @@ function perpendicular(axis: Vec3, guide: Vec3): Vec3 {
 
 export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels: readonly SegmentFrame[] = [],
   penalty?: (limb: LimbSolution) => number): LimbSolution {
+  const straight = solveAtTerminalAngle(chain, requested, 0, fromBend, panels, penalty);
+  if (!chain.useTerminalBend || straight.valid && (!penalty || penalty(straight) === 0)) return straight;
+  let best = straight;
+  let cost = straight.valid ? penalty?.(straight) ?? 0 : Infinity;
+  for (const fraction of [.38, .72, 1]) {
+    for (const limit of [chain.terminalRange.min, chain.terminalRange.max]) {
+      const terminal = limit * fraction;
+      const solution = solveAtTerminalAngle(chain, requested, terminal, fromBend, panels, penalty);
+      if (!solution.valid) continue;
+      const next = (penalty?.(solution) ?? 0) + Math.abs(terminal) * .12;
+      if (next < cost) {
+        best = solution;
+        cost = next;
+      }
+    }
+    if (cost < .25) break;
+  }
+  return best;
+}
+
+function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: number, fromBend: Vec3 | undefined,
+  panels: readonly SegmentFrame[], penalty?: (limb: LimbSolution) => number): LimbSolution {
   const [first, second, tip] = chain.lengths;
-  const distal = second + tip;
+  const horizontal = second + tip * Math.cos(terminalAngle);
+  const vertical = tip * Math.sin(terminalAngle);
+  const distal = Math.hypot(horizontal, vertical);
+  const beta = Math.atan2(vertical, horizontal);
   const reachAt = (angle: number) => Math.sqrt(first * first + distal * distal + 2 * first * distal * Math.cos(angle));
   const minReach = reachAt(chain.maxFlex);
   const maxReach = reachAt(chain.minFlex);
@@ -88,7 +116,11 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
   const axis = unit(delta, chain.rest);
   const angle = Math.acos(clamp((reach * reach + first * first - distal * distal) / (2 * reach * first), -1, 1));
   const reachEnd = add(chain.anchor, scale(axis, reach));
-  const preferred = perpendicular(axis, chain.bend);
+  const bendAxis = unit(chain.bend);
+  const ambiguous = Math.abs(dot(axis, bendAxis)) > .975;
+  const previousPole = fromBend && sub(fromBend, scale(axis, dot(fromBend, axis)));
+  const preferred = ambiguous && previousPole && length(previousPole) > .012
+    ? unit(previousPole) : perpendicular(axis, chain.bend);
   const outward = nearestPanel(panels, chain.anchor)?.normal ?? v(0, 0, 1);
   const wallClear = perpendicular(axis, outward);
   const extra = penalty ? [unit(add(preferred, scale(wallClear, 2.5))), unit(add(scale(preferred, 2.5), wallClear)),
@@ -106,17 +138,26 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
     const distalAxis = unit(sub(reachEnd, add(chain.anchor, scale(firstAxis, first))));
     const flex = angleBetween(firstAxis, distalAxis);
     const plane = perpendicular(clampedAxis, distalAxis);
-    const lowerAxis = baseAngle > chain.baseLimit
+    const combined = baseAngle > chain.baseLimit
       ? add(scale(clampedAxis, Math.cos(flex)), scale(plane, Math.sin(flex))) : distalAxis;
+    let lowerAxis = combined, tipAxis = combined, actualFlex = flex;
+    if (beta !== 0) {
+      const towardJoint = perpendicular(combined, clampedAxis);
+      lowerAxis = add(scale(combined, Math.cos(beta)), scale(towardJoint, -Math.sin(beta)));
+      tipAxis = add(scale(combined, Math.cos(terminalAngle - beta)), scale(towardJoint, Math.sin(terminalAngle - beta)));
+      actualFlex = angleBetween(clampedAxis, lowerAxis);
+    }
     const wrist = add(joint, scale(lowerAxis, second));
-    const end = add(wrist, scale(lowerAxis, tip));
+    const end = add(wrist, scale(tipAxis, tip));
     const error = unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested));
     const clearance = panels.length
       ? (tracePanels(panels, chain.anchor, joint) || tracePanels(panels, joint, wrist) || tracePanels(panels, wrist, end) ? .1 : 0)
       : Math.max(0, -Math.min(joint.z, wrist.z, end.z));
-    const valid = clearance < RIG.reachTolerance && error < RIG.reachTolerance && baseAngle <= chain.baseLimit + 1e-8;
+    const valid = clearance < RIG.reachTolerance && error < RIG.reachTolerance && baseAngle <= chain.baseLimit + 1e-8
+      && actualFlex >= chain.minFlex - 1e-8 && actualFlex <= chain.maxFlex + 1e-8;
     const continuity = fromBend ? angleBetween(sub(joint, chain.anchor), fromBend) : 0;
-    const candidate = { root: chain.anchor, joint, wrist, end, reach: reach / (first + distal), flex, baseAngle: legalBase, valid, error, minReach, maxReach };
+    const candidate = { root: chain.anchor, joint, wrist, end, reach: reach / (first + second + tip), flex: actualFlex,
+      terminalAngle, baseAngle: legalBase, valid, error, minReach, maxReach };
     const cost = (valid ? penalty?.(candidate) ?? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
     if (cost < resultCost) {
       result = candidate;
@@ -134,7 +175,7 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
   const wrist = add(joint, scale(lower, second));
   const end = add(wrist, scale(lower, tip));
   return { root: chain.anchor, joint, wrist, end, reach: length(sub(end, chain.anchor)) / (first + distal),
-    flex, baseAngle: angleBetween(safeAxis, chain.rest), valid: false,
+    flex, terminalAngle: 0, baseAngle: angleBetween(safeAxis, chain.rest), valid: false,
     error: unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested)), minReach, maxReach };
 }
 

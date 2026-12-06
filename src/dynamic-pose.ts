@@ -12,6 +12,7 @@ import type { Simulation } from './simulation.ts';
 import { tracePanels } from './wall-segments.ts';
 import { sweepBody } from './body-collision.ts';
 import type { BodyCollision } from './body-collision.ts';
+import { torsoJointRanges } from './joint-ranges.ts';
 
 export function barrier(sim: Simulation, from: Vec3, to: Vec3, thickness = 0): string | undefined {
   return tracePanels(sim.wallPanels, from, to, thickness) ?? traceHoldPath(sim.holdVolumes, from, to)?.holdId;
@@ -50,6 +51,10 @@ export function stepDynamicPose(sim: Simulation, advance: Vec3, pitch: number, l
   const fixed = sim.anchors();
   if (preserve && !fixed[preserve]) fixed[preserve] = sim.rig.limbs[preserve].end;
   const out = sim.panelAt(sim.pose.pelvis)?.normal ?? v(0,0,1);
+  const limits = torsoJointRanges(sim.abilities.Flexibility, true);
+  const baseline = torsoJointRanges(60, true);
+  const extraLean = limits.lean - baseline.lean;
+  const extraPitch = limits.pitchMax - baseline.pitchMax;
   const maxGlide = .006 + length(advance) * .68;
   let fault: BodyCollision | undefined;
   const blocked = (hit: BodyCollision) => { fault ??= hit; };
@@ -58,10 +63,10 @@ export function stepDynamicPose(sim: Simulation, advance: Vec3, pitch: number, l
   for (const { fraction, glide } of variants) {
     const sideways = Math.min(glide, maxGlide);
     const pelvis = add(add(sim.pose.pelvis, scale(advance, fraction)), scale(fault?.normal ?? out, sideways));
-    const pose: Pose = { ...sim.pose, pelvis, lean: clamp(sim.pose.lean + lean * fraction, -.8, .8),
-      pitch: clamp(sim.pose.pitch + pitch * fraction, -.9, 1.08),
-      turn: clamp((sim.pose.turn ?? 0) + turn * fraction, -rad(35), rad(35)) };
-    if (pelvis.y < .14 || pelvis.y > sim.wall.bounds.maxY + 2.1) continue;
+    const pose: Pose = { ...sim.pose, pelvis, lean: clamp(sim.pose.lean + lean * fraction, -.8 - extraLean, .8 + extraLean),
+      pitch: clamp(sim.pose.pitch + pitch * fraction, -.9 - extraPitch, 1.08 + extraPitch),
+      turn: clamp((sim.pose.turn ?? 0) + turn * fraction, -limits.turn, limits.turn) };
+    if (pelvis.y < (Object.keys(fixed).length ? .14 : -.02) || pelvis.y > sim.wall.bounds.maxY + 2.1) continue;
     const anchors: Targets = { ...fixed };
     const released: Limb[] = [];
     if (prune && fraction) for (const id of LIMBS) {
@@ -90,7 +95,7 @@ export function stepDynamicPose(sim: Simulation, advance: Vec3, pitch: number, l
       });
       let result = dynamicPose(sim, pose, anchors, aims, {}, blocked);
       if (!result && fault?.part === 'head') for (const bend of [-5, 5]) {
-        result = dynamicPose(sim, { ...pose, headPitch: clamp((pose.headPitch ?? 0) + rad(bend), -rad(36), rad(36)) }, anchors, aims, {}, blocked);
+        result = dynamicPose(sim, { ...pose, headPitch: clamp((pose.headPitch ?? 0) + rad(bend), -limits.neck, limits.neck) }, anchors, aims, {}, blocked);
         if (result) break;
       }
       if (result) {

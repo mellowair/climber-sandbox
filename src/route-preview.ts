@@ -269,7 +269,7 @@ export class RoutePreview3D {
       this.padSeams = undefined;
     }
     if (panels.length) {
-      const { minX, maxX, minZ, maxZ, height } = routePad(panels[0]);
+      const { minX, maxX, minZ, maxZ, height } = routePad(panels[0], this.route.landingZone);
       this.pad = new Mesh(new BoxGeometry(maxX - minX, height, maxZ - minZ),
         new MeshStandardMaterial({ color: GYM_COLORS.pad, roughness: .98 }));
       this.pad.receiveShadow = true;
@@ -330,7 +330,7 @@ export class RoutePreview3D {
     const offset = new Vector3(...directions[view]).normalize();
     const points = routeVertices(this.panels, this.volumes, this.route).map((p) => space(p).applyQuaternion(this.wall.quaternion));
     if (this.panels.length) {
-      const pad = routePad(this.panels[0]);
+      const pad = routePad(this.panels[0], this.route.landingZone);
       for (const x of [pad.minX, pad.maxX]) for (const z of [pad.minZ, pad.maxZ]) points.push(space(v(x, pad.height, z)));
       if (view === 'oblique') {
         const { minX, maxX, maxY } = this.route.bounds;

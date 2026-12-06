@@ -13,7 +13,8 @@ export type AssistMode = 'DirectMove' | 'ChargedStaticMove';
 export const SNAP = {
   stabilityRadii: [.02, .05, .08], bestRatio: .33, bestHigh: .46, chargedScale: .68, speedReference: 1.35, swingLimit: .94,
   retention: 1.24, backwardsLimit: -.24, stepInterval: 1 / 15, maxChecks: 12,
-  autoStability: .45, autoDwell: .10, autoImprovement: .045,
+  autoStability: .45, autoDwell: .10, autoImprovement: .045, maximumControl: 150,
+  nearHand: { lateral: .035, depth: .065 },
 };
 export type AssistReading = {
   mode: AssistMode; limb: Limb; origin: Vec3; stability: number; radius: number; bestRadius: number;
@@ -22,6 +23,7 @@ export type AssistReading = {
   kind: 'manual' | 'region' | 'best' | null;
   targetHold: string | null; identificationRadius: number; depthRadius: number;
   lateralCorrection: number; depthCorrection: number; candidateOptions: AssistCandidate[];
+  search?: { eligibleHolds: number; broadHits: number; sampledHolds: number; checks: number; budgetExhausted: boolean };
   trigger?: '稳定自动接触' | '稳定微调' | '摇杆回中';
 };
 type AssistCandidate = { holdId: string; point: Vec3; alignment: number; lateral: number; depth: number;
@@ -48,7 +50,7 @@ export function snapRadii(stability: number, ability: number, speed: number, mod
   const s = clamp01(finite(stability));
   const [low, middle, high] = SNAP.stabilityRadii;
   const base = s < .5 ? low + (middle - low) * s * 2 : middle + (high - middle) * (s - .5) * 2;
-  const normal = base * (.7 + .5 * clamp(finite(ability), 0, 100) / 100)
+  const normal = base * (.7 + .5 * clamp(finite(ability), 0, SNAP.maximumControl) / 100)
     * (1 - .7 * clamp01(finite(speed) / SNAP.speedReference))
     * (mode === 'ChargedStaticMove' ? SNAP.chargedScale : 1);
   return { radius: normal, bestRadius: normal * (SNAP.bestRatio + (SNAP.bestHigh - SNAP.bestRatio) * s ** 2) };
@@ -122,6 +124,8 @@ export function snapContact(request: Request): AssistReading {
     correction: 0, applied: 0, before: null, after: null, kind: null, targetHold: null, candidateOptions: [],
     baseRadius: radii.radius, baseBestRadius: baseBest,
     identificationRadius: radii.radius, depthRadius: radii.radius, lateralCorrection: 0, depthCorrection: 0 };
+  const search = request.intentPoint ? { eligibleHolds: 0, broadHits: 0, sampledHolds: 0, checks: 0, budgetExhausted: false } : undefined;
+  if (search) read.search = search;
   if (!finitePoint(origin)) return read;
   const aim = request.intentPoint && finitePoint(request.intentPoint) ? request.intentPoint : origin;
   const heading = unit(finitePoint(request.direction) ? request.direction : v(), v());
@@ -134,6 +138,7 @@ export function snapContact(request: Request): AssistReading {
   const groups: { volume: HoldVolume; envelope: Envelope; entries: Entry[]; score: number }[] = [];
   for (const volume of volumes) {
     if (!allowed(volume)) continue;
+    if (search) search.eligibleHolds++;
     const { hold } = volume;
     const envelope = assistEnvelope(volume, limb, radii.radius, baseBest, mode);
     const retained = volume.id === retain ? SNAP.retention : 1;
@@ -143,6 +148,7 @@ export function snapContact(request: Request): AssistReading {
     const normal = volume.panel?.normal ?? v(0, 0, 1);
     const exact = manual?.hold.id === volume.id ? manual : null;
     if (!exact && (!identificationLimit || !nearby(volume, origin, Math.hypot(identificationLimit, depthLimit)))) continue;
+    if (search) search.broadHits++;
     const entries: Entry[] = [];
     const local = localPoint(hold, toLocal(volume, aim));
     const from = localPoint(hold, toLocal(volume, origin));
@@ -205,6 +211,7 @@ export function snapContact(request: Request): AssistReading {
   }
 
   groups.sort((a, b) => a.score - b.score);
+  if (search) search.sampledHolds = groups.length;
   const priority = request.priority ?? (() => 0);
   let checks = 0;
   const option = (entry: Entry, stage: AssistCandidate['stage']): AssistCandidate => ({
@@ -230,7 +237,12 @@ export function snapContact(request: Request): AssistReading {
     });
     const budget = Math.max(1, SNAP.maxChecks - checks - (index < groups.length - 1 ? 3 : 0));
     for (const entry of ranked.slice(0, budget)) {
-      if (checks++ >= SNAP.maxChecks) return read;
+      if (checks >= SNAP.maxChecks) {
+        if (search) search.budgetExhausted = true;
+        return read;
+      }
+      checks++;
+      if (search) search.checks = checks;
       if (!accepts(entry.sample)) {
         read.candidateOptions.push(option(entry, 'path'));
         continue;
@@ -245,5 +257,6 @@ export function snapContact(request: Request): AssistReading {
       read.candidateOptions.push(...(distinct.length ? distinct : entries).slice(0, 3).map((entry) => option(entry, 'position')));
     }
   }
+  if (search && checks >= SNAP.maxChecks) search.budgetExhausted = true;
   return read;
 }

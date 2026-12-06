@@ -59,9 +59,11 @@ export function supportCone(id: Limb, contact: Contact): SupportCone {
     rays = pressureRays(cone(normal, friction, 8), contact.volumeSurface ? surface : wall);
   } else {
     const sloper = mode === 'sloper';
+    const narrowPocket = contact.placement?.footprint.mode === 'pocket' && contact.placement.fingers;
+    const spread = narrowPocket ? .75 + .25 * narrowPocket / 4 : 1;
     const inward = -dot(preferred, surface);
     const axis = sloper ? unit(add(preferred, scale(surface, -.20))) : unit(add(preferred, scale(surface, inward < .3 ? -.44 : 0)));
-    rays = cone(axis, (options?.spread ?? defaults.spread) * (.84 + friction * .21), 8);
+    rays = cone(axis, (options?.spread ?? defaults.spread * spread) * (.84 + friction * .21), 8);
     if (!sloper) {
       rays.push(preferred, scale(surface, -1));
       if (hold.palmPush) rays.push(...pressureRays(cone(surface, friction, 4), wall));

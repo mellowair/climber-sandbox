@@ -2,6 +2,7 @@ import type { Vec2, Vec3 } from './math.ts';
 import type { FollowSettings } from './camera.ts';
 import type { WallView } from './wall-projection.ts';
 import type { LimbEnergy } from './energy.ts';
+import type { GrowthAttribute } from './growth.ts';
 
 export const LIMBS = ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const;
 export type Limb = typeof LIMBS[number];
@@ -14,7 +15,9 @@ export const side = (limb: Limb) => limb === 'leftHand' || limb === 'leftFoot' ?
 
 export const ABILITIES = ['Strength', 'Grip', 'Power', 'Core', 'Flexibility', 'Balance', 'Coordination', 'Endurance', 'Recovery'] as const;
 export type Ability = typeof ABILITIES[number];
-export type Abilities = Record<Ability, number>;
+export type Abilities = Record<Ability, number> & Partial<Record<Exclude<GrowthAttribute, Ability>, number>> & {
+  jointFlexibility?: LimbMap<number>;
+};
 
 export type Body = {
   heightCm: number;
@@ -43,15 +46,17 @@ export type Body = {
 
 export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Macro' | 'Volume';
 export type ContactStyle = 'jug' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'edge' | 'toe' | 'sideEdge' | 'sole' | 'palm';
+export type GripMode = 'palm' | 'openHand' | 'fourFinger' | 'threeFinger' | 'twoFinger' | 'oneFinger' | 'crimp' | 'pinch' | 'pocket' | 'sloper';
 export type ContactFitGeometry = {
   openingWidth?: number; openingDepth?: number; edgeWidth?: number; edgeDepth?: number;
   pinchWidth?: number; curvature?: number; treadWidth?: number; treadDepth?: number;
+  maxFingers?: 1 | 2 | 3 | 4;
 };
 export type ContactRegion = { center: Vec2; radius: Vec2; shape: 'ellipse' | 'hold' };
 export type ContactFootprint = { x: number; y: number; depth: number; angle: number; mode: ContactStyle };
 export type FootContactMode = 'FullContact' | 'PartialContact' | 'BraceContact' | 'WallSmear' | 'FreeLimb';
 export type ContactPlacement = { footprint: ContactFootprint; physicalFootprint?: ContactFootprint; fit: number; coverage?: number;
-  footMode?: FootContactMode; fingers?: number; engagement?: number; reason?: 'region' | 'geometry' };
+  footMode?: FootContactMode; gripMode?: GripMode; fingers?: number; engagement?: number; reason?: 'region' | 'geometry' };
 export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook' | 'toeHook';
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
 export type GripArea = { center: Vec2; radius: Vec2 };
@@ -150,6 +155,7 @@ export type WallSegment = {
   collision?: 'solidPanel';
   routeRules?: RouteLocalRules;
 };
+export type LandingZone = { minX: number; maxX: number; minZ: number; maxZ: number; height: number };
 export type RouteData = {
   label: string;
   id?: string;
@@ -171,6 +177,8 @@ export type RouteData = {
   bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ?: number; maxZ?: number };
   segments?: readonly WallSegment[];
   holds: readonly Hold[];
+  startSpawnPosition?: Vec3;
+  landingZone?: LandingZone;
   initialPose: Pose;
   initialContacts: LimbMap<{ holdId: string; local: Vec2 }>;
   finishHoldIds: readonly string[];

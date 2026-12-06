@@ -4,13 +4,14 @@ import type { LimbLoad, LoadSnapshot, Support, Wrench } from './loads.ts';
 import { add, angleBetween, clamp, clamp01, cross, deg, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
-import type { Body, Limb, LimbMap, LimbState } from './model.ts';
+import type { Body, Contact, Limb, LimbMap, LimbState } from './model.ts';
 import type { Skeleton } from './rig.ts';
 import { forceQuality, HOLD_SUPPORT, supportCone } from './support-cone.ts';
 import type { SupportCone } from './support-cone.ts';
-import { ABILITY_CURVE, abilityScale } from './support-profile.ts';
+import { ABILITY_CURVE, abilityScale, readAbility } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
 import { contactPressure, footSupportFactor } from './foot-support.ts';
+import { performanceRating } from './growth.ts';
 
 export const SUPPORT = {
   hardLimit: STABILITY.hardLimit, vectors: { residualForce: .20, residualMoment: .29 }, iterations: 74, capacityPenalty: .16,
@@ -56,15 +57,30 @@ export function postureEffort(rig: Skeleton, id: Limb, attached: boolean, coordi
   const horizontal = Math.min(1, Math.hypot(chain.end.x - chain.root.x, chain.end.z - chain.root.z) / chain.maxReach);
   const againstGravity = clamp01((chain.end.y - chain.root.y) / chain.maxReach);
   const lock = hand ? clamp01((chain.flex - rad(22)) / rad(100)) : folded * .75;
-  const motionCost = mix(1.18, .82, coordination / 100);
+  const motionCost = mix(1.18, .82, performanceRating(coordination, 'Coordination') / 100);
   const posture = attached ? 18 * lock + 8 * extension + (hand ? 0 : 16 * high)
     : 26 * horizontal + 28 * againstGravity + 15 * crossed + 9 * extension * Math.max(horizontal, againstGravity);
   const muscle = posture * motionCost * weightKg / LOAD.baseWeight;
   return { muscle, jointFactor };
 }
 
-export function strengthCapacity(id: Limb, profile: AbilityProfile): number {
-  return abilityScale(profile.limbs[id].Strength) * (isHand(id) ? ABILITY_CURVE.handStrength : ABILITY_CURVE.legStrength);
+export function strengthCapacity(id: Limb, profile: AbilityProfile, contact?: Contact): number {
+  const attribute = isHand(id) ? 'Strength' : 'LegStrength';
+  return abilityScale(readAbility(profile, attribute, { limb: id, action: 'support', holdType: contact?.hold.type,
+    gripMode: contact?.placement?.gripMode }), attribute)
+    * (isHand(id) ? ABILITY_CURVE.handStrength : ABILITY_CURVE.legStrength);
+}
+
+function gripBase(id: Limb, profile: AbilityProfile, contact?: Contact): number {
+  const context = { limb: id, action: 'support' as const, holdType: contact?.hold.type, gripMode: contact?.placement?.gripMode };
+  const style = contact?.placement?.footprint.mode ?? contact?.style;
+  const type = contact?.hold.type;
+  const fingerShare = style === 'pocket' || style === 'crimp' || style === 'edge'
+    || type === 'Pocket' || type === 'Crimp' || type === 'Edge' || contact?.placement?.engagement !== undefined ? 1
+    : style === 'pinch' || type === 'Pinch' ? .25 : 0;
+  const fingers = abilityScale(readAbility(profile, 'FingerStrength', context), 'FingerStrength');
+  const grip = abilityScale(readAbility(profile, 'GripStrength', context), 'GripStrength');
+  return mix(grip, fingers, fingerShare) * ABILITY_CURVE.handGrip;
 }
 
 export function evaluateSupport(frame: Frame): SupportSnapshot {
@@ -72,7 +88,6 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
   const gravity = worldGravity(body.weightKg);
   const radius = body.heightCm / 100 * LOAD.referenceLengthScale;
   const bases = limbMap((id) => {
-    const properties = profile.limbs[id];
     const hand = isHand(id);
     const anchor = contacts.find(({ limb }) => limb === id);
     const contact = anchor?.contact;
@@ -81,9 +96,9 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     const defaults = hold && HOLD_SUPPORT[hold.type];
     const holdQuality = hold ? (contact.volumeSurface?.quality ?? (hand ? hold.grip ?? defaults!.grip : hold.step ?? defaults!.foot)) : 0;
     const fatigueFactor = clamp01(frame.fatigue[id]);
-    const baseStrength = strengthCapacity(id, profile);
-    const baseGrip = hand ? abilityScale(properties.Grip ?? ABILITY_CURVE.neutral) * ABILITY_CURVE.handGrip : baseStrength;
-    const posture = postureEffort(rig, id, !!contact, profile.body.Coordination, body.weightKg);
+    const baseStrength = strengthCapacity(id, profile, contact);
+    const baseGrip = hand ? gripBase(id, profile, contact) : baseStrength;
+    const posture = postureEffort(rig, id, !!contact, readAbility(profile, 'Coordination', { limb: id, action: 'support' }), body.weightKg);
     const { jointFactor } = posture;
     const muscle = posture.muscle + (contact ? frame.brakingEffort?.[id] ?? 0 : 0);
     const quality = contact?.quality ?? 0;
@@ -136,7 +151,7 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     * limbs[limb].demand, 0) / radius;
   const free = LIMBS.reduce((sum, id) => sum + (bases[id].contact ? 0 : bases[id].muscle), 0);
   const demand = leverage * SUPPORT.coreLever + clearance * SUPPORT.coreClearance + free * SUPPORT.coreFree;
-  const capacity = ABILITY_CURVE.core * abilityScale(profile.body.Core);
+  const capacity = ABILITY_CURVE.core * abilityScale(readAbility(profile, 'Core', { action: 'support' }), 'Core');
   const core = { demand, capacity, ratio: safeLoadRatio(demand, capacity) };
   const stability = contacts.length ? clamp01(1 - wrench.normalizedForce - wrench.normalizedMoment
     - Math.max(0, core.ratio - 1, ...contacts.map(({ limb }) => limbs[limb].ratio - 1))) : 0;
@@ -186,8 +201,9 @@ export function supportDrive(contacts: readonly Support[], profile: AbilityProfi
     if (!rays.length) continue;
     // The operating limb can preload its original contact before release.
     const factor = limb === acting ? ext.acting * (.75 + .25 * alignment) : ext.lateral + ext.leverage * alignment;
-    const power = limb === acting ? 1 : Math.sqrt(abilityScale(profile.limbs[limb].Power));
-    const powerLeg = hand ? 1 : Math.sqrt(abilityScale(profile.limbs[limb].Strength))
+    const context = { limb, action: 'dyno' as const, holdType: contact.hold.type, gripMode: contact.placement?.gripMode };
+    const power = limb === acting ? 1 : Math.sqrt(abilityScale(readAbility(profile, 'Power', context), 'Power'));
+    const powerLeg = hand ? 1 : Math.sqrt(abilityScale(readAbility(profile, 'LegStrength', context), 'LegStrength'))
       * (1 - .24 * clamp01((chain.reach - .87) / .13));
     const contribution = power * powerLeg * strength * clamp01(quality) * factor
       * (contact.auxiliary || contact.volumeSurface ? alignment : 1);

@@ -2,6 +2,7 @@ import { finitePoint, rad, v } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { AuthoredRoute, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
 import { GYM_ROUTE } from './test-wall.ts';
+import { validAbilityValue } from './growth.ts';
 
 export type { AuthoredRoute, RouteLocalRules, RouteMilestone, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
 
@@ -49,8 +50,8 @@ function invalidRules(rules?: RouteRuleOverrides): string[] {
     timeLimitSeconds, matchWindowMultiplier, slowMotion } = rules;
   const bad: string[] = [];
   if (minimumContactQuality && Object.values(minimumContactQuality).some((value) => !inRange(value, 0, 1))) bad.push('minimumContactQuality');
-  if (minimumStrength !== undefined && !inRange(minimumStrength, 0, 100)) bad.push('minimumStrength');
-  if (minimumCore !== undefined && !inRange(minimumCore, 0, 100)) bad.push('minimumCore');
+  if (minimumStrength !== undefined && !validAbilityValue(minimumStrength)) bad.push('minimumStrength');
+  if (minimumCore !== undefined && !validAbilityValue(minimumCore)) bad.push('minimumCore');
   if (allowDyno !== undefined && typeof allowDyno !== 'boolean') bad.push('allowDyno');
   if (minimumDynos !== undefined && (!Number.isSafeInteger(minimumDynos) || minimumDynos < 0)) bad.push('minimumDynos');
   if (staminaCostMultiplier !== undefined && !inRange(staminaCostMultiplier, .1, 5)) bad.push('staminaCostMultiplier');
@@ -63,6 +64,12 @@ function invalidRules(rules?: RouteRuleOverrides): string[] {
 /** Structural checks for authored routes. Simulation still verifies the actual start and contacts. */
 export function validateRoute(route: AuthoredRoute): string[] {
   const errors: string[] = [];
+  const spawn = route.startSpawnPosition;
+  if (spawn && !finitePoint(spawn)) errors.push('Invalid start spawn');
+  const zone = route.landingZone;
+  if (zone && (![zone.minX, zone.maxX, zone.minZ, zone.maxZ, zone.height].every(Number.isFinite)
+    || zone.minX >= zone.maxX || zone.minZ >= zone.maxZ || zone.height < 0))
+    errors.push('Invalid landing zone');
   if (!validId(route.id)) errors.push('Invalid route id');
   if (![route.name, route.label, route.difficulty, route.description].every((value) => value.trim())) errors.push('Missing route display text');
   if (!Object.hasOwn(ROUTE_STYLES, route.style)) errors.push('Unknown route style');
@@ -168,6 +175,9 @@ const hallHolds = GYM_ROUTE.holds.map((hold) => {
   return hold;
 });
 
+const hallSpawn = v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(startSlope),
+  GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope));
+const padFront = (hallPanels[0].origin?.z ?? 0) + .08;
 export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   ...GYM_ROUTE,
   id: 'folded', name: '折角', difficulty: '进阶', style: 'Mixed', status: 'available',
@@ -175,8 +185,9 @@ export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   bounds: { minX: -hallWidth / 2, maxX: hallWidth / 2, minY: 0, maxY: hallHeight + .18 },
   segments: hallPanels,
   holds: hallHolds,
-  initialPose: { ...GYM_ROUTE.initialPose, pelvis: v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(startSlope),
-    GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope)) },
+  startSpawnPosition: hallSpawn,
+  landingZone: { minX: -hallWidth / 2 - .12, maxX: hallWidth / 2 + .12, minZ: padFront, maxZ: padFront + hallWidth * .41, height: .07 },
+  initialPose: { ...GYM_ROUTE.initialPose, pelvis: hallSpawn },
   camera: { ...GYM_ROUTE.camera, subjectFraction: .325, lowerBias: .125, targetRange: 2.0, zoomFactor: 1 },
   startHoldIds: ['F01', 'F02', 'J01', 'J02'],
   routeHoldIds: ['F01', 'F02', 'J01', 'J02', 'V01', 'E01', 'M01', 'P02', 'S02', 'R03'],

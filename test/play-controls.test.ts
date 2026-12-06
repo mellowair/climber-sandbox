@@ -14,6 +14,8 @@ import { holdVolume, traceHoldPath } from '../src/route-geometry.ts';
 import { trainingLab } from '../src/training-lab.ts';
 import { WallProjection } from '../src/wall-projection.ts';
 import { POSE_STAGE } from '../src/config.ts';
+import { TEST_WALL } from '../src/test-wall.ts';
+import { contactQualityGrade } from '../src/contact-feedback.ts';
 
 const boot = () => {
   const sim = new Simulation(CONTACT_LAB);
@@ -91,6 +93,60 @@ test('a vertical small foot catches with the stick held on an offset aim', () =>
   const result = continuousSurfaceApproach('technique', 'leftFoot', 'T01', .045, .045);
   assert.ok(result.tick < 36);
   assert.notEqual(result.contact.auxiliary, 'BraceContact');
+});
+
+test('left hand takes the original P01 Pinch on a legal vertical-wall stance with the joystick still held', () => {
+  const sim = new Simulation({ ...TEST_WALL, finishHoldIds: [],
+    segments: [{ id: 'test-wall', label: '0°', width: 2.84, length: 2.58, angle: 0, thickness: .16, origin: v() }],
+    initialPose: { pelvis: v(.58, 1.12, .32), lean: 0, pitch: 0 },
+    initialContacts: { leftHand: { holdId: 'J03', local: v(.08, .012) }, rightHand: { holdId: 'J02', local: v() },
+      leftFoot: { holdId: 'F02', local: v() }, rightFoot: { holdId: 'F04', local: v() } } });
+  const volume = sim.holdVolumes.find(({ id }) => id === 'P01')!;
+  const target = panelContact(volume, wallPoint(volume.hold, v(-.013, .022)), 'leftHand')!;
+  const controls = new PlayControls(sim);
+  const pins = sim.anchors('leftHand');
+  controls.select('leftHand');
+  for (let i = 0; i < 75 && sim.limbs.leftHand.contact?.hold.id !== 'P01'; i++) {
+    const { end } = sim.rig.limbs.leftHand;
+    const delta = v(target.point.x - end.x, target.point.y - end.y);
+    simulate(sim, controls, 1, scale(unit(delta), Math.min(1, Math.max(.32, length(delta) * 5))));
+  }
+  assert.equal(sim.staticLimb, 'leftHand');
+  assert.equal(sim.limbs.leftHand.contact!.hold.id, 'P01');
+  assert.deepEqual(sim.anchors('leftHand'), pins);
+  assert.ok(distance(sim.directContactTrace!.finalTip!, sim.limbs.leftHand.contact!.point) < 1e-6);
+});
+
+test('ordinary and quality-rated right-hand grabs all use the same live static commit', () => {
+  for (const [limit, expected] of [[.84, null], [.925, 'Good'], [1, 'Perfect']] as const) {
+    const route = { ...CONTACT_LAB, holds: CONTACT_LAB.holds.map((hold) => hold.id !== 'T02' ? hold : {
+      ...hold, contactPatches: { foot: [], hand: hold.contactPatches!.hand.map((patch) => ({
+        ...patch, optimal: limit === 1 ? [{ center: patch.center, radius: patch.radius }]
+          : [{ center: v(-.12, 0), radius: v(.01, .014) }],
+        falloff: { distance: .05, scale: 0, exponent: 2, minimum: .75 },
+        weak: limit < 1 ? [{ center: patch.center, radius: patch.radius, maximum: limit }] : undefined,
+      })) },
+    }) };
+    const sim = new Simulation(route);
+    const hand = 'rightHand';
+    const target = sample(sim, hand, 'T02', .025);
+    const controls = new PlayControls(sim);
+    controls.select(hand);
+    const events: string[] = [];
+    sim.events.subscribe(({ type, limb, holdId }) => { if (limb === hand && holdId === 'T02') events.push(type); });
+    for (let i = 0; i < 60 && sim.limbs[hand].contact?.hold.id !== 'T02'; i++) {
+      const end = sim.inputPanel(hand)!.local(sim.rig.limbs[hand].end);
+      const dest = sim.inputPanel(hand)!.local(target.point);
+      const delta = v(dest.x - end.x, dest.y - end.y);
+      simulate(sim, controls, 1, scale(unit(delta), Math.min(.88, Math.max(.25, length(delta) * 8))));
+    }
+    const contact = sim.limbs[hand].contact!;
+    assert.equal(contact.hold.id, 'T02', sim.notice.text);
+    assert.equal(contactQualityGrade(contact.quality), expected);
+    assert.deepEqual(events, expected ? ['grip', 'Contact' + expected] : ['grip']);
+    assert.equal(sim.staticLimb, hand);
+    assert.ok(distance(contact.point, sim.rig.limbs[hand].end) < 1e-6);
+  }
 });
 
 function continuousSurfaceApproach(lab: string, limb: Limb, holdId: string, x: number, y: number) {

@@ -2,6 +2,7 @@ import { ENERGY } from './config.ts';
 import { clamp, clamp01, mix } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Limb, LimbMap } from './model.ts';
+import { growthFraction, GROWTH_CURVES } from './growth.ts';
 
 export type LimbEnergy = {
   stamina: number; maxStamina: number; accumulatedFatigue: number; fatigueMultiplier: number;
@@ -28,10 +29,13 @@ export function loadRate(limb: Limb, ratio: number): number {
 
 export function staminaRate(limb: Limb, ratio: number, endurance: number, recovery: number): number {
   const rate = loadRate(limb, ratio);
-  return rate * (rate < 0 ? 1.4 - clamp(endurance, 0, 100) / 150 : recoveryFactor(recovery));
+  return rate * (rate < 0 ? (1.4 - clamp(endurance, 0, 100) / 150) / (1 + GROWTH_CURVES.Endurance.gain * growthFraction(endurance, 'Endurance'))
+    : recoveryFactor(recovery));
 }
 
-export const recoveryFactor = (value: number): number => .4 + clamp(value, 0, 100) / 100;
+export const recoveryFactor = (value: number): number => .4 + clamp(value, 0, 100) / 100 + GROWTH_CURVES.Recovery.gain * growthFraction(value, 'Recovery');
+export const fatigueAccumulation = (value: number): number => 1 / (1 + (clamp(value, 0, 100) - 60) / 200
+  + growthFraction(value, 'FatigueResistance') * GROWTH_CURVES.FatigueResistance.gain);
 
 export function fatigueMultiplier(stamina: number): number {
   const points = ENERGY.ability;
@@ -60,11 +64,11 @@ export function configureEnergy(state: LimbEnergy, stamina: number, fatigue: num
 }
 
 // Fatigue accrues from paid effort only. A new ceiling can truncate remaining stamina for free.
-export function spend(state: LimbEnergy, amount: number): number {
+export function spend(state: LimbEnergy, amount: number, accumulation = 1): number {
   if (!Number.isFinite(amount)) return 0;
   const paid = clamp(amount, 0, state.stamina);
   configureEnergy(state, state.stamina - (amount < 0 ? amount : paid),
-    state.accumulatedFatigue + paid * ENERGY.fatigueConversion);
+    state.accumulatedFatigue + paid * ENERGY.fatigueConversion * accumulation);
   return paid;
 }
 
@@ -99,7 +103,8 @@ export class ChallengeSession {
       const state = limbs[id];
       const rate = ENERGY.groundRecovery[isHand(id) ? 'hand' : 'foot'] * recoveryFactor(recovery[id]);
       const before = state.stamina;
-      configureEnergy(state, before + rate * dt, state.accumulatedFatigue - ENERGY.groundFatigueRecovery * dt);
+      configureEnergy(state, before + rate * dt, state.accumulatedFatigue - ENERGY.groundFatigueRecovery * dt
+        * (1 + growthFraction(recovery[id], 'Recovery') * GROWTH_CURVES.Recovery.gain));
       state.staminaChangeRate = (state.stamina - before) / dt;
     }
   }
@@ -123,12 +128,12 @@ export class ActionEnergy {
   limb(kind: ActionEnergyCost, id: Limb, points: number, multiplier = this.multiplier): void {
     this.add(kind, points, { [id]: 1 }, multiplier);
   }
-  flush(limbs: LimbMap<LimbEnergy>): boolean {
+  flush(limbs: LimbMap<LimbEnergy>, accumulation?: (limb: Limb) => number): boolean {
     if (!this.pending.length) return false;
     for (const action of this.pending) {
       const paid = limbMap((id) => {
         const amount = Math.min(limbs[id].stamina, action.points * action.shares[id]);
-        if (amount > 0) this.totalSpent += spend(limbs[id], amount);
+        if (amount > 0) this.totalSpent += spend(limbs[id], amount, accumulation?.(id));
         return amount;
       });
       this.last = { ...action, paid };

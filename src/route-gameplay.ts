@@ -19,6 +19,7 @@ export class RouteGameplay {
   private attempt: AttemptRecord | null = null;
   private falling: Fall | null = null;
   private presentation = 0;
+  spawnVersion = 0;
   readonly sim: Simulation;
   readonly route: AuthoredRoute;
   private readonly history: RouteHistory;
@@ -89,7 +90,9 @@ export class RouteGameplay {
       case 'Completed':
       case 'Failed':
         this.presentation += seconds;
-        if (this.presentation >= presentationSeconds[this.state]) this.state = 'Result';
+        if (this.presentation >= presentationSeconds[this.state]) {
+          this.state = this.state === 'Failed' && !this.sim.session.expired ? 'Retry' : 'Result';
+        }
     }
   }
 
@@ -107,6 +110,8 @@ export class RouteGameplay {
       return;
     }
     this.attempt = new AttemptRecord(this.route.id, this.history.begin(this.route.id), this.route.progress);
+    this.result = null;
+    this.spawnVersion++;
     this.observe();
     this.sim.paused = false;
     this.state = 'Climbing';
@@ -142,7 +147,7 @@ export class RouteGameplay {
     }
     if (this.state === 'Falling' && sim.phase === 'Ground') {
       sim.ceaseRouteInput();
-      this.record('Failed', this.falling?.reason);
+      this.record('Failed', sim.lastMotionFailure || this.falling?.reason);
     }
   }
 

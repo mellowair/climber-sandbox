@@ -1,17 +1,49 @@
-import { Bone, Matrix4, SkinnedMesh, Vector3 } from 'three';
+import { Bone, Matrix4, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import type { Object3D } from 'three';
 import { chainFor, frame } from './rig.ts';
-import { LIMBS } from './model.ts';
-import type { Limb } from './model.ts';
+import { LIMBS, side } from './model.ts';
+import type { Contact, Limb } from './model.ts';
 import type { Simulation } from './simulation.ts';
 import type { Vec3 } from './math.ts';
 import type { StrainFeedback } from './strain-feedback.ts';
+import { clamp, rad } from './math.ts';
+import { growthFraction, performanceRating } from './growth.ts';
+import { readAbility } from './support-profile.ts';
 
 const UP = new Vector3(0, 1, 0);
 const FRONT = new Vector3(0, 0, 1);
 const RIGHT = new Vector3(1, 0, 0);
 const point = ({ x, y, z }: Vec3) => new Vector3(x, y, z);
 const distanceFloor = .00001;
+const rollLimits = { hand: 138, foot: 123, degreesPerSecond: 320 };
+
+function projectedGuide(guide: Vector3, axis: Vector3, fallback = UP): Vector3 {
+  const tangent = guide.clone().addScaledVector(axis, -guide.dot(axis));
+  if (tangent.lengthSq() < 1e-8) tangent.copy(fallback).addScaledVector(axis, -fallback.dot(axis));
+  if (tangent.lengthSq() < 1e-8) tangent.copy(RIGHT).addScaledVector(axis, -RIGHT.dot(axis));
+  return tangent.normalize();
+}
+
+function rollToward(from: Vector3, to: Vector3, axis: Vector3, maximum: number, amount = 1): Vector3 {
+  const turn = Math.atan2(axis.dot(new Vector3().crossVectors(from, to)), clamp(from.dot(to), -1, 1));
+  return from.clone().applyAxisAngle(axis, clamp(turn * amount, -maximum, maximum));
+}
+
+function gripGuide(contact: Contact, hand: boolean): Vector3 | undefined {
+  const normal = contact.normal ?? contact.wallNormal;
+  if (!normal) return undefined;
+  const outward = point(normal).normalize();
+  if (hand) {
+    if (contact.style === 'pinch' && contact.surfaceRight) {
+      return outward.addScaledVector(point(contact.surfaceRight), .24).normalize();
+    }
+    return outward;
+  }
+  if (contact.volumeSurface || contact.auxiliary) return outward;
+  if (contact.supportNormal) return point(contact.supportNormal).normalize();
+  // A sole sits above the bearing face; ordinary front pads also have a tread edge.
+  return outward.addScaledVector(point(contact.wallUp ?? { x: 0, y: 1, z: 0 }), .8).normalize();
+}
 
 function axisFrame(direction: Vector3, guide: Vector3, at: Vector3, lengthScale = 1, widthScale = 1) {
   const y = direction.clone().normalize();
@@ -23,7 +55,7 @@ function axisFrame(direction: Vector3, guide: Vector3, at: Vector3, lengthScale 
 }
 
 type Segment = { name: string; inverse: Matrix4; length: number; marker: Vector3 };
-type LimbBinding = { upper: Segment; lower: Segment; terminal: Segment };
+type LimbBinding = { upper: Segment; lower: Segment; terminal: Segment; palm?: Vector3 };
 export type CharacterEffort = { feedback: StrainFeedback; gain: number; now: number };
 
 /** Maps render bones only. The simulation owns bone lengths, position, collider and support state. */
@@ -32,12 +64,15 @@ export class CharacterRig {
   private readonly bones: Bone[] = [];
   private readonly transforms = new Map<string, Matrix4>();
   private readonly chains = new Map<Limb, LimbBinding>();
+  private readonly guides = new Map<Limb, { axis: Vector3; dorsal: Vector3 }>();
+  private lastTime?: number;
   private readonly torso: { name: string; fraction: number }[];
   private readonly pelvis: Vector3;
   private readonly shoulders: Vector3;
   private readonly restTorsoLength: number;
   private readonly headCenter = new Vector3(0, 1.676, .063);
   readonly endpoints = new Map<Limb, Vector3>();
+  readonly palms = new Map<Limb, Vector3>();
 
   constructor(root: Object3D) {
     root.updateMatrixWorld(true);
@@ -67,10 +102,15 @@ export class CharacterRig {
       const terminal = (arm ? 'Hand' : 'Foot') + suffix;
       const marker = arm ? new Vector3(left ? .8246 : -.8246, 1.447, .083)
         : new Vector3(this.position(terminal).x, .013, .2592);
+      const fingers = arm ? [this.position('Index1' + suffix), this.position('Pinky1' + suffix)] : undefined;
+      const dorsal = fingers ? new Vector3().crossVectors(marker.clone().sub(this.position(terminal)),
+        fingers[0].clone().sub(fingers[1])).normalize() : UP;
+      if (arm && dorsal.dot(UP) < 0) dorsal.negate();
       this.chains.set(limb, {
         upper: this.bindSegment(upper, this.position(lower), FRONT),
         lower: this.bindSegment(lower, this.position(terminal), FRONT),
-        terminal: this.bindSegment(terminal, marker, arm ? FRONT : UP),
+        terminal: this.bindSegment(terminal, marker, dorsal),
+        palm: fingers && this.position(terminal).lerp(fingers[0].lerp(fingers[1], .5), .55),
       });
     }
     this.bones.sort((a, b) => {
@@ -104,8 +144,11 @@ export class CharacterRig {
     return { name, inverse: axisFrame(direction, guide, at).invert(), marker, length: direction.length() };
   }
 
-  sync(sim: Pick<Simulation, 'rig' | 'body' | 'abilities' | 'pose' | 'limbs'>, effort?: CharacterEffort): void {
+  sync(sim: Pick<Simulation, 'rig' | 'body' | 'abilities' | 'pose' | 'limbs' | 'time' | 'profile'>, effort?: CharacterEffort): void {
     const { rig, body } = sim;
+    if (this.lastTime !== undefined && sim.time < this.lastTime) this.guides.clear();
+    const dt = this.lastTime === undefined ? 0 : clamp(sim.time - this.lastTime, 0, .10);
+    this.lastTime = sim.time;
     const bodyFrame = frame(sim.pose, body);
     const bodyScale = body.heightCm / 175;
     // The asset faces +Z in bind pose. The climber faces into the wall.
@@ -151,16 +194,30 @@ export class CharacterRig {
       const terminal = end.clone().sub(wrist);
       // The knee and shin face into the flexion plane. Its normal points out to the side.
       const shiver = arm && effort ? Math.sin(effort.now * .055 + (limb === 'leftHand' ? 0 : 1.9)) * effort.feedback.tremor[limb] * effort.gain * .085 : 0;
-      const upperFront = arm ? bend.clone().applyAxisAngle(upper.clone().normalize(), shiver * .55) : new Vector3().crossVectors(upper, bend).normalize();
-      const lowerFront = arm ? bend.clone().applyAxisAngle(lower.clone().normalize(), shiver) : new Vector3().crossVectors(lower, bend).normalize();
-      const contact = arm ? sim.limbs[limb].contact : null;
-      const normal = contact && (contact.normal ?? contact.wallNormal);
-      // Keep the instep aligned to the shin as the foot attaches or releases.
-      const guide = normal && Math.abs(point(normal).dot(terminal.clone().normalize())) < .85 ? point(normal) : arm ? bend : lowerFront;
+      const armFront = bend.clone().multiplyScalar(-side(limb));
+      const upperFront = arm ? armFront.clone().applyAxisAngle(upper.clone().normalize(), shiver * .55) : new Vector3().crossVectors(upper, bend).normalize();
+      const lowerFront = arm ? armFront.clone().applyAxisAngle(lower.clone().normalize(), shiver) : new Vector3().crossVectors(lower, bend).normalize();
+      const axis = terminal.clone().normalize();
+      const neutral = projectedGuide(new Vector3().crossVectors(lower, bend), axis, y);
+      const contact = sim.limbs[limb].contact;
+      const face = contact && gripGuide(contact, arm);
+      const facing = face ? Math.sqrt(Math.max(0, 1 - face.dot(axis) ** 2)) : 0;
+      const influence = clamp((facing - .18) / .46, 0, 1);
+      const context = { limb, action: 'joint' as const, holdType: contact?.hold.type, gripMode: contact?.placement?.gripMode };
+      const flexibility = growthFraction(readAbility(sim.profile, 'Flexibility', context), 'Flexibility');
+      const range = rad((arm ? rollLimits.hand : rollLimits.foot) + 21 * flexibility);
+      const target = face ? rollToward(neutral, projectedGuide(face, axis), axis, range, influence) : neutral;
+      const previous = this.guides.get(limb);
+      const control = performanceRating(readAbility(sim.profile, 'Coordination', context), 'Coordination');
+      const transported = previous && previous.dorsal.clone().applyQuaternion(new Quaternion().setFromUnitVectors(previous.axis, axis));
+      const guide = transported ? rollToward(transported.normalize(), target, axis, rad(rollLimits.degreesPerSecond * (.85 + control / 400) * dt)) : target;
+      this.guides.set(limb, { axis, dorsal: guide });
       this.drive(binding.upper, root, upper, upperFront, bodyScale);
       this.drive(binding.lower, joint, lower, lowerFront, bodyScale);
       this.drive(binding.terminal, wrist, terminal, guide, arm ? body.handWidthCm / 8.6 : body.footWidthCm / 9.6);
-      this.endpoints.set(limb, binding.terminal.marker.clone().applyMatrix4(this.transforms.get(binding.terminal.name)!));
+      const matrix = this.transforms.get(binding.terminal.name)!;
+      this.endpoints.set(limb, binding.terminal.marker.clone().applyMatrix4(matrix));
+      if (binding.palm) this.palms.set(limb, binding.palm.clone().applyMatrix4(matrix));
     }
     for (const bone of this.bones) {
       const parent = bone.parent?.name ?? '';

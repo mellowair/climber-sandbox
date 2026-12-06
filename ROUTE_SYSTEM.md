@@ -12,7 +12,7 @@
 | `steep` | 大仰角 | 45° |
 | `roof` | 屋檐 | 90° |
 
-整墙宽 5.6 米，垂直高度约 4.08 米。12 个岩点中有 10 个主要岩点和 `C02`、`H01` 两个可选岩点。`J01`、`J02` 为起始手点，`F01`、`F02` 为起始脚点。`V01` 是可踩踏的 Volume，`M01` 和 `R03` 可以并手。屋檐 Jug `R03` 为结束点，默认要求双手分别抓住有效区域并连续稳定控制 1 秒。
+整墙宽 10.4 米，垂直高度约 5.07 米。12 个岩点中有 10 个主要岩点和 `C02`、`H01` 两个可选岩点。`J01`、`J02` 为起始手点，`F01`、`F02` 为起始脚点。`V01` 是可踩踏的 Volume，`M01` 和 `R03` 可以并手。屋檐 Jug `R03` 为结束点，默认要求双手分别抓住有效区域并连续稳定控制 1 秒。
 
 ## 线路配置
 
@@ -24,6 +24,7 @@
 | `segments` | 墙段 ID、尺寸、厚度、角度、世界起点、偏转、材质和实体碰撞。`after` 引用已经声明的上一段，未设置 `origin` 时沿用上一段的结束边作为起点 |
 | `holds` | 岩点 ID、墙段、形状、旋转、表面位置、摩擦、受力方向、接触区和并点容量 |
 | `initialPose`、`initialContacts`、`startHoldIds` | 初始人物姿态、每只手脚对应的岩点及岩点局部偏移、预览的起点标记 |
+| `startSpawnPosition`、`landingZone` | 返回起点的骨盆世界坐标，以及保护垫的世界 X/Z 范围和表面高度 |
 | `routeHoldIds`、`optionalHoldIds` | 主要与可选岩点。两组均可使用，场景中的其他岩点仍可显示并阻挡动作 |
 | `specialHolds`、`progress`、`top` | 特殊岩点标签、进度里程碑与结束点规则 |
 | `rules`、`segments[].routeRules`、`holdRules` | 线路默认规则覆盖及墙段、岩点局部覆盖 |
@@ -84,7 +85,9 @@ const draft = defineRoute({
 | `Climbing` | `Completed` | 实际结束点接触满足稳定控制和线路规则 |
 | `Climbing` | `Falling` | 已确定失去有效支撑，或触发线路时间上限 |
 | `Falling` | `Failed` | 继续运行已有掉落与落地过程，结束后记录失败 |
-| `Completed` 或 `Failed` | `Result` | 完成或掉落反馈后显示结算 |
+| `Completed` | `Result` | 完攀反馈后显示结算 |
+| `Failed` | `Retry` → `Ready` | 保存一次失败并显示简短反馈，随后自动回到同线路的起始姿态 |
+| `Failed` | `Result` | 比赛模式的总时限耗尽 |
 | `Result` | `Retry` → `Ready` | 重新挑战，同线路重新校验起步 |
 | `Result` | `RoutePreview` 或 `RouteSelection` | 查看线路或返回选择 |
 

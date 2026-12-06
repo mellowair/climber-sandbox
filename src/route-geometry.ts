@@ -1,6 +1,6 @@
 import { add, blend, clamp, cross, distance, dot, ease, rad, rotateZ, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
-import type { Hold, RouteData } from './model.ts';
+import type { Hold, LandingZone, RouteData } from './model.ts';
 import { LIMBS } from './model.ts';
 import type { Skeleton } from './rig.ts';
 import type { SegmentFrame } from './wall-segments.ts';
@@ -37,7 +37,8 @@ export function panelSurfaces(panel: SegmentFrame): Surface[] {
   return shell(face, back);
 }
 
-export function routePad(panel: SegmentFrame) {
+export function routePad(panel: SegmentFrame, authored?: LandingZone): LandingZone {
+  if (authored) return authored;
   const half = panel.segment.width / 2 + .12;
   const front = panel.origin.z + .08;
   const back = front + Math.max(2.1, panel.segment.width * .41);

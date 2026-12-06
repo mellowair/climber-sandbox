@@ -165,7 +165,7 @@
       </div>
       <details class="force-details">
         <summary>四肢关节与误差</summary>
-        <div class="force-scroll" tabindex="0" aria-label="姿态明细，可横向滚动"><table><thead><tr><th>肢体</th><th>状态 / 岩点</th><th>目标 XYZ</th><th>实际末端 XYZ</th><th>肩髋 XYZ</th><th>肘膝 XYZ</th><th>腕踝 XYZ</th><th>分段骨长 · m</th><th>伸展 / 可达</th><th>肩髋 / 肘膝</th><th>接触误差 · m</th></tr></thead><tbody id="force-rows"></tbody></table></div>
+        <div class="force-scroll" tabindex="0" aria-label="姿态明细，可横向滚动"><table><thead><tr><th>肢体</th><th>状态 / 岩点</th><th>目标 XYZ</th><th>实际末端 XYZ</th><th>肩髋 XYZ</th><th>肘膝 XYZ</th><th>腕踝 XYZ</th><th>分段骨长 · m</th><th>伸展 / 可达</th><th>肩髋 / 肘膝 / 腕踝</th><th>接触误差 · m</th></tr></thead><tbody id="force-rows"></tbody></table></div>
       </details>
     </section>
 
@@ -223,6 +223,8 @@
           <label class="check"><input id="draw-contact-areas" type="checkbox">显示合法及最佳接触区</label>
           <label class="check"><input id="draw-contact-endpoints" type="checkbox">显示肩髋、视觉末端及接触锚点</label>
           <label class="check"><input id="draw-colliders" type="checkbox">显示人物全身碰撞体</label>
+          <label class="check"><input id="draw-rock-solids" type="checkbox">显示墙体及岩点碰撞几何</label>
+          <label class="check"><input id="draw-support-forces" type="checkbox">显示接触受力及负荷</label>
           <label class="check"><input id="draw-avoidance" type="checkbox">显示自动绕行路径</label>
           <label class="check"><input id="draw-pointers" type="checkbox">攀爬时显示触控指针</label></div>
         <div id="assist-metrics" class="physics-metrics"></div>
