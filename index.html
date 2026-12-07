@@ -220,7 +220,8 @@
       <details class="profile">
         <summary>操作与辅助吸附</summary>
         <div class="form-actions"><label class="check"><input id="draw-assist" type="checkbox">显示辅助识别区及修正</label>
-          <label class="check"><input id="draw-contact-areas" type="checkbox">显示合法及最佳接触区</label>
+          <label class="check"><input id="draw-contact-areas" type="checkbox">显示合法接触区</label>
+          <label class="check"><input id="draw-optimal-areas" type="checkbox">显示最佳接触区</label>
           <label class="check"><input id="draw-contact-endpoints" type="checkbox">显示肩髋、视觉末端及接触锚点</label>
           <label class="check"><input id="draw-colliders" type="checkbox">显示人物全身碰撞体</label>
           <label class="check"><input id="draw-rock-solids" type="checkbox">显示墙体及岩点碰撞几何</label>
@@ -243,6 +244,7 @@
       <details class="profile">
         <summary>可达等级与姿态存档</summary>
         <p id="reach-levels" class="reach-levels" aria-live="off"></p>
+        <p id="contact-audit" class="reach-levels" aria-live="off"></p>
         <div class="form-actions"><button id="reach-export" type="button">保存当前姿态 JSON</button></div>
         <div class="reach-settings fields">
           <label>X · m<input id="reach-x" type="number" step="0.01" value="-0.28"></label><label>Y · m<input id="reach-y" type="number" step="0.01" value="0.60"></label><label>Z · m<input id="reach-z" type="number" step="0.01" min="0" value="0.19"></label>

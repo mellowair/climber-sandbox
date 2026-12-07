@@ -170,8 +170,8 @@ const debugNote = get('debug-action-note');
 const reachLevels = get('reach-levels');
 get('reach-export').addEventListener('click', () => {
   const data = reachSnapshot(sim, input.selected, input.selectedTarget, input.heading, input.direction, renderer.view);
-  const visual = renderer.contactMarkers(sim.rig, input.selected);
-  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, visual }, null, 2)], { type: 'application/json' }));
+  const visualByLimb = limbMap((limb) => renderer.contactMarkers(sim.rig, limb));
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, visual: visualByLimb[input.selected], visualByLimb }, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = `climber-${data.route}-reach-${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -179,7 +179,7 @@ get('reach-export').addEventListener('click', () => {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 const bones = get<HTMLInputElement>('bones');
-const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), optimal: get<HTMLInputElement>('draw-optimal-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   rockSolids: get<HTMLInputElement>('draw-rock-solids'), supportForces: get<HTMLInputElement>('draw-support-forces'),
   avoidance: get<HTMLInputElement>('draw-avoidance'), endpointDetails: get<HTMLInputElement>('draw-contact-endpoints'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
@@ -435,6 +435,7 @@ function openDebug(): void {
   suspendTiming();
 }
 function reflectDevMode(): void {
+  sim.contactAuditEnabled = devMode;
   game.dataset.dev = String(devMode);
   debugOpen.hidden = !devMode;
   developerToggle.checked = devMode;
@@ -872,8 +873,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
     const drive = aim?.cooperation ?? levels?.cooperation;
     const roots = LIMBS.map((id) => `${LIMB_LABELS[id]} ${coords(sim.rig.limbs[id].root)}`).join(' · ');
     const trace = sim.directContactTrace?.limb === selection ? sim.directContactTrace : null;
-    const trials = trace?.trials.slice(-8).map(({ holdId, point, root, distance, maximum, failure, path }) =>
-      `${holdId} 落点 ${coords(point)} · 求解肩/髋 ${coords(root)} · ${distance.toFixed(3)} / ${maximum.toFixed(3)} m · ${failure ?? '姿态可行'} · 路径 ${path?.length ?? 0} 点`);
+    const trials = trace?.trials.slice(-8).map(({ holdId, point, root, distance, maximum, failure, path, obstacle, collision, gate }) =>
+      `${holdId} 落点 ${coords(point)} · 肩/髋 ${coords(root)} · ${distance.toFixed(3)} / ${maximum.toFixed(3)} m · ${failure ?? '姿态可行'}${gate ? ' / ' + gate : ''}${obstacle ? ` · ${collision?.part ?? '末端路径'} → ${obstacle}` : ''} · 路径 ${path.length} 点`);
     text(reachLevels, [
       `等级 ${levels?.allowed ?? '—'}  ·  固定支撑 ${levels?.fixed ?? '—'}  ·  执行 ${levels?.result ?? (reach ? '可行或待确认' : '—')}`,
       `肩/髋世界坐标 m  ${roots}`,
@@ -885,6 +886,9 @@ function updateInterface(aim: Preview | null, fps: number): void {
         : `协同发力  ${levels?.pushFailure ?? '—'}`,
       '浅蓝为固定肩髋截面，金色为调整后姿态截面和候选轨迹。',
     ].join('\n'));
+    const stageNames = { input: '输入', search: '识别', failure: '拒绝', created: '接触已建立', cleared: '接触已解除' };
+    text(get('contact-audit'), sim.contactAudit.slice(-7).map(({ time, limb, stage, reason, data }) =>
+      `${time.toFixed(2)} s · ${LIMB_LABELS[limb]} · ${stageNames[stage]} · ${data.target?.holdId ?? '—'} · ${reason}${data.tipError === undefined ? '' : ` · 锚点差 ${(data.tipError * 1000).toFixed(3)} mm`}`).join('\n'));
     text(dynoMetrics, [
       `重心速度 抓前 ${coords(capture?.before)} · 抓后 ${coords(capture?.after)} m/s · 末端 ${coords(capture?.endpointVelocity)} m/s`,
       `抓点 ${coords(capture?.point)} m · 力臂 ${coords(capture?.lever)} m · 冲击 ${capture?.impact.toFixed(1) ?? '—'} / 缓冲能力 ${capture?.capacity.toFixed(1) ?? '—'} N`,

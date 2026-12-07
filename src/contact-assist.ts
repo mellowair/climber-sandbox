@@ -24,7 +24,7 @@ export type AssistReading = {
   targetHold: string | null; identificationRadius: number; depthRadius: number;
   lateralCorrection: number; depthCorrection: number; candidateOptions: AssistCandidate[];
   search?: { eligibleHolds: number; broadHits: number; sampledHolds: number; checks: number; budgetExhausted: boolean };
-  trigger?: '稳定自动接触' | '稳定微调' | '摇杆回中' | '补回支撑';
+  trigger?: '稳定自动接触' | '稳定微调' | '摇杆回中' | '补回支撑' | '合法表面接触';
 };
 type AssistCandidate = { holdId: string; point: Vec3; alignment: number; lateral: number; depth: number;
   stage: 'position' | 'path' | 'accepted' };

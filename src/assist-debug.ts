@@ -11,7 +11,7 @@ export function contactTraceLabel(trace: Simulation['directContactTrace']): stri
   if (!trace) return '—';
   if (trace.outcome) return trace.outcome;
   if (trace.confirmation) return { assisted: '稳定自动确认', 'near-surface': '近表面自动确认',
-    'support-recovery': '新脚点改善承重，自动确认', neutral: '回中确认' }[trace.confirmation];
+    'support-recovery': '新支点改善承重，自动确认', 'surface-contact': '已触到合法表面', neutral: '回中确认' }[trace.confirmation];
   return trace.pending ? { support: '剩余支撑不足以自动确认', approach: '等待末端靠近合法表面', swap: '等待确认换点',
     direction: '摇杆已偏离候选位置', commit: '最终接触提交未通过' }[trace.pending] : '候选路径待确认';
 }

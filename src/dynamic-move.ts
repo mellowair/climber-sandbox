@@ -208,7 +208,7 @@ export class DynamicMove {
     if (!contact) return;
     this.slipping.delete(id);
     this.hooks.detach(id);
-    this.sim.recordRelease(id, reason ?? cause);
+    this.sim.recordRelease(id, reason ?? cause, contact);
     if (cause !== 'push') this.sim.lastMotionFailure = contact.hold.id + ' · '
       + (reason ? FAILURE_LABELS[reason] : cause === 'impact' ? '动态冲击超载' : '几何约束超限');
     this.limbVelocity[id] = add(this.velocity, scale(sub(this.sim.rig.limbs[id].end, this.sim.pose.pelvis), .19));
@@ -747,6 +747,7 @@ export class DynamicMove {
     }
     const impact = { type: 'impact' as const, point: contact.point, limb, holdId: contact.hold.id, intensity: demand };
     if (quality <= (sim.numericSupport ? 0 : .10) || reject || (exit && overloaded) || !sim.commitContact(fit, demand)) {
+      sim.reportContactFailure(limb, reject || overloaded ? 'dynamic-impact' : 'dynamic-grip', contact);
       sim.events.emit(impact);
       if (secondary) return false;
       this.active = null;

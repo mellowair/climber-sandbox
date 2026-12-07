@@ -36,7 +36,7 @@ export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; endpointDetails?: boolean; colliders?: boolean; rockSolids?: boolean; supportForces?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; optimal?: boolean; endpointDetails?: boolean; colliders?: boolean; rockSolids?: boolean; supportForces?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -153,7 +153,7 @@ export class Renderer {
   private actor: ActorComposite;
   private visualMotion = new LimbVisualMotion();
   private techniqueTrail?: { limb: Limb; flag: boolean; samples: { point: Vec3; time: number }[] };
-  private parts?: { rig: Skeleton; debug: boolean; contacts: string; alerts: string; items: ActorPart[] };
+  private parts?: { rig: Skeleton; contacts: string; alerts: string; items: ActorPart[] };
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[], panels: readonly SegmentFrame[], skin: Skin = {}) {
     this.canvas = canvas;
@@ -485,7 +485,7 @@ export class Renderer {
   draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null): void {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
-    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas,
+    const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas, view.optimal,
       view.assist, view.endpointDetails, view.colliders, view.rockSolids, view.supportForces, view.avoidance, view.quality, view.motion, view.ids]
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
@@ -537,7 +537,8 @@ export class Renderer {
     }
     const focus = sim.actionLimb ?? sim.staticLimb ?? (aim || target ? selected : undefined);
     const targetPoint = aim?.possibleContact?.point ?? target?.point;
-    this.drawActor(sim, view.bones, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : [], candidate, strained);
+    this.drawActor(sim, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : [], candidate, strained);
+    if (view.bones) this.drawBones(sim.rig);
     this.drawTechnique(now);
     if (view.ids) this.canvas.dataset.transparentParts = this.transparentParts.join(' ');
     if (this.feedbackVisual > 0 || sim.completed) this.drawFeedback(now, 1 / ratio);
@@ -555,12 +556,12 @@ export class Renderer {
       for (const panel of sim.wallPanels) this.drawCollisionFaces(panelSurfaces(panel), '#e8eff87b');
       for (const volume of sim.holdVolumes) this.drawCollisionFaces(volume.surfaces, '#fbb783af');
     }
-    if (view.areas || assist) this.drawContactRegions(sim, selected, !!view.areas, assist);
+    if (view.areas || view.optimal || assist) this.drawContactRegions(sim, selected, !!view.areas, !!view.optimal, assist);
     if (view.endpointDetails) this.drawContactEndpoints(sim, selected);
     if (view.supportForces) this.drawSupportForces(sim);
     if (view.colliders) {
       ctx.save();
-      const collision = sim.lastDynamicCollision ?? sim.poseReport?.collision;
+      const collision = sim.lastDynamicCollision ?? sim.poseReport?.collision ?? sim.directContactTrace?.trials.findLast(({ collision }) => !!collision)?.collision;
       for (const { part, a, b, r, tip } of bodyColliders(sim.body, sim.rig)) {
         const start = this.project(a), end = this.project(b);
         const radius = Math.max(1, ...[v(r), v(0, r), v(0, 0, r)].map((offset) => {
@@ -1118,7 +1119,7 @@ export class Renderer {
     }
   }
 
-  private drawContactRegions(sim: Simulation, limb: Limb, areas: boolean, assist?: AssistReading): void {
+  private drawContactRegions(sim: Simulation, limb: Limb, areas: boolean, optimal: boolean, assist?: AssistReading): void {
     const ctx = this.ctx;
     const stroke = (points: readonly Vec3[]) => {
       if (points.length < 2) return;
@@ -1156,6 +1157,8 @@ export class Renderer {
         ctx.setLineDash([]);
         ctx.strokeStyle = '#94c9ff';
         valid.forEach(stroke);
+      }
+      if (optimal) {
         ctx.setLineDash([2, 2]);
         ctx.strokeStyle = '#ffe1a0';
         contactOutlines(volume, limb, true).forEach(stroke);
@@ -1228,7 +1231,7 @@ export class Renderer {
     return this.canvas.dataset.characterMode === 'original' ? undefined : this.character?.contactMarkers(rig, limb);
   }
 
-  private drawActor(sim: Simulation, bones: boolean, names: boolean, now: number, moving: number, focus: Limb | undefined,
+  private drawActor(sim: Simulation, names: boolean, now: number, moving: number, focus: Limb | undefined,
     targets: readonly Vec3[], candidate: string | undefined, strained: boolean): void {
     const { rig, body, holdVolumes: volumes } = sim;
     const ctx = this.ctx;
@@ -1247,7 +1250,7 @@ export class Renderer {
     }
     const order = [...LIMBS.map((id) => `${id}Upper`), ...LIMBS.map((id) => `${id}Lower`), 'torso', 'pelvis', 'head', ...LIMBS.map((id) => `${id}End`)];
     const contacts = LIMBS.map((id) => sim.limbs[id].contact?.style ?? '').join('/');
-    if (this.parts?.rig !== rig || this.parts.debug !== bones || this.parts.contacts !== contacts || this.parts.alerts !== alerts) {
+    if (this.parts?.rig !== rig || this.parts.contacts !== contacts || this.parts.alerts !== alerts) {
       const items = order.map((id, layer) => {
         const { start, end } = rig.bones[id];
         const tip = this.projectDepth(end);
@@ -1257,9 +1260,9 @@ export class Renderer {
         const limb = LIMBS.find((limb) => id.startsWith(limb));
         return { id, limb, start: id === 'head' ? tip : this.projectDepth(start), end: tip, padding, layer: this.skin[id]?.layer ?? layer };
       }).sort((a,b) => a.layer - b.layer);
-      this.parts = { rig, debug: bones, contacts, alerts, items };
+      this.parts = { rig, contacts, alerts, items };
     }
-    const model = this.character?.available && this.characterMode !== 'original' && !bones ? this.character : undefined;
+    const model = this.character?.available && this.characterMode !== 'original' ? this.character : undefined;
     ctx.save();
     this.clipWall(ctx);
     ctx.beginPath();
@@ -1388,8 +1391,11 @@ export class Renderer {
         }
       }
     }, now, moving, focus, targets);
-    if (!bones) return;
-    line(ctx, pelvis, head, 1, '#f9dc9b');
+  }
+
+  private drawBones(rig: Skeleton): void {
+    const ctx = this.ctx;
+    line(ctx, this.project(rig.pelvis), this.project(rig.head), 1, '#f9dc9b');
     for (const id of LIMBS) {
       const chain = rig.limbs[id];
       const points = [chain.root, chain.joint, chain.wrist, chain.end].map((p) => this.project(p));

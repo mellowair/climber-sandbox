@@ -6,7 +6,7 @@ import { CONTACT_LAB } from '../src/contact-lab.ts';
 import { dynamicLab } from '../src/dynamic-lab.ts';
 import { panelContact, wallPoint } from '../src/holds.ts';
 import { add, distance, length, scale, sub, unit, v } from '../src/math.ts';
-import type { Contact, Limb, WorldTarget } from '../src/model.ts';
+import type { Contact, Hold, Limb, WorldTarget } from '../src/model.ts';
 import { FOLDED_ROUTE } from '../src/route-data.ts';
 import { HAND_POWER_HINT, Simulation } from '../src/simulation.ts';
 import { PlayControls } from '../src/play-controls.ts';
@@ -16,6 +16,7 @@ import { WallProjection } from '../src/wall-projection.ts';
 import { POSE_STAGE } from '../src/config.ts';
 import { TEST_WALL } from '../src/test-wall.ts';
 import { contactQualityGrade } from '../src/contact-feedback.ts';
+import { wholeBodyLab } from '../src/whole-body-lab.ts';
 
 const boot = () => {
   const sim = new Simulation(CONTACT_LAB);
@@ -103,6 +104,121 @@ test('a reachable small foothold rebuilds support from either single hand before
     assert.ok(result.tick < 48);
     assert.ok(result.sim.support!.limbs.leftFoot.pressure > .5);
     assert.equal(result.sim.limbs[hand].contact?.hold.id, hand === 'leftHand' ? 'J01' : 'J02');
+  }
+});
+
+function aimOnScreen(sim: Simulation, limb: Limb, goal: Contact['point'], speed: number) {
+  const view = new WallProjection(0, sim.wall.camera);
+  const end = sim.rig.limbs[limb].end, panel = sim.inputPanel(limb)!;
+  const projected = (from: Contact['point'], to: Contact['point']) => {
+    const delta = sub(view.project(to), view.project(from));
+    return unit(v(delta.x, delta.y), v());
+  };
+  const screen = projected(end, goal);
+  const wall = view.planeDirection(screen, panel.right, panel.up, end);
+  sim.aimStatic(scale(unit(v(wall.x, wall.y), v()), speed), (from, to) => {
+    const direction = projected(from, to);
+    return direction.x * screen.x + direction.y * screen.y;
+  });
+}
+
+test('both hand and shoe can approach the real recessed target even when its own lip blocks the direct path', () => {
+  const lab = wholeBodyLab('frontal-right')!;
+  for (const limb of ['rightHand', 'rightFoot'] as const) {
+    const hand = limb === 'rightHand';
+    const shape: Partial<Hold> = hand ? {
+      type: 'Jug', hands: true, feet: false, shape: 'asymmetric', size: v(.12, .075), position: v(.41, 1.67, .19),
+      contactPatches: { hand: [{ style: 'jug', center: v(), radius: v(.105, .063) }], foot: [] },
+    } : {
+      type: 'Foothold', hands: false, feet: true, shape: 'wedge', size: v(.12, .081), position: v(.33, .58, .19),
+      contactPatches: { hand: [], foot: [{ style: 'toe', center: v(), radius: v(.094, .066) }] },
+    };
+    const route = { ...lab.route, holds: lab.route.holds.map((hold) => hold.id === 'A01' ? { ...hold, ...shape, sculpted: true, rotationDeg: 21 } : hold) };
+    const sim = new Simulation(route);
+    const rock = sim.holdVolumes.find(({ id }) => id === 'A01')!;
+    const patch = rock.hold.contactPatches![hand ? 'hand' : 'foot'][0];
+    const candidate = panelContact(rock, wallPoint(rock.hold, hand ? v(-.64 * patch.radius.x) : v(0, .64 * patch.radius.y)), limb)!;
+    const origin = sim.rig.limbs[limb].end;
+    assert.equal(traceHoldPath(sim.holdVolumes, origin, candidate.point)?.holdId, 'A01');
+    const trace: NonNullable<Simulation['directContactTrace']> = { limb, origin, attempted: candidate.point, trials: [] };
+    const approach = sim['directContactPath'](limb, candidate, trace, false);
+    assert.ok(approach?.via.length);
+    assert.ok(trace.trials.some(({ obstacle, gate }) => obstacle === 'A01' && gate === 'centerline'));
+    assert.ok(trace.trials.at(-1)?.candidates);
+    const pins = sim.anchors(limb);
+    assert.ok(sim.beginDirect(limb));
+    for (let step = 0; step < 28 && sim.limbs[limb].contact?.hold.id !== 'A01'; step++) {
+      aimOnScreen(sim, limb, candidate.point, .62);
+      sim.stepPose();
+      assert.ok(sim.checkCurrentPose().feasible);
+    }
+    assert.equal(sim.limbs[limb].contact?.hold.id, 'A01', sim.notice.text);
+    assert.deepEqual(sim.anchors(limb), pins);
+  }
+});
+
+test('an already touched legal surface can attach below the assist threshold and later release for an independent load reason', () => {
+  for (const [fixture, limb, other] of [['frontal-right', 'rightHand', 'leftHand'], ['frontal-left', 'leftHand', 'rightHand'],
+    ['tension', 'rightHand', 'leftHand']] as const) {
+    const sign = limb === 'rightHand' ? 1 : -1;
+    const lab = wholeBodyLab(fixture)!;
+    const sim = new Simulation({ ...lab.route, holds: lab.route.holds.map((hold) => hold.id === 'A01' ? {
+      ...hold, size: v(.063, .043), effective: v(.06, .041), position: v(.39 * sign, 1.72, .115),
+      contactPatches: { hand: [{ style: 'jug' as const, center: v(), radius: v(.058, .040) }], foot: [] },
+    } : hold) });
+    for (const foot of ['leftFoot', 'rightFoot'] as const) assert.ok(sim.release(foot));
+    const profile = structuredClone(sim.profile);
+    Object.assign(profile.limbs[other], { FingerStrength: 30, GripStrength: 30 });
+    assert.ok(sim.setAbilityProfile(profile));
+    sim.contactAuditEnabled = true;
+    const target = sample(sim, limb, 'A01');
+    const prior = sim.anchors(limb);
+    assert.ok(sim.beginDirect(limb));
+    for (let step = 0; step < 13 && sim.limbs[limb].contact?.hold.id !== 'A01'; step++) {
+      aimOnScreen(sim, limb, target.point, .80);
+      sim.stepPose();
+    }
+    const actual = sim.limbs[limb].contact;
+    assert.equal(actual?.hold.id, 'A01');
+    assert.ok(sim.contactAssist!.stability < SNAP.autoStability);
+    assert.deepEqual(sim.anchors(limb), prior);
+    assert.ok(distance(sim.rig.limbs[limb].end, actual.point) <= POSE_STAGE.contactTolerance);
+    assert.ok(sim.support!.limbs[limb].demand > 0);
+    sim.endStatic(false);
+    sim.setLimbEnergy(limb, 0);
+    sim.stepPose();
+    assert.equal(sim.limbs[limb].contact, null);
+    const log = sim.contactAudit.filter(({ limb: current, data }) => current === limb && data.target?.holdId === 'A01');
+    const create = log.findIndex(({ stage }) => stage === 'created');
+    const clear = log.findIndex(({ stage, reason }) => stage === 'cleared' && reason === 'exhausted');
+    assert.ok(create >= 0 && clear > create);
+  }
+});
+
+test('both feet on ordinary and small holds confirm automatically with actual toe load and unchanged pins', () => {
+  for (const limb of ['leftFoot', 'rightFoot'] as const) for (const small of [false, true]) {
+    const sign = limb === 'leftFoot' ? -1 : 1;
+    const lab = wholeBodyLab(sign < 0 ? 'frontal-left' : 'frontal-right')!;
+    const size = small ? v(.030, .025) : v(.12, .080);
+    const route = { ...lab.route, holds: lab.route.holds.map((hold) => hold.id === 'A01' ? {
+      ...hold, type: 'Foothold' as const, hands: false, feet: true, shape: 'wedge' as const, size, effective: scale(size, .88),
+      position: v(.44 * sign, .71, .104), step: .89,
+      contactPatches: { hand: [], foot: [{ style: 'toe' as const, center: v(), radius: scale(size, .86) }] },
+    } : hold) };
+    const sim = new Simulation(route);
+    const target = sample(sim, limb, 'A01');
+    const fixed = sim.anchors(limb);
+    assert.ok(sim.beginDirect(limb));
+    for (let step = 0; step < 26 && sim.limbs[limb].contact?.hold.id !== 'A01'; step++) {
+      aimOnScreen(sim, limb, target.point, .85);
+      sim.stepPose();
+    }
+    const contact = sim.limbs[limb].contact;
+    assert.equal(contact?.hold.id, 'A01', sim.notice.text);
+    assert.equal(sim.staticLimb, limb);
+    assert.ok(sim.support!.limbs[limb].pressure > .5);
+    assert.deepEqual(sim.anchors(limb), fixed);
+    assert.ok(distance(sim.rig.limbs[limb].end, contact.point) <= POSE_STAGE.contactTolerance);
   }
 });
 

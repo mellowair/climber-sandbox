@@ -28,7 +28,7 @@ export function reachSnapshot(sim: Simulation, selected: Limb, target: WorldTarg
   const marked = target ?? direct?.target ?? sim.lastReachInput?.target ?? null;
   const volume = sim.holdVolumes.find(({ id }) => id === marked?.holdId);
   const panel = volume?.panel ?? sim.inputPanel(selected);
-  return { version: 4, route: sim.wall.id ?? sim.wall.label, seconds: sim.time, limb: direct?.limb ?? sim.lastReachInput?.limb ?? selected,
+  return { version: 5, route: sim.wall.id ?? sim.wall.label, seconds: sim.time, limb: direct?.limb ?? sim.lastReachInput?.limb ?? selected,
     view, heading, rawDirection, intent: sim.lastReachInput, body: sim.body, profile: sim.profile, traits: sim.cooperativeTraits,
     wall: panel && { id: panel.segment.id, angle: panel.segment.angle, origin: panel.origin, normal: panel.normal },
     target: marked && { ...marked, local: panel?.local(marked.point), contactPatches: volume?.hold.contactPatches,
@@ -39,5 +39,6 @@ export function reachSnapshot(sim: Simulation, selected: Limb, target: WorldTarg
     assist: sim.contactAssist?.limb === selected ? sim.contactAssist : null,
     remainingSupport: sim.inspectRemainingSupport(selected),
     error: sim.lastMotionFailure || sim.notice.text, collision: sim.lastDynamicCollision ?? sim.poseReport?.collision,
-    obstacle: sim.poseReport?.obstacleId, avoidance: sim.avoidance, support: sim.support, dynamic: sim.dynamic?.swingStatus };
+    obstacle: sim.poseReport?.obstacleId, avoidance: sim.avoidance, support: sim.support, dynamic: sim.dynamic?.swingStatus,
+    contactAudit: sim.contactAudit };
 }
