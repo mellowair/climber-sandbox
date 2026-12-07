@@ -4,7 +4,7 @@ import type { MassProfile } from './center-of-mass.ts';
 import type { Vec3 } from './math.ts';
 import { LIMBS, limbMap } from './model.ts';
 import type { Abilities, Body, LimbMap, Pose, RouteData } from './model.ts';
-import { blendPose, boundedPose, limitPose } from './pose.ts';
+import { blendPose, boundedPose, limitPose, poseAngleDelta, poseParametersFinite } from './pose.ts';
 import type { Targets } from './pose.ts';
 import { chainFor, frame, solveLimb, solveSkeleton } from './rig.ts';
 import type { LimbSolution, Skeleton } from './rig.ts';
@@ -54,8 +54,7 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
   let jointError = 0;
   let reason: PoseFailure | null = null;
   let goalLimit: PoseCheck['goalLimit'];
-  const validInput = finitePoint(pose.pelvis) && Number.isFinite(pose.lean) && Number.isFinite(pose.pitch)
-    && Number.isFinite(pose.headPitch ?? 0) && Number.isFinite(pose.turn ?? 0)
+  const validInput = poseParametersFinite(pose)
     && LIMBS.every((id) => finitePoint(anchors[id] ?? goals[id] ?? free[id]));
   if (!validInput) return { rig: previous, feasible: false, reason: 'invalid-input', contactErrors, boneError, jointError };
   const basis = frame(pose, body);
@@ -140,8 +139,7 @@ export function solvePose(input: PoseRequest): PoseResult {
   const movement = LIMBS.reduce((sum, id) => input.goals[id] ? add(sum, sub(input.goals[id]!, input.previous.limbs[id].end)) : sum, v());
   const follow = stage.follow + clamp(force, 0, 1) * stage.forceFollow;
   const preferred = boundedPose({
-    headPitch: current.headPitch,
-    turn: current.turn,
+    ...current,
     pelvis: add(current.pelvis, v(movement.x * follow, movement.y * follow, clamp(depth - current.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
     lean: current.lean - movement.x * POSE.leanFollow,
     pitch: current.pitch + movement.y * POSE.pitchFollow * Math.cos(rad(wallAngle)),
@@ -177,7 +175,8 @@ export function solvePose(input: PoseRequest): PoseResult {
       return sum + angleBetween(sub(before.joint, before.root), sub(after.joint, after.root));
     }, 0) / LIMBS.length;
     const cost = distance(candidate.pelvis, preferred.pelvis) * stage.cost.position
-      + (Math.abs(candidate.lean - preferred.lean) + Math.abs(candidate.pitch - preferred.pitch)) * stage.cost.rotation
+      + (Math.abs(candidate.lean - preferred.lean) + Math.abs(candidate.pitch - preferred.pitch)
+        + Math.abs((candidate.torsoTurn ?? 0) - (preferred.torsoTurn ?? 0))) * stage.cost.rotation
       + Math.abs(candidate.pelvis.z - preferred.pelvis.z) * stage.cost.depth + continuity * stage.cost.joint
       + Math.max(0, -dot(delta, unit(direction, v()))) * stage.cost.direction;
     if (!best || cost < best.cost) best = { pose: candidate, check, cost };
@@ -222,11 +221,10 @@ export function solvePoseTick(input: TickRequest): PoseResult {
   const finish = (pose: Pose, check: PoseCheck, failure = check.reason): PoseResult =>
     ({ ...check, feasible: failure === null, reason: failure, pose, displacement: distance(pose.pelvis, current.pelvis), candidates, milliseconds: performance.now() - started });
   const fallback = checkPose({ ...input, goals: {} }, current);
-  if (!finitePoint(input.requested.pelvis) || !Number.isFinite(input.requested.lean + input.requested.pitch)
+  if (!poseParametersFinite(input.requested)
     || Object.values(input.goals).some((target) => !finitePoint(target))) return finish(current, fallback, 'invalid-input');
   const travel = distance(next.pelvis, current.pelvis);
-  const angle = Math.max(Math.abs(next.lean - current.lean), Math.abs(next.pitch - current.pitch),
-    Math.abs((next.headPitch ?? 0) - (current.headPitch ?? 0)), Math.abs((next.turn ?? 0) - (current.turn ?? 0)));
+  const angle = poseAngleDelta(next, current);
   const requested = limitPose(current, blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle)), body, abilities, anchors, bounds, input.panels).pose;
   const rough = checkPose(input, requested);
   collision = !rough.feasible ? rough.collision : undefined;

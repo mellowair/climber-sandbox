@@ -56,7 +56,18 @@ export function supportCone(id: Limb, contact: Contact): SupportCone {
   let rays: Vec3[];
   if (mode === 'pressure' || mode === 'friction' || mode === 'heelHook' || mode === 'toeHook') {
     // Hook names are reserved. Their default cone remains compressive.
-    rays = pressureRays(cone(normal, friction, 8), contact.volumeSurface ? surface : wall);
+    const angle = contact.footPivot && contact.placement?.footprint.angle;
+    const shoeAxis = typeof angle === 'number' ? add(scale(contact.surfaceRight ?? v(1), Math.cos(angle)),
+      scale(contact.surfaceUp ?? up, Math.sin(angle))) : null;
+    const axis = shoeAxis ? unit(sub(shoeAxis, scale(normal, dot(shoeAxis, normal)))) : null;
+    const candidates = cone(normal, friction, 8).map((ray) => {
+      if (!axis) return ray;
+      const component = scale(normal, dot(ray, normal));
+      const tangent = sub(ray, component);
+      const along = scale(axis, dot(tangent, axis));
+      return unit(add(component, add(scale(along, .76), sub(tangent, along))));
+    });
+    rays = pressureRays(candidates, contact.volumeSurface ? surface : wall);
   } else {
     const sloper = mode === 'sloper';
     const narrowPocket = contact.placement?.footprint.mode === 'pocket' && contact.placement.fingers;

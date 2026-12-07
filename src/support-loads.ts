@@ -29,6 +29,7 @@ export type SupportLimb = LimbLoad & {
 };
 export type SupportSnapshot = LoadSnapshot & {
   limbs: LimbMap<SupportLimb>; core: { demand: number; capacity: number; ratio: number };
+  bodyTension: { demand: number; capacity: number; ratio: number; feet: Limb[] };
 };
 export function worldGravity(weight: number): Vec3 { return v(0, -LOAD.baseGravity * weight / LOAD.baseWeight); }
 
@@ -41,7 +42,7 @@ export function currentSupports(limbs: LimbMap<LimbState>): Support[] {
 
 type Frame = {
   rig: Skeleton; body: Body; profile: AbilityProfile; contacts: readonly Support[]; fatigue: LimbMap<number>;
-  previous?: Wrench['warm']; acceleration?: Vec3; angularAcceleration?: number;
+  previous?: Wrench['warm']; acceleration?: Vec3; angularAcceleration?: number; yawAcceleration?: number;
   impact?: { force: Vec3; limb: Limb };
   brakingEffort?: LimbMap<number>;
 };
@@ -124,7 +125,7 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     penalty: ({ limb }, ray) => SUPPORT.capacityPenalty / (.27 + abilityLimit(limb, ray, !!frame.impact) / 100) ** 2,
     iterations: SUPPORT.iterations, normalization: frame.impact ? Math.max(length(applied), -gravity.y) : -gravity.y,
     moment: frame.impact ? scale(cross(sub(rig.limbs[frame.impact.limb].end, rig.centerOfMass), frame.impact.force), -.35)
-      : v(0, 0, -(frame.angularAcceleration ?? 0) * (-gravity.y / 9.81) * radius ** 2 * .21),
+      : scale(v(0, frame.yawAcceleration ?? 0, frame.angularAcceleration ?? 0), gravity.y / 9.81 * radius ** 2 * .21),
   });
   const limbs = limbMap((id): SupportLimb => {
     const b = bases[id];
@@ -153,9 +154,16 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
   const demand = leverage * SUPPORT.coreLever + clearance * SUPPORT.coreClearance + free * SUPPORT.coreFree;
   const capacity = ABILITY_CURVE.core * abilityScale(readAbility(profile, 'Core', { action: 'support' }), 'Core');
   const core = { demand, capacity, ratio: safeLoadRatio(demand, capacity) };
+  const feet = contacts.some(({ limb }) => isHand(limb)) ? contacts.filter(({ limb }) => {
+    const foot = limbs[limb];
+    return !isHand(limb) && foot.cone && foot.cone.wall.y < 0 && foot.pressure > 3 && dot(foot.force, foot.cone.wall) > 1;
+  }).map(({ limb }) => limb) : [];
+  const tensionCapacity = capacity * (.58 + .42 * (contacts.length ? Math.min(...contacts.map(({ limb }) => frame.fatigue[limb])) : 1));
+  const bodyTension = { demand: feet.length ? demand : 0, capacity: tensionCapacity,
+    ratio: feet.length ? safeLoadRatio(demand, tensionCapacity) : 0, feet };
   const stability = contacts.length ? clamp01(1 - wrench.normalizedForce - wrench.normalizedMoment
     - Math.max(0, core.ratio - 1, ...contacts.map(({ limb }) => limbs[limb].ratio - 1))) : 0;
-  return { ...wrench, gravity, limbs, core, stability, externalMagnitude, tension: demand };
+  return { ...wrench, gravity, limbs, core, bodyTension, stability, externalMagnitude, tension: demand };
 }
 
 export function assessSupport(load: SupportSnapshot, contacts: readonly Support[]) {

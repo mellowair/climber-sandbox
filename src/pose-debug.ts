@@ -1,4 +1,4 @@
-import { deg } from './math.ts';
+import { deg, length, sub } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Limb } from './model.ts';
@@ -11,10 +11,14 @@ import { FAILURE_LABELS } from './stability.ts';
 import { BODY_ABILITIES, BODY_GROWTH, readAbility } from './support-profile.ts';
 
 const phaseText: Record<PoseActionPhase, string> = {
-  Preparing: '准备', Detaching: '解除原接触', Moving: '肢体移动', Following: '身体跟随', Contact: '确认接触', Settling: '稳定姿态',
+  Preparing: '准备', Driving: '踩点蹬伸', Detaching: '解除原接触', Moving: '重心转移', Following: '主动伸手', Contact: '确认接触', Settling: '稳定姿态',
 };
 const assign = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
 const vector = (point: Vec3, precision = 3) => [point.x, point.y, point.z].map((n) => n.toFixed(precision)).join(' / ');
+const percent = (value: number) => `${Math.round(value * 100)}%`;
+const angle = (value: number) => `${deg(value).toFixed(1)}°`;
+const staticNames = { centered: '正身移动', rotate: '侧身调整', 'drop-knee': '折膝', flag: '旗式平衡' };
+const flagNames = { side: '标准旗式', inside: '内侧旗式', back: '后侧交叉', outside: '外侧旗式', wall: '抵墙', hang: '自然下垂' };
 
 export function mountPoseDebug(sim: Simulation) {
   const metrics = document.querySelector('#physics-metrics')!;
@@ -36,7 +40,10 @@ export function mountPoseDebug(sim: Simulation) {
     '冲击分担未满足 · N', '动态冲击负荷 · N', '动态冲击失稳',
     '可达判定', '肩部或髋部世界 XYZ', '候选接触世界 XYZ', '目标距离 / 最大肢体可达 · m',
     '碰撞部位 / 对象 / 深度', '碰撞修正结果', '结束点 / 绑定肢体', '完攀进度', '完攀中断原因', '接触距最佳区域及位置质量',
-    '脚点独立支撑', '连续脱落顺序', '绕行路径 / 失败原因', '绕行额外体力', '转髋角度 / 最近限制', '接触承载系数', '当前属性组'];
+    '脚点独立支撑', '连续脱落顺序', '绕行路径 / 失败原因', '绕行额外体力', '骨盆转角 / 躯干扭转 / 角速度', '接触承载系数', '当前属性组',
+    '原始动作输入 / 蓄力', '全身动作方案 / 实际阶段', '推进脚 / 张力脚 / 支撑手', '主动脱脚时刻', '推进脚反作用力 XYZ',
+    '骨盆 / 肩部位移 XYZ · m', '协同动作重心变化 XYZ · m', '蹬伸时各肢体负荷率', '核心 / 身体张力负荷率',
+    '转脚 / 左右膝弯曲角', '自由腿 / 重心位移', '协同接触 / 速度 / 冲击', '可达级别 / 失败阶段'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -89,6 +96,17 @@ export function mountPoseDebug(sim: Simulation) {
     const highest = Math.max(...ratings);
     const profileLabel = ratings.every((rating) => rating === highest) ? String(highest) : `自定义 · 最高 ${highest}`;
     const releaseLabels = { ...FAILURE_LABELS, manual: '主动释放', constraint: '运动约束', impact: '抓点冲击', push: '蹬离', load: '负荷' };
+    const drive = sim.wholeBodyDrive;
+    const staticPose = sim.wholeBodyStatic;
+    const driveSample = drive?.samples.at(-1);
+    const intent = drive?.intent ?? sim.lastReachInput;
+    const bodyTension = sim.support?.bodyTension;
+    const leftFoot = sim.limbs.leftFoot.contact?.placement?.footprint;
+    const rightFoot = sim.limbs.rightFoot.contact?.placement?.footprint;
+    const levels = sim.reachLevels;
+    const planName = drive ? drive.plan.kind === 'Frontal' ? '正身协同' : '侧身协同'
+      : staticPose ? staticNames[staticPose.technique] : '—';
+    const technicalFailure = drive?.failure ?? levels?.result ?? reach?.failure;
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
       [posture.depths.pelvis, posture.depths.shoulders[0], posture.depths.center].map((n) => n.toFixed(3)).join(' / '),
       [posture.wallAngle, deg(posture.lean), deg(posture.pitch)].map((n) => n.toFixed(1) + '°').join(' / '),
@@ -113,8 +131,24 @@ export function mountPoseDebug(sim: Simulation) {
       checkFeet ? `${checkFeet.feasible ? '可站立' : checkFeet.reason} · 支撑 ${Math.round(100 * checkFeet.lift)}% · 力/力矩残差 ${checkFeet.force.toFixed(2)}/${checkFeet.moment.toFixed(2)}` : '—',
       sim.supportCascade.map(({ limb, cause }) => LIMB_LABELS[limb] + ' ' + releaseLabels[cause]).join(' → ') || '—',
       detour ? `${detour.obstacle} · ${detour.candidates.length} 条 · ${detour.reason || '已采用'}` : '—',
-      detour ? detour.extra.toFixed(2) : '—', `${deg(sim.pose.turn ?? 0).toFixed(1)}° · ${report?.reason ? poseFailureText[report.reason] : '—'}`,
-      factors, profileLabel];
+      detour ? detour.extra.toFixed(2) : '—', `${angle(sim.pose.turn ?? 0)} / ${angle(sim.pose.torsoTurn ?? 0)} / ${angle(sim.yawVelocity)}/s`,
+      factors, profileLabel,
+      intent ? `${LIMB_LABELS[intent.limb]} · ${intent.direction.x.toFixed(2)} / ${intent.direction.y.toFixed(2)} · ${percent(intent.charge ?? 0)}` : '—',
+      `${planName} · ${phase ? phaseText[phase] : sim.bodyState}`,
+      drive ? [drive.plan.pushFoot, drive.plan.tensionFoot, drive.plan.supportHand].map((id) => LIMB_LABELS[id]).join(' / ') : '—',
+      drive?.releaseTime !== undefined ? `${drive.releaseTime.toFixed(3)} s` : '—',
+      driveSample ? vector(driveSample.reaction, 1) : '—',
+      drive ? `${vector(sub(sim.pose.pelvis, drive.start.pose.pelvis))} ｜ ${vector(sub(sim.rig.limbs[drive.intent.limb].root,
+        drive.start.limbs[drive.intent.limb].root))}` : '—',
+      drive ? vector(sub(sim.rig.centerOfMass, drive.start.centerOfMass)) : '—',
+      driveSample ? LIMBS.map((id) => percent(driveSample.loads[id])).join(' / ') : '—',
+      sim.support && bodyTension ? `${percent(sim.support.core.ratio)} / ${percent(bodyTension.ratio)}${bodyTension.feet.length
+        ? ` · ${bodyTension.feet.map((id) => LIMB_LABELS[id]).join('、')}` : ''}` : '—',
+      `${[leftFoot, rightFoot].map((foot) => foot ? angle(foot.angle) : '—').join(' / ')} ｜ ${[sim.rig.limbs.leftFoot, sim.rig.limbs.rightFoot]
+        .map((foot) => angle(foot.flex)).join(' / ')}`,
+      staticPose?.flag ? `${LIMB_LABELS[staticPose.flag.limb]} · ${flagNames[staticPose.flag.style]} · Δ ${vector(sub(staticPose.centerAfter, staticPose.centerBefore))} m` : '—',
+      drive?.catch ? `${drive.catch.holdId} · ${vector(drive.catch.point)} · ${drive.catch.bodySpeed.toFixed(2)} / ${drive.catch.handSpeed.toFixed(2)} m/s · ${length(drive.catch.force).toFixed(1)} · ${percent(drive.catch.ratio)}` : '—',
+      `${levels ? `L${levels.allowed}` : '—'} · ${technicalFailure ?? '—'}${drive?.failurePhase ? ` · ${phaseText[drive.failurePhase]}` : ''}${technicalFailure && report?.reason ? ` · ${poseFailureText[report.reason]}` : ''}`];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];

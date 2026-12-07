@@ -1,17 +1,187 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { POSE_STAGE } from '../src/config.ts';
+import { COOP } from '../src/cooperative-drive.ts';
 import { FOOT_SUPPORT, wallSmear } from '../src/foot-support.ts';
 import { gymFacets, gymRasterSize } from '../src/gym-environment.ts';
 import { floorWindowLight, GYM_SUN, shadowOnFloor, wallWindowLight } from '../src/gym-light.ts';
-import { add, distance, scale, unit, v } from '../src/math.ts';
+import { add, distance, dot, scale, unit, v } from '../src/math.ts';
 import { defineRoute, FOLDED_ROUTE, ROUTES, routeRules, validateRoute } from '../src/route-data.ts';
 import type { AuthoredRoute } from '../src/route-data.ts';
 import { fitPerspective, routeLandmarks, routePad, routeVertices } from '../src/route-geometry.ts';
 import { holdMeshGeometry } from '../src/route-preview.ts';
 import { Simulation } from '../src/simulation.ts';
+import { RouteGameplay } from '../src/route-gameplay.ts';
+import { RouteHistory } from '../src/route-results.ts';
 import { GYM_ROUTE } from '../src/test-wall.ts';
 import { tracePanels, wallFrames } from '../src/wall-segments.ts';
+import { prepareWholeBodyLab, replayWholeBodyLab, WHOLE_BODY_LABS, wholeBodyLab, wholeBodyLabIntent, wholeBodyLabProfile } from '../src/whole-body-lab.ts';
 import { PerspectiveCamera, Vector3 } from 'three';
+
+test('developer whole-body scenarios use legal authored starts and remain outside the public catalog', () => {
+  assert.deepEqual(ROUTES.map(({ id }) => id), ['folded']);
+  assert.equal(wholeBodyLab('folded'), undefined);
+  for (const id of Object.keys(WHOLE_BODY_LABS)) {
+    const lab = wholeBodyLab(id)!;
+    assert.deepEqual(validateRoute(lab.route), [], id);
+    const sim = new Simulation(lab.route, { geometryOnly: true });
+    assert.ok(sim.setAbilityProfile(wholeBodyLabProfile(lab, null)), id);
+    assert.ok(sim.checkCurrentPose().feasible, id);
+    assert.equal(wholeBodyLabIntent(lab, sim)?.target?.holdId, lab.intent.holdId, id);
+  }
+  for (const [id, key] of [['tension', 'Core'], ['flexibility', 'Flexibility'], ['coordination', 'Coordination']] as const) {
+    const lab = wholeBodyLab(id)!;
+    const normal = wholeBodyLabProfile(lab, '60');
+    for (const rating of [100, 150]) {
+      const altered = wholeBodyLabProfile(lab, String(rating));
+      assert.deepEqual(altered, { ...normal, body: { ...normal.body, [key]: rating } });
+    }
+  }
+});
+
+for (const [scenario, kind, push, tension, anchor] of [
+  ['frontal-right', 'Frontal', 'leftFoot', 'rightFoot', 'leftHand'],
+  ['frontal-left', 'Frontal', 'rightFoot', 'leftFoot', 'rightHand'],
+  ['twist-right', 'Rotational', 'rightFoot', 'leftFoot', 'leftHand'],
+  ['twist-left', 'Rotational', 'leftFoot', 'rightFoot', 'rightHand'],
+] as const) {
+  test(`${scenario} produces a measured push before release and remains directly controllable on catch`, () => {
+    const lab = wholeBodyLab(scenario)!;
+    const sim = new Simulation(lab.route, { geometryOnly: true });
+    const storage = new Map<string, string>();
+    const game = new RouteGameplay(sim, lab.route, new RouteHistory({
+      getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, value); },
+    }));
+    const dt = 1 / 30;
+    assert.ok(game.select() && game.start());
+    game.step(dt);
+    assert.equal(game.state, 'Climbing');
+    const origin = sim.rig.centerOfMass;
+    const pushContact = sim.limbs[push].contact!;
+    const heldFoot = sim.limbs[tension].contact!.point;
+    const heldHand = sim.limbs[anchor].contact!.point;
+    const initialForceCone = sim.support!.limbs[push].cone!;
+    const released: number[] = [];
+    sim.events.subscribe((event) => { if (event.type === 'push' && event.limb === push) released.push(sim.time); });
+    let replay = replayWholeBodyLab(lab, sim);
+    assert.ok(replay);
+    let caught = false;
+    for (let tick = 0; tick < 65; tick++) {
+      if (replay && !replay(dt)) replay = undefined;
+      game.step(dt);
+      const pose = sim.checkCurrentPose();
+      assert.ok(pose.feasible, pose.reason ?? undefined);
+      assert.ok(pose.boneError <= POSE_STAGE.boneTolerance);
+      assert.ok(Math.max(0, ...Object.values(pose.contactErrors)) <= POSE_STAGE.contactTolerance);
+      if (!released.length) assert.equal(sim.limbs[push].contact, pushContact);
+      assert.deepEqual(sim.limbs[tension].contact?.point, heldFoot);
+      assert.deepEqual(sim.limbs[anchor].contact?.point, heldHand);
+      caught = sim.limbs[lab.intent.limb].contact?.hold.id === 'A01';
+      if (caught && !sim.actionBusy) break;
+    }
+    const report = sim.wholeBodyDrive!;
+    assert.equal(report.plan.kind, kind);
+    assert.equal(report.plan.pushFoot, push);
+    assert.equal(report.plan.tensionFoot, tension);
+    assert.equal(report.releaseTime, released[0]);
+    assert.equal(released.length, 1);
+    assert.ok(report.samples.length >= 2);
+    for (const frame of report.samples) {
+      assert.deepEqual(frame.footPoint, pushContact.point);
+      assert.ok(frame.time < report.releaseTime!);
+      assert.ok(dot(frame.reaction, initialForceCone.normal) > 0);
+      assert.ok(dot(frame.reaction, report.plan.direction) > 0);
+      assert.ok(frame.forceError <= COOP.maxForceError && frame.momentError <= COOP.maxMomentError);
+    }
+    const turn = Math.abs(report.samples.at(-1)!.turn);
+    assert.ok(kind === 'Rotational' ? turn > .035 : turn < .04);
+    assert.ok(caught);
+    assert.ok(distance(origin, sim.rig.centerOfMass) > .06);
+    assert.equal(sim.limbs[push].contact, null);
+    const freeFoot = sim.rig.limbs[push].end;
+    assert.ok(sim.beginDirect(push));
+    sim.aimStatic(v(push === 'leftFoot' ? -.8 : .8, .5));
+    for (let tick = 0; tick < 5; tick++) game.step(dt);
+    assert.ok(distance(freeFoot, sim.rig.limbs[push].end) > .004);
+    assert.equal(sim.limbs[lab.intent.limb].contact?.hold.id, 'A01');
+    assert.equal(game.state, 'Climbing');
+  });
+}
+
+test('frontal and rotational stepping reach a contact rejected with the same original pins', () => {
+  for (const [scenario, kind] of [['frontal-reach', 'Frontal'], ['twist-reach', 'Rotational']] as const) {
+    const lab = wholeBodyLab(scenario)!;
+    const sim = new Simulation(lab.route);
+    const intent = wholeBodyLabIntent(lab, sim)!;
+    const fixed = sim.preview({ ...intent, charge: undefined });
+    assert.equal(fixed.pose, null, scenario);
+    const arm = sim.rig.limbs[intent.limb].maxReach;
+    let run = replayWholeBodyLab(lab, sim);
+    for (let tick = 0; tick < 72; tick++) {
+      if (run && !run(1 / 30)) run = undefined;
+      sim.stepPose();
+      if (sim.wholeBodyDrive?.catch) break;
+    }
+    assert.equal(sim.wholeBodyDrive?.plan.kind, kind);
+    assert.equal(sim.wholeBodyDrive?.catch?.holdId, 'A01');
+    assert.equal(sim.rig.limbs[intent.limb].maxReach, arm);
+  }
+});
+
+test('developer 45 degree recovery catches the real Dyno and can plant a free foot', () => {
+  const lab = wholeBodyLab('dyno-recovery')!;
+  const sim = new Simulation(lab.route);
+  const run = replayWholeBodyLab(lab, sim);
+  assert.ok(run);
+  run(1 / 30);
+  let swung = false;
+  for (let tick = 0; tick < 95; tick++) {
+    sim.stepPose();
+    swung ||= sim.bodyState === 'Swinging';
+  }
+  assert.ok(swung);
+  const hand = sim.limbs.rightHand.contact;
+  assert.equal(hand?.hold.id, 'D01');
+  const volume = sim.holdVolumes.find(({ id }) => id === 'F03')!;
+  const target = sim.findContact('rightFoot', volume.point, false, undefined, .12, 'F03');
+  assert.ok(target && sim.debugReach('rightFoot', target.point, 'grip'), sim.notice.text);
+  for (let tick = 0; tick < 45 && sim.actionBusy; tick++) sim.stepPose();
+  assert.equal(sim.limbs.rightFoot.contact?.hold.id, 'F03');
+  assert.deepEqual(sim.limbs.rightHand.contact?.point, hand!.point);
+});
+
+test('a matching free-leg and smear goal distinguishes zero force from allowed pressure and friction', () => {
+  const lab = wholeBodyLab('flag-smear')!;
+  for (const smear of [false, true]) {
+    const sim = new Simulation(lab.route);
+    prepareWholeBodyLab(lab, sim);
+    replayWholeBodyLab(lab, sim, smear)!(1 / 30);
+    for (let tick = 0; tick < 45; tick++) sim.stepPose();
+    const load = sim.support!.limbs.leftFoot;
+    if (!smear) {
+      assert.equal(sim.limbs.leftFoot.contact, null);
+      assert.deepEqual(load.force, v());
+      continue;
+    }
+    assert.equal(sim.limbs.leftFoot.contact?.auxiliary, 'WallSmear');
+    assert.ok(load.pressure > 0 && load.frictionForce > 0 && load.frictionForce <= load.pressure * load.cone!.friction);
+  }
+});
+
+test('developer stress scenarios report tension and hand exhaustion as distinct causes', () => {
+  for (const [scenario, cause] of [['low-core', 'tension'], ['weak-hand', 'exhausted']] as const) {
+    const lab = wholeBodyLab(scenario)!;
+    const sim = new Simulation(lab.route);
+    assert.ok(sim.setAbilityProfile(wholeBodyLabProfile(lab, null)));
+    prepareWholeBodyLab(lab, sim);
+    let run = replayWholeBodyLab(lab, sim);
+    for (let tick = 0; tick < 90; tick++) {
+      if (run && !run(1 / 30)) run = undefined;
+      sim.stepPose();
+    }
+    assert.ok(sim.supportCascade.some((release) => release.cause === cause), scenario);
+  }
+});
 
 test('the enlarged route moves physical holds and preserves character size and wall continuity', () => {
   assert.deepEqual(ROUTES.map(({ id }) => id), ['folded']);

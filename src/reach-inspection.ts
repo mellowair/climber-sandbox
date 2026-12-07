@@ -28,12 +28,13 @@ export function reachSnapshot(sim: Simulation, selected: Limb, target: WorldTarg
   const marked = target ?? direct?.target ?? sim.lastReachInput?.target ?? null;
   const volume = sim.holdVolumes.find(({ id }) => id === marked?.holdId);
   const panel = volume?.panel ?? sim.inputPanel(selected);
-  return { version: 3, route: sim.wall.id ?? sim.wall.label, seconds: sim.time, limb: direct?.limb ?? sim.lastReachInput?.limb ?? selected,
+  return { version: 4, route: sim.wall.id ?? sim.wall.label, seconds: sim.time, limb: direct?.limb ?? sim.lastReachInput?.limb ?? selected,
     view, heading, rawDirection, intent: sim.lastReachInput, body: sim.body, profile: sim.profile, traits: sim.cooperativeTraits,
     wall: panel && { id: panel.segment.id, angle: panel.segment.angle, origin: panel.origin, normal: panel.normal },
     target: marked && { ...marked, local: panel?.local(marked.point), contactPatches: volume?.hold.contactPatches,
       hold: volume?.hold, selectedPoint: sim.reachDebug?.goal, distanceFromRoot: distance(sim.rig.limbs[selected].root, marked.point) },
     before: sim.lastReachStart, current: reachFrame(sim), reach: sim.reachDebug, levels: sim.reachLevels,
+    wholeBodyDrive: sim.wholeBodyDrive, wholeBodyStatic: sim.wholeBodyStatic, yawVelocity: sim.yawVelocity,
     direct, lastDirectConfirmation: sim.lastDirectConfirmation?.limb === selected ? sim.lastDirectConfirmation : null,
     assist: sim.contactAssist?.limb === selected ? sim.contactAssist : null,
     remainingSupport: sim.inspectRemainingSupport(selected),

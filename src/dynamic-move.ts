@@ -110,6 +110,17 @@ export class DynamicMove {
   }
   get swingYaw(): number { return this.yawSpeed; }
   get caughtDyno(): boolean { return this.catchReading !== null; }
+
+  resumeSupportedMotion(velocity: Vec3, yaw: number, point: Vec3): void {
+    const lever = unit(sub(this.sim.rig.centerOfMass, point), v());
+    this.velocity = scale(sub(velocity, scale(lever, Math.max(0, dot(velocity, lever)))), .46);
+    this.yawSpeed = clamp(yaw * .40, -1.4, 1.4);
+    if (length(this.velocity) > C.recoverSpeed || Math.abs(this.yawSpeed) > DYNO.settleTurn) {
+      this.hanging = true;
+      this.nextRelax = this.sim.time + DYNO.hangStep;
+    }
+    this.updateState(0);
+  }
   queueMatch(): boolean {
     if (!this.matchStatus.available || this.sim.paused || !this.sim.canOperate || !this.match) return false;
     this.match.queued = true;
@@ -396,6 +407,7 @@ export class DynamicMove {
     }
     const limb = action?.plan.limb;
     const aimed = action ? dynamicPoint(action.plan, (action.age + dt) / action.plan.duration) : null;
+    const balanceLeg = !action && !rest && supports.length > 0 ? sim.balanceLeg(controlled, matchAim, this.yawSpeed) : undefined;
     const free = limbMap((id) => {
       const point = before.limbs[id].end;
       if (id === limb && aimed) {
@@ -412,6 +424,7 @@ export class DynamicMove {
       }
       if (id === controlled) return point;
       const momentum = scale(this.limbVelocity[id], C.idleCarry * dt);
+      if (balanceLeg?.limb === id) return add(balanceLeg.point, scale(advance, .48));
       return add(point, add(scale(advance, .84), add(momentum, v(0, -dt * (isHand(id) ? .14 : .26)))));
     });
     let { solution: solved, collision } = rest ? this.relax(dt, hands) : stepDynamicPose(sim, advance,

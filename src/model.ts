@@ -112,10 +112,12 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly region?: ContactRegion; readonly fitGeometry?: ContactFitGeometry; readonly placement?: ContactPlacement; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
   readonly supportNormal?: Vec3; readonly allowedWorldDirections?: readonly Vec3[];
   readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle;
+  readonly footPivot?: true;
   readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean;
   readonly volumeSurface?: { id: string; outline: readonly Vec2[]; friction: number;
     mode: 'pressure' | 'friction' | 'grip'; quality: number } };
-export type Pose = { pelvis: Vec3; lean: number; pitch: number; headPitch?: number; turn?: number };
+export type Pose = { pelvis: Vec3; lean: number; pitch: number; headPitch?: number; turn?: number;
+  torsoTurn?: number; kneeBias?: Partial<LimbMap<number>> };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {
   phase: LimbPhase;

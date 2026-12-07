@@ -159,18 +159,29 @@ export class CharacterRig {
     const bodyMatrix = new Matrix4().makeBasis(x.clone().multiplyScalar(body.shoulderWidthCm / 36.6),
       y.clone().multiplyScalar(pelvis.distanceTo(chest) / this.restTorsoLength), z.clone().multiplyScalar(bodyScale * (1 + inhale)));
     bodyMatrix.setPosition(pelvis.clone().sub(this.pelvis.clone().applyMatrix4(bodyMatrix)));
+    const ribTurn = sim.pose.torsoTurn ?? 0;
+    const hipRight = point(bodyFrame.hipRight).negate();
+    const torsoMatrix = (fraction: number): Matrix4 => {
+      if (!ribTurn || fraction >= 1) return bodyMatrix;
+      const right = projectedGuide(hipRight.clone().lerp(x, clamp(fraction, 0, 1)), y, x);
+      const front = new Vector3().crossVectors(right, y);
+      const matrix = new Matrix4().makeBasis(right.multiplyScalar(body.shoulderWidthCm / 36.6),
+        y.clone().multiplyScalar(pelvis.distanceTo(chest) / this.restTorsoLength), front.multiplyScalar(bodyScale * (1 + inhale)));
+      return matrix.setPosition(pelvis.clone().sub(this.pelvis.clone().applyMatrix4(matrix)));
+    };
     this.transforms.clear();
-    this.transforms.set('Root', bodyMatrix);
+    this.transforms.set('Root', torsoMatrix(0));
     for (const { name, fraction } of this.torso) {
-      const target = this.position(name).applyMatrix4(bodyMatrix);
+      const matrix = torsoMatrix(fraction);
+      const target = this.position(name).applyMatrix4(matrix);
       if (name.startsWith('Shoulder')) {
         const limb = rig.limbs[name.endsWith('L') ? 'leftHand' : 'rightHand'];
         target.lerp(point(limb.root), .36);
       }
       if (fraction > 1 && name === 'Neck') target.copy(chest).lerp(point(rig.head), .24);
-      const transform = bodyMatrix.clone();
-      const rotated = this.position(name).applyMatrix4(bodyMatrix);
-      transform.setPosition(new Vector3().setFromMatrixPosition(bodyMatrix).add(target.sub(rotated)));
+      const transform = matrix.clone();
+      const rotated = this.position(name).applyMatrix4(matrix);
+      transform.setPosition(new Vector3().setFromMatrixPosition(matrix).add(target.sub(rotated)));
       this.transforms.set(name, transform);
     }
     const headAxis = point(rig.head).sub(chest).normalize();

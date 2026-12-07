@@ -40,6 +40,7 @@ import { RouteGameplay } from './route-gameplay.ts';
 import { RouteHistory } from './route-results.ts';
 import type { RouteResult } from './route-results.ts';
 import { reachSnapshot } from './reach-inspection.ts';
+import { prepareWholeBodyLab, replayWholeBodyLab, WHOLE_BODY_LABS, wholeBodyLab, wholeBodyLabProfile } from './whole-body-lab.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
@@ -47,11 +48,13 @@ const pct = (value: number) => `${Math.round(value * 100)}%`;
 const meterHeading: Record<LimbPhase, string> = { Attached: '接触', Free: '自由', Moving: '出手', Adjusting: '微调', Slipping: '脱落中' };
 
 const query = new URLSearchParams(location.search);
+const developerLab = query.get('dev') === '1' ? wholeBodyLab(query.get('lab')) : undefined;
 const availableRoutes = ROUTES.filter((route) => route.status === 'available');
-const requestedRoute = availableRoutes.find((route) => route.id === query.get('route'));
+const requestedRoute = developerLab?.route ?? availableRoutes.find((route) => route.id === query.get('route'));
 const route = requestedRoute ?? availableRoutes[0] ?? FOLDED_ROUTE;
 const history = new RouteHistory();
 const sim = new Simulation(route, { geometryOnly: true });
+if (developerLab) sim.setAbilityProfile(wholeBodyLabProfile(developerLab, query.get('rating')));
 const gameplay = new RouteGameplay(sim, route, history);
 const game = get('game');
 const canvas = get<HTMLCanvasElement>('wall-canvas');
@@ -96,6 +99,7 @@ const drawPointers = get<HTMLInputElement>('draw-pointers');
 const browserMetrics = get('browser-metrics');
 let previewDirty = true;
 const dialog = get<HTMLDialogElement>('debug-dialog');
+let replayLab: ReturnType<typeof replayWholeBodyLab>;
 let overviewMode = false;
 let portraitBlocked = false;
 const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !settingsPanel.open && !pauseMenu.open && !sim.paused;
@@ -261,7 +265,7 @@ async function mountRoutePreview() {
 angle.min = String(WORLD.minWallDeg);
 angle.max = String(WORLD.maxWallDeg);
 for (const { segment } of sim.wallPanels) segmentSelect.add(new Option(segment.label, segment.id));
-segmentSelect.value = 'vertical';
+segmentSelect.value = sim.wallPanels.some(({ segment }) => segment.id === 'vertical') ? 'vertical' : sim.wallPanels[0]?.segment.id ?? '';
 function reflectSegment() { angle.value = String(sim.wall.segments?.find((segment) => segment.id === segmentSelect.value)?.angle ?? sim.wallAngle); }
 reflectSegment();
 segmentSelect.addEventListener('change', reflectSegment);
@@ -318,6 +322,7 @@ function reflectGameplay(): void {
     warningUntil = warningCooldown = 0;
     applyCharacterMode();
     input.reset();
+    if (spawned && state === 'Climbing' && developerLab) prepareWholeBodyLab(developerLab, sim);
     renderer.resetTracking();
     strain.reset();
   }
@@ -406,7 +411,15 @@ function retry(): void {
   pauseMenu.close();
   reflectGameplay();
 }
-function returnToRoutes(): void { gameplay.toSelection(); reflectGameplay(); }
+function returnToRoutes(): void {
+  gameplay.toSelection();
+  if (developerLab) {
+    const url = new URL(location.href);
+    url.searchParams.delete('lab');
+    url.searchParams.delete('rating');
+    location.assign(url);
+  } else reflectGameplay();
+}
 routeBack.addEventListener('click', returnToRoutes);
 get('result-routes').addEventListener('click', returnToRoutes);
 get('result-retry').addEventListener('click', retry);
@@ -454,6 +467,61 @@ function closeDebug(): void {
 }
 get<HTMLButtonElement>('debug-close').addEventListener('click', closeDebug);
 dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDebug(); });
+const labSetup = document.createElement('div');
+labSetup.className = 'debug-actions';
+const labChoice = document.createElement('select');
+labChoice.setAttribute('aria-label', '全身动作专项场景');
+for (const [id, label] of Object.entries(WHOLE_BODY_LABS)) labChoice.add(new Option(label, id));
+if (developerLab) labChoice.value = developerLab.id;
+const labRating = document.createElement('select');
+labRating.setAttribute('aria-label', '专项属性等级');
+labRating.add(new Option('场景默认属性', ''));
+for (const rating of ['5', '60', '100', '150']) labRating.add(new Option(`专项属性 ${rating}`, rating));
+labRating.value = query.get('rating') ?? '';
+const openLab = document.createElement('button');
+openLab.type = 'button';
+openLab.textContent = '打开专项场景';
+openLab.addEventListener('click', () => {
+  const url = new URL(location.href);
+  url.searchParams.set('dev', '1');
+  url.searchParams.delete('route');
+  url.searchParams.set('lab', labChoice.value);
+  if (labRating.value) url.searchParams.set('rating', labRating.value);
+  else url.searchParams.delete('rating');
+  location.assign(url);
+});
+labSetup.append('全身动作测试', labChoice, labRating, openLab);
+if (developerLab) {
+  const comparison = document.createElement('select');
+  if (developerLab.id === 'reach-comparison') {
+    comparison.setAttribute('aria-label', '可达性对照动作');
+    comparison.add(new Option('静态摇杆', 'direct'));
+    comparison.add(new Option('58% 静态蓄力', 'charged'));
+    comparison.add(new Option('满蓄 Dyno', 'dyno'));
+    comparison.value = 'dyno';
+    labSetup.append(comparison);
+  } else if (developerLab.id === 'flag-smear') {
+    comparison.setAttribute('aria-label', '自由脚支撑对照');
+    comparison.add(new Option('悬空配重', 'air'));
+    comparison.add(new Option('抵墙摩擦', 'smear'));
+    labSetup.append(comparison);
+  }
+  const replay = document.createElement('button');
+  replay.type = 'button';
+  replay.textContent = '执行标准动作';
+  replay.addEventListener('click', () => {
+    if (!gameplay.canInput || sim.paused) { text(debugNote, '请先开始攀爬并恢复模拟。'); return; }
+    const lab = comparison.value === 'direct' || comparison.value === 'charged'
+      ? { ...developerLab, intent: { ...developerLab.intent, mode: 'ChargedStaticMove' as const,
+        charge: comparison.value === 'charged' ? .58 : 0 } } : developerLab;
+    const action = replayWholeBodyLab(lab, sim, comparison.value === 'smear');
+    if (!action) { text(debugNote, '请等待当前动作结束后再试。'); return; }
+    closeDebug();
+    replayLab = action;
+  });
+  labSetup.append(replay);
+}
+dialog.querySelector('.debug-actions')?.after(labSetup);
 get<HTMLButtonElement>('pose-step').addEventListener('click', () => {
   const paused = sim.paused;
   sim.paused = false;
@@ -843,6 +911,7 @@ let uiTime = 0;
 let previewTime = 0;
 const clock = new FixedClock();
 function suspendTiming(): void {
+  replayLab = undefined;
   last = undefined;
   clock.clear();
   input.clearGestures();
@@ -877,6 +946,7 @@ function frame(now: number): void {
     clock.advance(elapsed, (seconds) => {
       const inputBefore = gameplayAllowed();
       if (inputBefore) input.prepare(now);
+      if (replayLab && !replayLab(seconds)) replayLab = undefined;
       gameplay.step(seconds);
       if (inputBefore && gameplayAllowed()) input.step();
       else if (inputBefore) input.clearGestures();

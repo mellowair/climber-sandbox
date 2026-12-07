@@ -1,76 +1,165 @@
-import { footSupportFactor } from './foot-support.ts';
-import { add, clamp, clamp01, dot, length, rad, scale, sub, unit, v } from './math.ts';
+import { CLIMB_INPUT } from './config.ts';
+import { performanceRating } from './growth.ts';
+import { add, clamp, clamp01, cross, dot, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap, side } from './model.ts';
 import type { Limb, LimbMap, Pose } from './model.ts';
 import type { Support } from './loads.ts';
 import type { Skeleton } from './rig.ts';
-import { forceQuality, supportCone } from './support-cone.ts';
-import type { SupportSnapshot } from './support-loads.ts';
+import { forceQuality } from './support-cone.ts';
+import type { SupportLimb, SupportSnapshot } from './support-loads.ts';
 import { abilityScale, readAbility } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
-import { performanceRating } from './growth.ts';
 
-export const COOP = { starts: .46, release: .80, minimumFoot: .12, minimumOutput: .14, minimumStep: .0025,
-  maximumSetbacks: .23, maximumPelvisDrive: .042, maxYaw: 7, maxForceError: .39, maxMomentError: .49 };
+export const COOP = {
+  starts: CLIMB_INPUT.tapSeconds / CLIMB_INPUT.chargeSeconds, release: CLIMB_INPUT.tapSeconds / CLIMB_INPUT.chargeSeconds,
+  minimumStep: .0025, maximumSetbacks: .23, maximumPelvisDrive: .055, maxForceError: .39, maxMomentError: .49,
+  minimumReaction: .035, minimumAlignment: .18,
+  driveTicks: 2, driveAttempts: 3, baseTravel: .32, driveTravel: .53, bridgeFootBelowPelvis: .43,
+  retainedVelocityTime: .12, catchEffectiveMass: .19,
+};
 export type CooperativeTraits = { deadpointTiming?: number; contactControl?: number; oneFootPower?: number; inertiaControl?: number };
-export type CooperativeDrive = {
-  direction: Vec3; charge: number; output: number; shares: LimbMap<number>; feet: readonly { limb: Limb; score: number }[];
-  push: Vec3; turn: number; releaseFoot?: Limb;
+type Hand = 'leftHand' | 'rightHand';
+type Foot = 'leftFoot' | 'rightFoot';
+export type DriveKind = 'Frontal' | 'Rotational';
+type DriveTemplate = { kind: DriveKind; pushFoot: Foot; tensionFoot: Foot; supportHand: Hand };
+export const COOPERATIVE_TEMPLATES: Readonly<Record<Hand, readonly DriveTemplate[]>> = {
+  rightHand: [
+    { kind: 'Frontal', pushFoot: 'leftFoot', tensionFoot: 'rightFoot', supportHand: 'leftHand' },
+    { kind: 'Rotational', pushFoot: 'rightFoot', tensionFoot: 'leftFoot', supportHand: 'leftHand' },
+  ],
+  leftHand: [
+    { kind: 'Frontal', pushFoot: 'rightFoot', tensionFoot: 'leftFoot', supportHand: 'rightHand' },
+    { kind: 'Rotational', pushFoot: 'leftFoot', tensionFoot: 'rightFoot', supportHand: 'rightHand' },
+  ],
+};
+export type CooperativeDrive = DriveTemplate & {
+  direction: Vec3; charge: number; output: number; shares: LimbMap<number>; feet: readonly { limb: Foot; score: number }[];
+  push: Vec3; legAxis: Vec3; turn: number; torsoTurn: number; releaseFoot?: Foot; reaction: Vec3; driveAcceleration: number;
+  preload: number; wallNormal: Vec3; score: number;
 };
 
-export function cooperativeDrive(acting: Limb, direction: Vec3, charge: number, contacts: readonly Support[],
-  rig: Skeleton, loaded: SupportSnapshot, profile: AbilityProfile, fatigue: LimbMap<number>, traits: CooperativeTraits = {}): CooperativeDrive | null {
-  if (!isHand(acting) || charge < COOP.starts || charge >= 1 || length(direction) < 1e-5) return null;
-  const shares = limbMap(() => 0);
-  const heading = unit(direction);
-  const feet: { limb: Limb; score: number }[] = [];
-  let weightedPush = v();
-  for (const { limb, contact, strength } of contacts) {
-    if (limb === acting || strength <= 0) continue;
-    const hand = isHand(limb);
-    const cone = supportCone(limb, contact);
-    const chain = rig.limbs[limb];
-    const extension = unit(sub(chain.root, contact.point), heading);
-    const supportDirection = unit(add(scale(heading, .70), scale(extension, .30)));
-    const alignment = Math.max(0, ...cone.rays.map((ray) => Math.max(0, dot(ray, supportDirection))
-      * Math.sqrt(forceQuality(contact, ray))));
-    if (alignment < .12) continue;
-    const reading = loaded.limbs[limb];
-    const bearing = !hand && contact.auxiliary ? clamp01(reading.pressure / 14) : 1;
-    const engagement = hand ? contact.placement?.engagement ?? 1 : footSupportFactor(contact, chain.wrist);
-    const quality = contact.quality * (contact.volumeSurface?.quality ?? (hand ? contact.hold.grip : contact.hold.step))
-      * (contact.placement?.fit ?? 1) * engagement;
-    const context = { limb, action: 'charged-static' as const, holdType: contact.hold.type, gripMode: contact.placement?.gripMode };
-    const strengthAttribute = hand ? 'Strength' : 'LegStrength';
-    const leverage = hand ? .58 : (.69 + .28 * Math.sin(chain.flex));
-    const score = clamp01(quality) * alignment * bearing * strength * leverage * fatigue[limb] *
-      Math.sqrt(abilityScale(readAbility(profile, 'Power', context), 'Power') * abilityScale(readAbility(profile, strengthAttribute, context), strengthAttribute));
-    if (!hand && score < COOP.minimumFoot) continue;
-    shares[limb] = score;
-    if (!hand) {
-      feet.push({ limb, score });
-      weightedPush = add(weightedPush, scale(extension, score));
-    }
+export type CooperativeContext = { pose?: Pose; target?: Vec3; targetNormal?: Vec3 };
+
+function availableForce({ contact, strength, limb }: Support, reading: SupportLimb, axis: Vec3): number {
+  const contactLimit = reading.baseGrip * reading.holdQuality * contact.quality * reading.fatigueFactor * reading.fitFactor
+    * reading.engagement * strength * forceQuality(contact, axis);
+  let capacity = Math.min(contactLimit, Math.max(0, reading.muscleCapacity - reading.muscle));
+  if (!isHand(limb) && reading.cone?.mode === 'friction') {
+    // Smearing requires compression already present in the pose; a floating foot cannot self-preload a friction hold.
+    const normal = reading.cone.normal;
+    const normalPart = dot(axis, normal);
+    capacity = normalPart > 1e-6 ? Math.min(capacity, reading.pressure * 1.3 / normalPart) : 0;
   }
-  feet.sort((a, b) => b.score - a.score);
-  if (!feet.length) return null;
-  const context = { limb: acting, action: 'charged-static' as const };
-  const coordinated = .33 + .0032 * performanceRating(readAbility(profile, 'Coordination', context), 'Coordination')
-    + .0037 * performanceRating(readAbility(profile, 'Core', context), 'Core')
-    + .0014 * performanceRating(readAbility(profile, 'Flexibility', context), 'Flexibility');
-  const arm = Math.sqrt(abilityScale(readAbility(profile, 'Strength', context), 'Strength')) * fatigue[acting];
-  const leg = feet.length === 1 ? clamp(traits.oneFootPower ?? 1, .75, 1.25) : 1;
-  const raw = feet.reduce((sum, { score }) => sum + score, 0) * coordinated * arm * leg * (.55 + .45 * charge);
-  const output = raw <= .80 ? raw : .80 + .20 * (1 - Math.exp(-(raw - .80) / .20));
-  if (output < COOP.minimumOutput) return null;
-  const push = unit(add(scale(heading, .65), scale(unit(weightedPush, heading), .35)));
-  const turn = rad(COOP.maxYaw) * side(acting) * (.55 + .45 * charge) * output;
-  return { direction: heading, charge, output, shares, feet, push, turn };
+  return capacity;
 }
 
-export function cooperativePose(pose: Pose, drive: CooperativeDrive, amount: number): Pose {
-  return { ...pose, pelvis: add(pose.pelvis, scale(drive.push, COOP.maximumPelvisDrive * drive.output * amount)),
-    turn: (pose.turn ?? 0) + drive.turn * amount,
-    lean: pose.lean - drive.direction.x * .048 * drive.output * amount };
+function reactionFor(support: Support, reading: SupportLimb, heading: Vec3, leg: Vec3, scaleForCharge: number) {
+  const cone = reading.cone;
+  if (!cone) return null;
+  const desired = unit(add(scale(heading, .68), scale(leg, .32)));
+  let best: { reaction: Vec3; alignment: number; projected: number; score: number } | null = null;
+  for (const axis of cone.rays) {
+    const alignment = dot(axis, heading);
+    if (alignment < COOP.minimumAlignment || dot(axis, cone.normal) <= 1e-6 || dot(axis, leg) < .10) continue;
+    const capacity = availableForce(support, reading, axis);
+    // Other valid reaction rays also remain available to the wrench solver during the live drive.
+    const force = Math.max(0, capacity - Math.max(0, dot(reading.force, axis)) * .52) * scaleForCharge;
+    const projected = force * alignment;
+    const score = projected * Math.max(.18, dot(axis, desired));
+    if (score > (best?.score ?? 0)) best = { reaction: scale(axis, force), alignment, projected, score };
+  }
+  return best;
+}
+
+function holdsLoad(support: Support, reading: SupportLimb, bodyWeight: number): boolean {
+  return support.strength > 0 && reading.cone !== null &&
+    reading.cone.rays.some((axis) => availableForce(support, reading, axis) > bodyWeight * COOP.minimumReaction);
+}
+
+export function cooperativeDrives(acting: Limb, direction: Vec3, charge: number, contacts: readonly Support[],
+  rig: Skeleton, loaded: SupportSnapshot, profile: AbilityProfile, fatigue: LimbMap<number>, traits: CooperativeTraits = {},
+  context: CooperativeContext = {}): CooperativeDrive[] {
+  if (!isHand(acting) || !Number.isFinite(charge) || charge < COOP.starts || charge >= 1 || !finitePoint(direction) || length(direction) < 1e-5) return [];
+  const handId = acting as Hand;
+  const heading = unit(direction);
+  const bodyWeight = Math.max(1, length(loaded.gravity));
+  const action = { limb: acting, action: 'charged-static' as const };
+  const skill = (attribute: 'Coordination' | 'Core' | 'Flexibility' | 'Balance') => performanceRating(readAbility(profile, attribute, action), attribute);
+  const coordination = skill('Coordination'), core = skill('Core'), flexibility = skill('Flexibility'), balance = skill('Balance');
+  const arm = Math.sqrt(abilityScale(readAbility(profile, 'Strength', action), 'Strength')) * fatigue[acting];
+  const stance = new Map(contacts.map((contact) => [contact.limb, contact]));
+  const candidates: CooperativeDrive[] = [];
+  for (const template of COOPERATIVE_TEMPLATES[handId]) {
+    const { pushFoot, tensionFoot, supportHand, kind } = template;
+    const pushing = stance.get(pushFoot), tension = stance.get(tensionFoot), gripping = stance.get(supportHand);
+    if (!pushing || !tension || !gripping || !holdsLoad(tension, loaded.limbs[tensionFoot], bodyWeight) ||
+      !holdsLoad(gripping, loaded.limbs[supportHand], bodyWeight)) continue;
+    const pushLoad = loaded.limbs[pushFoot];
+    const chain = rig.limbs[pushFoot];
+    if (!pushLoad.cone || pushing.strength <= 0 || chain.reach > .986) continue;
+    const normal = unit(add(pushLoad.cone.wall, loaded.limbs[tensionFoot].cone!.wall), pushLoad.cone.wall);
+    const right = unit(cross(v(0, 1), normal), v(1));
+    const leg = unit(sub(chain.root, pushing.contact.point), heading);
+    const leverage = clamp01((chain.maxReach - length(sub(chain.root, pushing.contact.point))) / Math.max(.04, chain.maxReach * .23));
+    const legContext = { limb: pushFoot, action: 'charged-static' as const, holdType: pushing.contact.hold.type };
+    const power = Math.sqrt(abilityScale(readAbility(profile, 'Power', legContext), 'Power'));
+    const coordinated = clamp(.36 + .0028 * coordination + .0027 * core + .0013 * flexibility, .35, 1.12);
+    const chargeOutput = clamp((.35 + .65 * charge) * coordinated * (.66 + .34 * leverage) * power
+      * clamp(traits.oneFootPower ?? 1, .75, 1.25), .10, 1);
+    const support = reactionFor(pushing, pushLoad, heading, leg, chargeOutput);
+    if (!support || support.projected < bodyWeight * COOP.minimumReaction) continue;
+    const driveAcceleration = support.projected / bodyWeight * 9.81;
+    const rawOutput = (driveAcceleration / 8.7) * (.70 + .30 * arm);
+    const output = rawOutput <= .80 ? rawOutput : .80 + .20 * (1 - Math.exp(-(rawOutput - .80) / .20));
+    const lateral = dot(heading, right);
+    const desiredHand = context.target ?? add(rig.limbs[acting].end, scale(heading, .45));
+    const reach = sub(desiredHand, rig.limbs[acting].root);
+    const crossBody = clamp01(-dot(unit(reach, heading), right) * side(acting));
+    const climbAngle = clamp01(-(context.targetNormal ?? normal).y);
+    const outsideReach = clamp01((length(reach) / rig.limbs[acting].maxReach - .95) / .45);
+    const turnNeed = clamp01(.61 * Math.abs(lateral) + .27 * crossBody + .22 * climbAngle
+      + .22 * outsideReach + .62 * Math.abs(context.pose?.turn ?? 0));
+    const currentTurn = context.pose?.turn ?? 0;
+    const turnSign = Math.sign(side(acting) * (.38 - dot(unit(reach, heading), normal)) + lateral * .44) || side(acting);
+    const turn = kind === 'Rotational' ? turnSign * rad(14 + 9 * turnNeed + .055 * flexibility) * (.56 + .44 * output)
+      : currentTurn * -.52 + lateral * rad(3);
+    const turnSuitability = kind === 'Rotational' ? .73 + turnNeed * .66 : 1.19 - turnNeed * .49;
+    const push = unit(add(scale(heading, kind === 'Rotational' ? .76 : .79), scale(unit(support.reaction), kind === 'Rotational' ? .24 : .21)));
+    const shares = limbMap((limb) => limb === pushFoot ? 1 : limb === tensionFoot ? .52 : limb === supportHand ? .38 : .22);
+    const torsoTurn = kind === 'Rotational' ? -.31 * turn : -.15 * turn;
+    candidates.push({ ...template, direction: heading, charge, output, shares, feet: [{ limb: pushFoot, score: support.projected / bodyWeight }],
+      push, legAxis: leg, turn, torsoTurn, releaseFoot: pushFoot, reaction: support.reaction, driveAcceleration, wallNormal: normal,
+      preload: (.028 + .047 * charge) * (.66 + .34 * output), score: turnSuitability * support.score * (1 + balance * .001) });
+  }
+  return candidates.sort((a, b) => b.score - a.score);
+}
+
+export function cooperativeDrive(acting: Limb, direction: Vec3, charge: number, contacts: readonly Support[],
+  rig: Skeleton, loaded: SupportSnapshot, profile: AbilityProfile, fatigue: LimbMap<number>, traits: CooperativeTraits = {},
+  context?: CooperativeContext): CooperativeDrive | null {
+  return cooperativeDrives(acting, direction, charge, contacts, rig, loaded, profile, fatigue, traits, context)[0] ?? null;
+}
+
+export function cooperativePreparation(pose: Pose, drive: CooperativeDrive, amount: number): Pose {
+  const progress = clamp01(amount);
+  const shift = add(scale(drive.push, -.62), add(v(0, -.38), scale(drive.wallNormal, -.16)));
+  return { ...pose, pelvis: add(pose.pelvis, scale(shift, drive.preload * progress)),
+    turn: (pose.turn ?? 0) + drive.turn * .46 * progress,
+    torsoTurn: (pose.torsoTurn ?? 0) + drive.torsoTurn * .52 * progress,
+    pitch: pose.pitch + rad(mix(4, 8, drive.charge)) * progress };
+}
+
+export function cooperativePose(pose: Pose, drive: CooperativeDrive, amount: number, stage: 'drive' | 'transfer' = 'drive'): Pose {
+  const phase = clamp01(amount);
+  const travel = COOP.maximumPelvisDrive * drive.output * phase;
+  const pressingTurn = drive.kind === 'Rotational' && stage === 'drive';
+  // While the foot is still planted, a lateral shift alone can close the pushing hip. Move along the leg axis
+  // as well and reserve the larger hip rotation for transfer after the contact is released.
+  const legShare = pressingTurn ? .16 + .37 * clamp01((.65 - dot(drive.push, drive.legAxis)) / .65) : 0;
+  const heading = unit(add(scale(drive.push, 1 - legShare), scale(drive.legAxis, legShare)), drive.push);
+  return { ...pose, pelvis: add(pose.pelvis, scale(heading, travel)),
+    turn: (pose.turn ?? 0) + drive.turn * phase * (pressingTurn ? .44 : 1),
+    torsoTurn: (pose.torsoTurn ?? 0) + drive.torsoTurn * phase,
+    lean: pose.lean - drive.direction.x * (drive.kind === 'Rotational' ? .085 : .048) * drive.output * phase };
 }

@@ -1,5 +1,5 @@
 import { DEFAULT_BODY, MASS, RIG } from './config.ts';
-import { add, angleBetween, clamp, dot, length, rotateZ, scale, sub, unit, v } from './math.ts';
+import { add, angleBetween, clamp, cross, dot, length, rad, rotateZ, scale, sub, unit, v } from './math.ts';
 import { bodyMass } from './center-of-mass.ts';
 import type { MassPoint, MassProfile } from './center-of-mass.ts';
 import type { Vec3 } from './math.ts';
@@ -13,6 +13,7 @@ export type Chain = {
   anchor: Vec3; lengths: readonly [number, number, number]; bend: Vec3; rest: Vec3;
   minFlex: number; maxFlex: number; baseLimit: number;
   terminalRange: { min: number; max: number }; useTerminalBend: boolean;
+  kneeIntent?: { direction: Vec3; amount: number };
 };
 export type LimbSolution = {
   root: Vec3; joint: Vec3; wrist: Vec3; end: Vec3; reach: number; flex: number; baseAngle: number;
@@ -24,7 +25,7 @@ export type Skeleton = {
   massPoints: MassPoint[]; limbCenters: LimbMap<Vec3>;
 };
 
-type Frame = { pelvis: Vec3; chest: Vec3; head: Vec3; up: Vec3; right: Vec3; size: number };
+type Frame = { pelvis: Vec3; chest: Vec3; head: Vec3; up: Vec3; right: Vec3; hipRight: Vec3; size: number };
 
 export function frame(pose: Pose, body: Body): Frame {
   const size = body.heightCm / DEFAULT_BODY.heightCm;
@@ -34,17 +35,24 @@ export function frame(pose: Pose, body: Body): Frame {
     return v(p.x * c + p.z * s, p.y, p.z * c - p.x * s);
   };
   const up = transform(v(0, Math.cos(pose.pitch), Math.sin(pose.pitch)));
-  const right = transform(v(1, 0, 0));
+  const hipRight = transform(v(1, 0, 0));
+  const ribTurn = pose.torsoTurn ?? 0;
+  const twist = (axis: Vec3) => {
+    const upComponent = scale(up, dot(axis, up));
+    return add(upComponent, add(scale(sub(axis, upComponent), Math.cos(ribTurn)), scale(cross(up, axis), Math.sin(ribTurn))));
+  };
   const chest = add(pose.pelvis, scale(up, RIG.torso * size));
   const headPitch = pose.pitch + (pose.headPitch ?? 0);
   const neck = transform(v(0, Math.cos(headPitch), Math.sin(headPitch)));
-  return { pelvis: pose.pelvis, chest, head: add(chest, scale(neck, RIG.neck * size)), up, right, size };
+  return { pelvis: pose.pelvis, chest, head: add(chest, scale(ribTurn ? twist(neck) : neck, RIG.neck * size)),
+    up, right: ribTurn ? twist(hipRight) : hipRight, hipRight, size };
 }
 
 export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb, bodyFrame = frame(pose, body)): Chain {
   const hand = isHand(id);
   const sign = side(id);
-  const { right, up, size } = bodyFrame;
+  const { up, size } = bodyFrame;
+  const right = hand ? bodyFrame.right : bodyFrame.hipRight;
   const spread = (hand ? body.shoulderWidthCm : body.hipWidthCm) / 200;
   const anchor = add(hand ? bodyFrame.chest : bodyFrame.pelvis, scale(right, sign * spread));
   const spanChange = ((body.armSpanCm - body.shoulderWidthCm) - (DEFAULT_BODY.armSpanCm - DEFAULT_BODY.shoulderWidthCm) * size) / 200;
@@ -60,12 +68,14 @@ export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb,
   const limits = limbJointRanges(body, flexibility);
   const hinge = hand ? limits.elbow : limits.knee;
   const outward = scale(right, sign);
+  const knee = hand ? 0 : pose.kneeBias?.[id] ?? 0;
   return {
     anchor, lengths,
     bend: add(scale(outward, hand ? 0.94 : 0.79), add(scale(up, hand ? -0.17 : 0.22), v(0, 0, hand ? 0.44 : 0.66))),
     rest: unit(add(scale(outward, 0.56), scale(up, hand ? 0.83 : -0.83))),
     minFlex: hinge.min, maxFlex: hinge.max, baseLimit: hand ? limits.shoulder : limits.hip,
     terminalRange: hand ? limits.wrist : limits.ankle, useTerminalBend: flexibility > 100,
+    ...(knee > 0 ? { kneeIntent: { direction: add(scale(outward, -.68), v(0, -.91, .29)), amount: knee } } : {}),
   };
 }
 
@@ -119,8 +129,22 @@ function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: numb
   const bendAxis = unit(chain.bend);
   const ambiguous = Math.abs(dot(axis, bendAxis)) > .975;
   const previousPole = fromBend && sub(fromBend, scale(axis, dot(fromBend, axis)));
-  const preferred = ambiguous && previousPole && length(previousPole) > .012
+  let preferred = ambiguous && previousPole && length(previousPole) > .012
     ? unit(previousPole) : perpendicular(axis, chain.bend);
+  if (chain.kneeIntent) {
+    const { amount, direction } = chain.kneeIntent;
+    const tangent = sub(direction, scale(axis, dot(axis, direction)));
+    const weight = clamp(length(tangent) / .20, 0, 1);
+    if (weight > 0) {
+      const across = cross(axis, preferred);
+      const desired = unit(tangent);
+      const cosine = dot(preferred, desired), sine = dot(across, desired);
+      // Avoid an ambiguous 180-degree knee pole when the intended bend points straight back.
+      const nearOpposite = cosine < -.92 ? clamp(Math.abs(sine) / .39, 0, 1) : 1;
+      const angle = clamp(Math.atan2(sine, cosine), -rad(78), rad(78)) * amount * weight * nearOpposite;
+      preferred = add(scale(preferred, Math.cos(angle)), scale(across, Math.sin(angle)));
+    }
+  }
   const outward = nearestPanel(panels, chain.anchor)?.normal ?? v(0, 0, 1);
   const wallClear = perpendicular(axis, outward);
   const extra = penalty ? [unit(add(preferred, scale(wallClear, 2.5))), unit(add(scale(preferred, 2.5), wallClear)),
