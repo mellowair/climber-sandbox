@@ -109,3 +109,22 @@
 @media (prefers-reduced-motion: reduce) {
   .hud-progress-track::before, #stick[data-centered='true'] > span { transition: none; }
 }
+/* Keep the temporary MATCH row and the limb grid independent of posture controls. */
+.posture-controls {
+  position: absolute; inset-inline-end: calc(100% + 8px); inset-block-end: 0;
+  display: flex; align-items: flex-end; gap: 5px; z-index: 3; pointer-events: none;
+}
+.pose-button {
+  display: flex; justify-content: center; align-items: center; gap: 3px;
+  min-width: 44px; min-height: 44px; padding: 0 6px;
+  border: 1px solid #b7c9b474; border-radius: 9px; background: #20342dde; color: #e6eedc;
+  font: 700 11px/1 system-ui, sans-serif; pointer-events: auto; touch-action: none;
+}
+.pose-button svg { width: 16px; height: 16px; }
+.pose-button[aria-pressed='true'] { border-color: #f5da97; background: #35473a; color: #ffe3a4; }
+.pose-status {
+  position: absolute; white-space: nowrap; inset-inline-end: 0; inset-block-end: 49px; display: grid;
+  padding: 4px 7px; border-radius: 5px; background: #22362ded; color: #f5e5c1; font-size: 11px;
+}
+.pose-status small { color: #ffd4a4; }
+.manual-pose-debug pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); }

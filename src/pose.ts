@@ -1,5 +1,5 @@
 import { POSE, RIG, WORLD } from './config.ts';
-import { add, blend, clamp, distance, finitePoint, mix, rad, scale, v } from './math.ts';
+import { add, blend, clamp, distance, finitePoint, length, mix, rad, scale, sub, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { Abilities, Body, LimbMap, Pose, RouteData } from './model.ts';
@@ -10,32 +10,50 @@ import { torsoJointRanges } from './joint-ranges.ts';
 import { growthFraction, performanceRating } from './growth.ts';
 
 export type Targets = Partial<LimbMap<Vec3>>;
+export const manualJointRange = (flexibility: number): number => rad(23 + (clamp(flexibility, 0, 100) - 60) * .15 + 21 * growthFraction(flexibility, 'Flexibility'));
+export const manualBodyRange = (flexibility: number): number => rad(32 + (clamp(flexibility, 0, 100) - 60) * .16 + 29.6 * growthFraction(flexibility, 'Flexibility'));
+
 const feet = ['leftFoot', 'rightFoot'] as const;
 export const poseParametersFinite = (pose: Pose): boolean => finitePoint(pose.pelvis)
   && Number.isFinite(pose.lean) && Number.isFinite(pose.pitch) && Number.isFinite(pose.headPitch ?? 0)
   && Number.isFinite(pose.turn ?? 0) && Number.isFinite(pose.torsoTurn ?? 0)
+  && (!pose.wallRotation || finitePoint(pose.wallRotation))
+  && LIMBS.every((id) => Number.isFinite(pose.jointTurn?.[id] ?? 0))
   && Number.isFinite(pose.kneeBias?.leftFoot ?? 0) && Number.isFinite(pose.kneeBias?.rightFoot ?? 0);
 
 export const poseAngleDelta = (a: Pose, b: Pose): number => Math.max(Math.abs(a.lean - b.lean), Math.abs(a.pitch - b.pitch),
   Math.abs((a.headPitch ?? 0) - (b.headPitch ?? 0)), Math.abs((a.turn ?? 0) - (b.turn ?? 0)),
   Math.abs((a.torsoTurn ?? 0) - (b.torsoTurn ?? 0)),
   Math.abs((a.turn ?? 0) + (a.torsoTurn ?? 0) - (b.turn ?? 0) - (b.torsoTurn ?? 0)),
+  length(sub(a.wallRotation ?? v(), b.wallRotation ?? v())),
+  ...LIMBS.map((id) => Math.abs((a.jointTurn?.[id] ?? 0) - (b.jointTurn?.[id] ?? 0))),
   Math.abs((a.kneeBias?.leftFoot ?? 0) - (b.kneeBias?.leftFoot ?? 0)) * rad(75),
   Math.abs((a.kneeBias?.rightFoot ?? 0) - (b.kneeBias?.rightFoot ?? 0)) * rad(75));
 
 export const blendPose = (a: Pose, b: Pose, t: number): Pose => ({ pelvis: blend(a.pelvis, b.pelvis, t),
   lean: mix(a.lean, b.lean, t), pitch: mix(a.pitch, b.pitch, t),
+  ...(a.wallRotation || b.wallRotation ? { wallRotation: blend(a.wallRotation ?? v(), b.wallRotation ?? v(), t) } : {}),
+  ...(a.jointTurn || b.jointTurn ? { jointTurn: Object.fromEntries(LIMBS.filter((id) => a.jointTurn?.[id] !== undefined || b.jointTurn?.[id] !== undefined)
+    .map((id) => [id, mix(a.jointTurn?.[id] ?? 0, b.jointTurn?.[id] ?? 0, t)])) } : {}),
   ...(a.headPitch !== undefined || b.headPitch !== undefined ? { headPitch: mix(a.headPitch ?? 0, b.headPitch ?? 0, t) } : {}),
   ...(a.turn !== undefined || b.turn !== undefined ? { turn: mix(a.turn ?? 0, b.turn ?? 0, t) } : {}),
   ...(a.torsoTurn !== undefined || b.torsoTurn !== undefined ? { torsoTurn: mix(a.torsoTurn ?? 0, b.torsoTurn ?? 0, t) } : {}),
   ...(a.kneeBias || b.kneeBias ? { kneeBias: Object.fromEntries(feet.flatMap((id) => a.kneeBias?.[id] !== undefined || b.kneeBias?.[id] !== undefined
     ? [[id, mix(a.kneeBias?.[id] ?? 0, b.kneeBias?.[id] ?? 0, t)]] : [])) } : {}) });
 
-export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD, flexibility = 60): Pose {
+export function boundedPose(pose: Pose, bounds: RouteData['bounds'] = WORLD, flexibility = 60, perLimb?: Partial<LimbMap<number>>): Pose {
   const ranges = torsoJointRanges(flexibility, bounds.maxZ !== undefined);
   const torsoRange = pose.torsoTurn === undefined ? 0 : rad(24 + 22 * growthFraction(flexibility, 'Flexibility'));
   const kneeRange = pose.kneeBias ? Math.min(1, .52 + .004 * performanceRating(flexibility, 'Flexibility')) : 0;
+  const wallAngle = pose.wallRotation ? length(pose.wallRotation) : 0;
+  const wallRange = manualBodyRange(flexibility);
   return {
+    ...(pose.wallRotation ? { wallRotation: scale(pose.wallRotation, wallAngle > wallRange ? wallRange / wallAngle : 1) } : {}),
+    ...(pose.jointTurn ? { jointTurn: Object.fromEntries(LIMBS.filter((id) => pose.jointTurn?.[id] !== undefined)
+      .map((id) => {
+        const limit = manualJointRange(perLimb?.[id] ?? flexibility);
+        return [id, clamp(pose.jointTurn![id]!, -limit, limit)];
+      })) } : {}),
     pelvis: v(clamp(pose.pelvis.x, bounds.minX + 0.06, bounds.maxX - 0.06), clamp(pose.pelvis.y, bounds.minY + 0.28, bounds.maxY - 0.18),
       clamp(pose.pelvis.z, bounds.minZ ?? POSE.minDepth, bounds.maxZ ?? POSE.maxDepth)),
     lean: clamp(pose.lean, -ranges.lean, ranges.lean),
@@ -64,7 +82,7 @@ export function legalPose(pose: Pose, body: Body, abilities: Abilities, targets:
 export function limitPose(from: Pose, to: Pose, body: Body, abilities: Abilities, targets: Targets, bounds?: RouteData['bounds'],
   panels?: readonly SegmentFrame[]): { pose: Pose; limited: boolean } {
   if (!poseParametersFinite(to)) return { pose: from, limited: true };
-  const target = boundedPose(to, bounds, abilities.Flexibility);
+  const target = boundedPose(to, bounds, abilities.Flexibility, abilities.jointFlexibility);
   const slices = Math.max(1, Math.ceil(distance(from.pelvis, target.pelvis) / POSE.pathSpaceStep), Math.ceil(poseAngleDelta(from, target) / rad(3)));
   for (let i = 1; i <= slices; i++) {
     if (legalPose(blendPose(from, target, i / slices), body, abilities, targets, panels)) continue;

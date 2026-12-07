@@ -54,6 +54,14 @@ export class InputController {
   get dynamicReady(): boolean { return this.controls.dynamicReady(performance.now()); }
   get charging(): boolean { return this.controls.isCharging(performance.now()); }
   get mode() { return this.controls.mode(performance.now()); }
+  get poseMode() { return this.controls.poseMode; }
+  get postureSubject() { return this.controls.postureSubject; }
+  togglePose(): void {
+    if (this.hooks.enabled() && this.controls.togglePose()) this.clearTarget();
+  }
+  togglePostureSubject(): void {
+    if (this.hooks.enabled()) this.controls.togglePostureSubject();
+  }
   get waitNeutral(): boolean { return this.controls.waitNeutral; }
   get lastSwap() { return this.controls.lastSwap; }
   get selectedTarget(): WorldTarget | null { return this.target; }
@@ -93,12 +101,14 @@ export class InputController {
 
   prepare(now: number): void {
     const magnitude = Math.hypot(this.direction.x, this.direction.y);
-    const wall = this.directionFor(this.selected, this.direction);
+    const wall = this.poseMode && this.postureSubject === 'body' ?
+      this.renderer.toWallDirection(this.direction, this.sim.pose.pelvis, this.sim.panelAt(this.sim.pose.pelvis))
+      : this.directionFor(this.selected, this.direction);
     const screenDirection = unit(v(this.direction.x, this.direction.y), v());
     this.controls.prepare(now, scale(v(wall.x, wall.y), magnitude), this.aimDirection(this.controls.press?.limb ?? this.selected), (from, to) => {
       const difference = sub(this.renderer.projection.project(to), this.renderer.projection.project(from));
       return dot(unit(v(difference.x, difference.y), v()), screenDirection);
-    });
+    }, this.direction);
   }
 
   step(): void { this.controls.next(); }
@@ -156,7 +166,7 @@ export class InputController {
   private mountCanvas(): void {
     const { canvas } = this.nodes;
     canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || this.dragging || !this.hooks.enabled()) return;
+      if (event.button !== 0 || this.dragging || this.poseMode || !this.hooks.enabled()) return;
       event.preventDefault();
       this.dragging = { id: event.pointerId, start: v(event.clientX, event.clientY) };
       canvas.setPointerCapture(event.pointerId);
@@ -249,6 +259,12 @@ export class InputController {
     if (!this.hooks.enabled() || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target instanceof HTMLElement && target.isContentEditable) return;
+    if (!event.repeat && (event.code === 'KeyP' || event.code === 'KeyB')) {
+      event.preventDefault();
+      if (event.code === 'KeyP') this.togglePose();
+      else this.togglePostureSubject();
+      return;
+    }
     if (keys[event.key]) {
       event.preventDefault();
       this.arrows.add(event.key);

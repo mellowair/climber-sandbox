@@ -14,7 +14,7 @@ import type { WallView } from './wall-projection.ts';
 import { contactOutlines, contactOptima, panelContact } from './holds.ts';
 import { assistEnvelope } from './contact-assist.ts';
 import type { AssistReading } from './contact-assist.ts';
-import { add, clamp, distance, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
+import { add, blend, clamp, distance, dot, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand, LIMBS } from './model.ts';
 import { gravityDirection } from './wall-geometry.ts';
@@ -36,7 +36,7 @@ export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
 type Skin = Readonly<Record<string, Layers | undefined>>;
-export type Overlays = { bones: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; optimal?: boolean; endpointDetails?: boolean; colliders?: boolean; rockSolids?: boolean; supportForces?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
+export type Overlays = { bones: boolean; manualPoles?: boolean; targets: boolean; com: boolean; gravity: boolean; contacts: boolean; mass: boolean; range: boolean; assist?: boolean; areas?: boolean; optimal?: boolean; endpointDetails?: boolean; colliders?: boolean; rockSolids?: boolean; supportForces?: boolean; avoidance?: boolean; quality?: boolean; motion?: boolean; ids?: boolean };
 
 function pixelRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
@@ -482,11 +482,11 @@ export class Renderer {
     ctx.clip();
   }
 
-  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null): void {
+  draw(sim: Simulation, selected: Limb, aim: Preview | null, view: Overlays, overview = false, target?: WorldTarget | null, posture?: Limb | 'body'): void {
     const camera = this.camera;
     const q = (metres: number) => Math.round(metres * camera.scale * 4);
     const flags = [view.bones, view.targets, view.com, view.gravity, view.contacts, view.mass, view.range, view.areas, view.optimal,
-      view.assist, view.endpointDetails, view.colliders, view.rockSolids, view.supportForces, view.avoidance, view.quality, view.motion, view.ids]
+      view.assist, view.manualPoles, view.endpointDetails, view.colliders, view.rockSolids, view.supportForces, view.avoidance, view.quality, view.motion, view.ids]
       .map((flag) => flag ? '1' : '0').join('');
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
@@ -499,7 +499,7 @@ export class Renderer {
     const strained = this.strainVisual > 0 && !!this.strain && (this.strain.torso > .10 || Math.max(...Object.values(this.strain.tremor)) > .18);
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 760
       : event.type === 'ContactGood' || event.type === 'ContactPerfect' ? CONTACT_FEEDBACK.labelMs : 220));
-    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, overview, candidate, strained, this.feedbackVisual,
+    const key = [q(camera.center.x), q(camera.center.y), Math.round(camera.scale * 100), camera.mode, flags, contacts, moving, sim.phase, selected, posture, overview, candidate, strained, this.feedbackVisual,
       !!this.impulses.length, target?.holdId, target?.point.x, target?.point.y, target?.point.z, view.range && sim.reachLevels?.result,
       view.range && sim.reachDebug?.goal.x, view.range && sim.reachDebug?.goal.y, view.range && sim.reachDebug?.goal.z,
       view.assist && sim.contactAssist?.targetHold, view.assist && sim.contactAssist?.candidate?.point.x,
@@ -539,6 +539,37 @@ export class Renderer {
     const targetPoint = aim?.possibleContact?.point ?? target?.point;
     this.drawActor(sim, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : [], candidate, strained);
     if (view.bones) this.drawBones(sim.rig);
+    if (posture || view.manualPoles) {
+      const point = posture === 'body' ? sim.rig.pelvis : posture ? sim.rig.limbs[posture].joint : undefined;
+      if (point) {
+        const mark = this.project(point);
+        ctx.save();
+        ctx.strokeStyle = '#f7dc9a';
+        ctx.lineWidth = 1.5 / ratio;
+        ctx.beginPath();
+        ctx.arc(mark.x, mark.y, 9 / ratio, Math.PI * .16, Math.PI * 1.75);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (view.manualPoles) {
+        const poles = sim.savedPosture.poles;
+        for (const limb of LIMBS) {
+          const pole = sim.manualPostureReport?.input.subject === limb ? sim.manualPostureReport.actualPole ?? poles[limb] : poles[limb];
+          if (!pole) continue;
+          const chain = sim.rig.limbs[limb];
+          const origin = this.project(blend(chain.root, chain.end, .45));
+          const bend = this.project(add(blend(chain.root, chain.end, .45), scale(pole, .27)));
+          ctx.save();
+          ctx.strokeStyle = LIMB_COLOR[limb];
+          ctx.lineWidth = 2 / ratio;
+          ctx.beginPath();
+          ctx.moveTo(origin.x, origin.y);
+          ctx.lineTo(bend.x, bend.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
     this.drawTechnique(now);
     if (view.ids) this.canvas.dataset.transparentParts = this.transparentParts.join(' ');
     if (this.feedbackVisual > 0 || sim.completed) this.drawFeedback(now, 1 / ratio);

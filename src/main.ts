@@ -106,6 +106,11 @@ let overviewMode = false;
 let portraitBlocked = false;
 const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !settingsPanel.open && !pauseMenu.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
+const poseToggle = get<HTMLButtonElement>('pose-toggle');
+const poseSubjectButton = get<HTMLButtonElement>('pose-subject');
+const poseLabel = get('pose-subject-label');
+const poseLimit = get('pose-limit');
+const poseStatus = get('pose-status');
 const hud = new GameplayHUD(limbButtons, { stick, dyno: get('dyno-ready'), charge: get('charge-readout'), match: matchButton, matchLabel: get('match-label') });
 const reflectMatch = (now = performance.now()) => hud.match(sim.dynamic?.matchStatus, gameplayAllowed() && sim.canOperate, now);
 const useMatch = () => { if (gameplayAllowed() && sim.dynamic?.queueMatch()) reflectMatch(); };
@@ -135,6 +140,28 @@ const input = new InputController(sim, renderer, { stick, canvas, buttons: limbB
   enabled: gameplayAllowed,
   changed: () => { previewDirty = true; },
 });
+poseToggle.addEventListener('click', () => input.togglePose());
+poseSubjectButton.addEventListener('click', () => input.togglePostureSubject());
+function reflectPosture() {
+  const active = input.poseMode;
+  const subject = input.postureSubject;
+  const body = subject === 'body';
+  const report = sim.manualPosture && sim.manualPostureReport?.input.subject === subject ? sim.manualPostureReport : null;
+  if (poseToggle.getAttribute('aria-pressed') !== String(active)) poseToggle.setAttribute('aria-pressed', String(active));
+  if (poseSubjectButton.getAttribute('aria-pressed') !== String(body)) poseSubjectButton.setAttribute('aria-pressed', String(body));
+  poseSubjectButton.hidden = poseStatus.hidden = !active;
+  text(poseLabel, body ? '骨盆 · 躯干' : LIMB_LABELS[subject] + (isHand(subject) ? ' · 肩肘' : ' · 髋膝'));
+  const reason = report?.result?.reason;
+  const limit = report?.outcome === 'busy' ? '摆荡中可调整自由肢体'
+    : reason === 'hold-obstacle' || reason === 'wall-clearance' ? '空间受限'
+    : reason === 'fixed-contact' ? '现有接触限制转动'
+    : reason === 'bone-or-joint' || reason === 'target-reach' ? '关节活动受限'
+    : report?.outcome === 'limited' ? '已到可转动范围'
+    : report?.postureLimit === 'tension' ? '身体张力不足'
+    : report?.postureLimit === 'strength' ? '支撑负荷较高' : '';
+  poseLimit.hidden = !limit;
+  text(poseLimit, limit);
+}
 protectGameGestures(document.querySelectorAll<HTMLElement>('[data-game-surface]'));
 const fullscreen = new FullscreenManager(get<HTMLButtonElement>('fullscreen-toggle'),
   get<HTMLButtonElement>('try-landscape'), get('rotate-help'));
@@ -160,7 +187,7 @@ const topPanel = get('top-control');
 const topBar = get<HTMLProgressElement>('top-progress');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
-const refreshPoseDebug = mountPoseDebug(sim);
+const refreshPoseDebug = mountPoseDebug(sim, () => ({ enabled: input.poseMode, subject: input.postureSubject }));
 const refreshAssistDebug = mountAssistDebug(sim, input, () => renderer.transparentParts, () => sound.latest,
   (limb) => renderer.contactMarkers(sim.rig, limb));
 const refreshSupportDebug = mountSupportDebug(sim);
@@ -180,7 +207,7 @@ get('reach-export').addEventListener('click', () => {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 const bones = get<HTMLInputElement>('bones');
-const overlays = { bones, areas: get<HTMLInputElement>('draw-contact-areas'), optimal: get<HTMLInputElement>('draw-optimal-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
+const overlays = { bones, manualPoles: get<HTMLInputElement>('draw-manual-poles'), areas: get<HTMLInputElement>('draw-contact-areas'), optimal: get<HTMLInputElement>('draw-optimal-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
   rockSolids: get<HTMLInputElement>('draw-rock-solids'), supportForces: get<HTMLInputElement>('draw-support-forces'),
   avoidance: get<HTMLInputElement>('draw-avoidance'), endpointDetails: get<HTMLInputElement>('draw-contact-endpoints'),
   mass: get<HTMLInputElement>('draw-mass'), contacts: get<HTMLInputElement>('draw-contacts'), range: get<HTMLInputElement>('draw-range'),
@@ -980,10 +1007,11 @@ function frame(now: number): void {
   const showStage = gameplay.state !== 'RouteSelection' && gameplay.state !== 'Result';
   if (showStage && !canvas.hidden) {
     renderer.track(sim, elapsed, false, input.selectedTarget, preview);
-    renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget);
+    renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget, input.poseMode ? input.postureSubject : undefined);
   }
   else if (overviewMode && !portraitBlocked && !dialog.open) routePreview?.render();
   hud.input(input, now);
+  reflectPosture();
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
   if (devMode && dialog.open) text(characterMetrics, renderer.characterMetrics);
   requestAnimationFrame(frame);

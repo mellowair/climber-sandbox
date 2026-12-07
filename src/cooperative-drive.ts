@@ -126,14 +126,19 @@ export function cooperativeDrives(acting: Limb, direction: Vec3, charge: number,
     const crossBody = clamp01(-dot(unit(reach, heading), right) * side(acting));
     const climbAngle = clamp01(-(context.targetNormal ?? normal).y);
     const outsideReach = clamp01((length(reach) / rig.limbs[acting].maxReach - .95) / .45);
+    const localUp = unit(cross(normal, right), v(0, 1));
+    const manualYaw = dot(context.pose?.wallRotation ?? v(), localUp);
+    const currentTurn = (context.pose?.turn ?? 0) + manualYaw;
     const turnNeed = clamp01(.61 * Math.abs(lateral) + .27 * crossBody + .22 * climbAngle
-      + .22 * outsideReach + .62 * Math.abs(context.pose?.turn ?? 0));
-    const currentTurn = context.pose?.turn ?? 0;
-    const turnSign = Math.sign(side(acting) * (.38 - dot(unit(reach, heading), normal)) + lateral * .44) || side(acting);
+      + .22 * outsideReach + .62 * Math.abs(currentTurn));
+    const neutralSign = Math.sign(side(acting) * (.38 - dot(unit(reach, heading), normal)) + lateral * .44) || side(acting);
+    const turnSign = Math.abs(manualYaw) > rad(8) ? Math.sign(manualYaw) : neutralSign;
     const rotation = kind === 'Rotational' || kind === 'Supported' && template.releaseFoot;
     const turn = rotation ? turnSign * rad(14 + 9 * turnNeed + .055 * flexibility) * (.56 + .44 * output)
       : currentTurn * -.52 + lateral * rad(3);
-    const turnSuitability = kind === 'Rotational' ? .65 + turnNeed * .84 : 1.25 - turnNeed * .57;
+    const preparedTwist = clamp01((Math.abs(manualYaw) - rad(8)) / rad(20));
+    const turnSuitability = kind === 'Rotational' ? .65 + turnNeed * .84 + .24 * preparedTwist
+      : 1.25 - turnNeed * .57 - .12 * preparedTwist;
     const push = unit(add(scale(heading, rotation ? .76 : .79), scale(unit(support.reaction), rotation ? .24 : .21)));
     const torsoTurn = rotation ? -.31 * turn : -.15 * turn;
     candidates.push({ ...template, direction: heading, charge, output, feet: [{ limb: pushFoot, score: support.projected / bodyWeight }],

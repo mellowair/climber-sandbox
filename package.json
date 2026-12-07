@@ -8,7 +8,7 @@
     "start": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --test test/core.test.ts test/support.test.ts test/contact.test.ts test/body-fit.test.ts test/play-controls.test.ts test/energy.test.ts test/training.test.ts test/reach-volume.test.ts test/dyno-feedback.test.ts test/route-data.test.ts test/route-gameplay.test.ts test/route-results.test.ts test/character-renderer.test.ts test/growth.test.ts test/whole-body-pose.test.ts test/action-failure.test.ts"
+    "test": "node --test test/core.test.ts test/support.test.ts test/contact.test.ts test/body-fit.test.ts test/play-controls.test.ts test/energy.test.ts test/training.test.ts test/reach-volume.test.ts test/dyno-feedback.test.ts test/route-data.test.ts test/route-gameplay.test.ts test/route-results.test.ts test/character-renderer.test.ts test/growth.test.ts test/whole-body-pose.test.ts test/action-failure.test.ts test/manual-posture.test.ts"
   },
   "devDependencies": {
     "@types/three": "0.187.0",

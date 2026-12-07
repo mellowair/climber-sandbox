@@ -34,7 +34,7 @@ export function reachSnapshot(sim: Simulation, selected: Limb, target: WorldTarg
     target: marked && { ...marked, local: panel?.local(marked.point), contactPatches: volume?.hold.contactPatches,
       hold: volume?.hold, selectedPoint: sim.reachDebug?.goal, distanceFromRoot: distance(sim.rig.limbs[selected].root, marked.point) },
     before: sim.lastReachStart, current: reachFrame(sim), reach: sim.reachDebug, levels: sim.reachLevels,
-    wholeBodyDrive: sim.wholeBodyDrive, wholeBodyStatic: sim.wholeBodyStatic, yawVelocity: sim.yawVelocity,
+    manualPosture: sim.manualPostureReport, savedPosture: sim.savedPosture, wholeBodyDrive: sim.wholeBodyDrive, wholeBodyStatic: sim.wholeBodyStatic, yawVelocity: sim.yawVelocity,
     direct, lastDirectConfirmation: sim.lastDirectConfirmation?.limb === selected ? sim.lastDirectConfirmation : null,
     assist: sim.contactAssist?.limb === selected ? sim.contactAssist : null,
     remainingSupport: sim.inspectRemainingSupport(selected),

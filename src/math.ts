@@ -13,6 +13,11 @@ export const unit = (a: Vec3, fallback = v(0, 1, 0)): Vec3 => {
   const norm = length(a);
   return norm > 1e-10 ? scale(a, 1 / norm) : fallback;
 };
+export function rotateAround(point: Vec3, axis: Vec3, angle: number): Vec3 {
+  const cosine = Math.cos(angle);
+  return add(add(scale(point, cosine), scale(cross(axis, point), Math.sin(angle))), scale(axis, dot(axis, point) * (1 - cosine)));
+}
+
 export const rotateZ = (a: Vec3, angle: number): Vec3 => v(a.x * Math.cos(angle) - a.y * Math.sin(angle), a.x * Math.sin(angle) + a.y * Math.cos(angle), a.z);
 export const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
 export const clamp01 = (x: number): number => clamp(x, 0, 1);

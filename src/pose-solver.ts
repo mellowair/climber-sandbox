@@ -12,7 +12,7 @@ import { limbObstacle } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
 import { tracePanels } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
-import { bodyCollision, limbCollision } from './body-collision.ts';
+import { bodyCollision, limbCollision, sweepBody } from './body-collision.ts';
 import type { BodyCollision } from './body-collision.ts';
 
 export type PoseFailure = 'invalid-input' | 'wall-clearance' | 'fixed-contact' | 'target-reach' | 'bone-or-joint' | 'motion-boundary' | 'hold-obstacle';
@@ -36,7 +36,7 @@ export type PoseCheck = {
 type TargetsError = Partial<LimbMap<number>>;
 export type PoseResult = PoseCheck & { pose: Pose; displacement: number; candidates: number; milliseconds: number;
   endpointFeasible?: boolean; exhausted?: boolean };
-export type PosePreference = { poles?: Partial<LimbMap<Vec3>>; hipTurn?: number; shoulderTurn?: number; lean?: number; pitch?: number };
+export type PosePreference = { poles?: Partial<LimbMap<Vec3>>; poleWeights?: Partial<LimbMap<number>>; hipTurn?: number; shoulderTurn?: number; lean?: number; pitch?: number };
 type Context = {
   current: Pose; previous: Skeleton; body: Body; abilities: Abilities; anchors: Targets;
   free: LimbMap<Vec3>; goals: Targets; mass: MassProfile; volumes: readonly HoldVolume[]; bounds: RouteData['bounds'];
@@ -44,7 +44,13 @@ type Context = {
   preference?: PosePreference;
 };
 export type PoseRequest = Context & { direction: Vec3; force: number; wallAngle: number; depth: number; endpointOnly?: boolean };
-type TickRequest = Context & { requested: Pose; candidateLimit?: number };
+type TickRequest = Context & { requested: Pose; candidateLimit?: number; manual?: boolean };
+
+export function limbPole(limb: LimbSolution): Vec3 {
+  const axis = unit(sub(limb.end, limb.root));
+  const bend = sub(limb.joint, limb.root);
+  return unit(sub(bend, scale(axis, dot(bend, axis))), v());
+}
 
 const stage = POSE_STAGE;
 const dirs = [v(0, 1), v(1), v(0, -1), v(-1), v(.707, .707), v(-.707, .707), v(.707, -.707), v(-.707, -.707)];
@@ -63,7 +69,7 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
   const basis = frame(pose, body);
   const panels = context.panels ?? [];
   const targets = limbMap((id) => anchors[id] ?? goals[id] ?? free[id]);
-  let rig = solved ?? solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, {}, context.preference?.poles);
+  let rig = solved ?? solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, {}, context.preference?.poles, context.preference?.poleWeights);
   const needsGeometry = panels.length && LIMBS.every((id) => !(anchors[id] || goals[id]) || rig.limbs[id].valid);
   let clipping = needsGeometry ? bodyCollision(body, rig, panels, context.volumes) : undefined;
   const firstCollision = clipping;
@@ -72,14 +78,14 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
     const limb = LIMBS.find((id) => clipping!.part.startsWith(id));
     if (!limb || overrides[limb]) break;
     const old = previous.limbs[limb];
-    const replacement = solveLimb(withBendHint(chainFor(body, abilities, pose, limb, basis), context.preference?.poles?.[limb]), targets[limb], sub(old.joint, old.root), panels,
+    const replacement = solveLimb(withBendHint(chainFor(body, abilities, pose, limb, basis), context.preference?.poles?.[limb], context.preference?.poleWeights?.[limb]), targets[limb], sub(old.joint, old.root), panels,
       (candidate) => {
         const hit = limbCollision(body, limb, candidate, panels, context.volumes);
         return hit ? 4 + hit.depth * 100 : 0;
       });
     if (!replacement.valid) break;
     overrides[limb] = replacement;
-    rig = solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, overrides, context.preference?.poles);
+    rig = solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, overrides, context.preference?.poles, context.preference?.poleWeights);
     clipping = bodyCollision(body, rig, panels, context.volumes);
   }
   if (panels.length) {
@@ -155,7 +161,7 @@ export function solvePose(input: PoseRequest): PoseResult {
     pelvis: add(current.pelvis, v(movement.x * follow, movement.y * follow, clamp(depth - current.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
     lean: current.lean - movement.x * POSE.leanFollow,
     pitch: current.pitch + movement.y * POSE.pitchFollow * Math.cos(rad(wallAngle)),
-  }, input.preference), bounds, abilities.Flexibility);
+  }, input.preference), bounds, abilities.Flexibility, abilities.jointFlexibility);
   let best: { pose: Pose; check: PoseCheck; cost: number } | undefined;
   let fixedFeasible = false;
   let goalLimit: PoseCheck['goalLimit'];
@@ -196,11 +202,11 @@ export function solvePose(input: PoseRequest): PoseResult {
   };
   tryPose(preferred);
   tryPose(current);
-  if (collision) for (const pose of collisionCorrections(preferred, collision, .14)) tryPose(boundedPose(pose, bounds, abilities.Flexibility));
+  if (collision) for (const pose of collisionCorrections(preferred, collision, .14)) tryPose(boundedPose(pose, bounds, abilities.Flexibility, abilities.jointFlexibility));
   if (!best) for (const variant of abilities.Flexibility > 100 ? [-9, 9, -17, 17, -30, 30] : [-9, 9, -17, 17]) {
-    tryPose(boundedPose({ ...preferred, lean: preferred.lean + rad(variant) }, bounds, abilities.Flexibility));
-    tryPose(boundedPose({ ...preferred, pitch: preferred.pitch + rad(variant) }, bounds, abilities.Flexibility));
-    if (Math.abs(movement.x) > .035 || abilities.Flexibility > 100) tryPose(boundedPose({ ...preferred, turn: (preferred.turn ?? 0) + rad(variant) }, bounds, abilities.Flexibility));
+    tryPose(boundedPose({ ...preferred, lean: preferred.lean + rad(variant) }, bounds, abilities.Flexibility, abilities.jointFlexibility));
+    tryPose(boundedPose({ ...preferred, pitch: preferred.pitch + rad(variant) }, bounds, abilities.Flexibility, abilities.jointFlexibility));
+    if (Math.abs(movement.x) > .035 || abilities.Flexibility > 100) tryPose(boundedPose({ ...preferred, turn: (preferred.turn ?? 0) + rad(variant) }, bounds, abilities.Flexibility, abilities.jointFlexibility));
   }
   const radii = best ? [0, POSE.searchStep[0]] : [0, ...POSE.searchStep];
   for (const variant of stage.angleVariants) {
@@ -209,8 +215,8 @@ export function solvePose(input: PoseRequest): PoseResult {
       for (const directionOffset of radius ? dirs : [v()]) {
         for (const dz of radius ? offsets(radius * .65) : offsets(POSE.searchDepth)) {
           const pelvis = add(preferred.pelvis, add(scale(directionOffset, radius), v(0, 0, dz)));
-          tryPose(boundedPose({ ...preferred, pelvis, lean: preferred.lean + rad(variant) }, bounds, abilities.Flexibility));
-          if (variant) tryPose(boundedPose({ ...preferred, pelvis, pitch: preferred.pitch + rad(variant) }, bounds, abilities.Flexibility));
+          tryPose(boundedPose({ ...preferred, pelvis, lean: preferred.lean + rad(variant) }, bounds, abilities.Flexibility, abilities.jointFlexibility));
+          if (variant) tryPose(boundedPose({ ...preferred, pelvis, pitch: preferred.pitch + rad(variant) }, bounds, abilities.Flexibility, abilities.jointFlexibility));
         }
       }
     }
@@ -225,7 +231,7 @@ export function solvePose(input: PoseRequest): PoseResult {
 export function solvePoseTick(input: TickRequest): PoseResult {
   const started = performance.now();
   const { current, previous, body, abilities, anchors, bounds } = input;
-  const next = boundedPose(preferPose(input.requested, input.preference), bounds, abilities.Flexibility);
+  const next = boundedPose(preferPose(input.requested, input.preference), bounds, abilities.Flexibility, abilities.jointFlexibility);
   let candidates = 0;
   let reason: PoseFailure = 'motion-boundary';
   let obstacleId: string | undefined;
@@ -233,36 +239,55 @@ export function solvePoseTick(input: TickRequest): PoseResult {
   let collision: BodyCollision | undefined;
   const finish = (pose: Pose, check: PoseCheck, failure = check.reason): PoseResult =>
     ({ ...check, feasible: failure === null, reason: failure, pose, displacement: distance(pose.pelvis, current.pelvis), candidates,
-      exhausted: failure !== null && candidates > (input.candidateLimit ?? stage.tickCandidates), milliseconds: performance.now() - started });
+      exhausted: failure !== null && candidates >= (input.candidateLimit ?? stage.tickCandidates), milliseconds: performance.now() - started });
   const fallback = checkPose({ ...input, goals: {} }, current);
   if (!poseParametersFinite(input.requested)
     || Object.values(input.goals).some((target) => !finitePoint(target))) return finish(current, fallback, 'invalid-input');
   const travel = distance(next.pelvis, current.pelvis);
   const angle = poseAngleDelta(next, current);
-  const requested = limitPose(current, blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle)), body, abilities, anchors, bounds, input.panels).pose;
+  const limitedStep = blendPose(current, next, Math.min(1, stage.maxPelvisStep / travel, rad(stage.maxAngleStep) / angle));
+  const requested = input.manual ? limitedStep : limitPose(current, limitedStep, body, abilities, anchors, bounds, input.panels).pose;
   const rough = checkPose(input, requested);
   collision = !rough.feasible ? rough.collision : undefined;
   const variants = [requested, ...(collision ? collisionCorrections(requested, collision, .043).map((pose) => {
     const delta = Math.abs((pose.headPitch ?? 0) - (current.headPitch ?? 0));
-    return boundedPose({ ...pose, headPitch: mix(current.headPitch ?? 0, pose.headPitch ?? 0, Math.min(1, rad(stage.maxAngleStep) / delta)) }, bounds, abilities.Flexibility);
+    return boundedPose({ ...pose, headPitch: mix(current.headPitch ?? 0, pose.headPitch ?? 0, Math.min(1, rad(stage.maxAngleStep) / delta)) }, bounds, abilities.Flexibility, abilities.jointFlexibility);
   }) : []), current, blendPose(current, requested, .5),
-    ...dirs.flatMap((dir) => offsets(stage.tickDepth).map((dz) => boundedPose({ ...requested, pelvis: add(requested.pelvis, add(scale(dir, stage.tickRadius), v(0, 0, dz))) }, bounds, abilities.Flexibility)))];
+    ...dirs.flatMap((dir) => offsets(stage.tickDepth).map((dz) => boundedPose({ ...requested, pelvis: add(requested.pelvis, add(scale(dir, stage.tickRadius), v(0, 0, dz))) }, bounds, abilities.Flexibility, abilities.jointFlexibility)))];
   for (const candidate of variants) {
-    if (++candidates > (input.candidateLimit ?? stage.tickCandidates)) break;
-    if (distance(candidate.pelvis, current.pelvis) > stage.maxPelvisStep + stage.contactTolerance || limitPose(current, candidate, body, abilities, anchors, bounds, input.panels).limited) continue;
+    if (candidates >= (input.candidateLimit ?? stage.tickCandidates)) break;
+    candidates++;
+    if (distance(candidate.pelvis, current.pelvis) > stage.maxPelvisStep + stage.contactTolerance || !input.manual && limitPose(current, candidate, body, abilities, anchors, bounds, input.panels).limited) continue;
     let last = previous;
     let accepted: PoseCheck | undefined;
     for (let i = 1; i <= stage.pathSubdivisions; i++) {
       const progress = i / stage.pathSubdivisions;
       const goals: Targets = {};
       for (const id of LIMBS) if (input.goals[id]) goals[id] = blend(previous.limbs[id].end, input.goals[id]!, progress);
-      const check = checkPose({ ...input, goals, previous: last }, blendPose(current, candidate, progress));
+      const preference = input.manual && input.preference?.poles ? { ...input.preference,
+        poles: Object.fromEntries(LIMBS.flatMap((id) => {
+          const pole = input.preference!.poles![id];
+          return pole && input.preference?.poleWeights?.[id] === 1
+            ? [[id, unit(blend(limbPole(previous.limbs[id]), pole, progress), pole)]] : pole ? [[id, pole]] : [];
+        })) } : input.preference;
+      const check = checkPose({ ...input, goals, previous: last, preference }, blendPose(current, candidate, progress));
       if (!check.feasible) { reason = check.reason!; obstacleId = check.obstacleId; goalLimit = check.goalLimit; collision ??= check.collision; break; }
-      if (LIMBS.some((id) => distance(check.rig.limbs[id].joint, last.limbs[id].joint) > stage.maxJointStep / stage.pathSubdivisions
+      if (LIMBS.some((id) => input.manual && angleBetween(sub(check.rig.limbs[id].joint, check.rig.limbs[id].root),
+        sub(last.limbs[id].joint, last.limbs[id].root)) > rad(14) ||
+        distance(check.rig.limbs[id].joint, last.limbs[id].joint) > stage.maxJointStep / stage.pathSubdivisions
           || distance(check.rig.limbs[id].end, last.limbs[id].end) > stage.maxEndpointStep / stage.pathSubdivisions)) {
         reason = 'motion-boundary';
         obstacleId = undefined;
         break;
+      }
+      if (input.manual) {
+        const swept = sweepBody(body, last, check.rig, input.panels ?? [], input.volumes);
+        if (swept) {
+          collision = swept;
+          obstacleId = swept.obstacle;
+          reason = swept.kind === 'hold' ? 'hold-obstacle' : 'wall-clearance';
+          break;
+        }
       }
       accepted = check;
       last = check.rig;

@@ -117,7 +117,7 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly volumeSurface?: { id: string; outline: readonly Vec2[]; friction: number;
     mode: 'pressure' | 'friction' | 'grip'; quality: number } };
 export type Pose = { pelvis: Vec3; lean: number; pitch: number; headPitch?: number; turn?: number;
-  torsoTurn?: number; kneeBias?: Partial<LimbMap<number>> };
+  torsoTurn?: number; kneeBias?: Partial<LimbMap<number>>; wallRotation?: Vec3; jointTurn?: Partial<LimbMap<number>> };
 export type LimbPhase = 'Attached' | 'Free' | 'Moving' | 'Adjusting' | 'Slipping';
 export type LimbState = {
   phase: LimbPhase;
