@@ -1,5 +1,39 @@
 # 《登峰造极》底层攀爬判定专项审查
 
+## Part 2 碰撞与支撑专项回放
+
+### 故障原因与对照
+
+Part 1 的世界坐标、合法接触表面、最终 IK 提交和吸附参数继续使用。本轮定位到两个不同的失败入口。`planReach` 在直线路径与局部候选受阻后直接返回 `BLOCKED`，当时没有独立求解终点。`stepGeometryMotion` 中途受阻达到约 0.23 秒重试上限后，把失败的肢体设为自由并进入普通 `Contact/Settling` 分支，缺少验证原支点的回程，也缺少将无法恢复的情况明确交还给惯性与支撑系统。
+
+| 场景 | 修改前 `bf035f6` | Part 2 实际结果 |
+| --- | --- | --- |
+| A · 0° 右手发力，前方出现小凸块，剩余左手和右脚可支撑 | 退到 `Settling`，右手与推进左脚仍自由。原支点未恢复。 | `BodyCollision → Returning → Recovered`。右手回到 `J02` 原坐标，左脚回到 `F01` 原坐标，其他支点始终固定。回放最大骨盆单步位移约 2.1 cm。原动作消耗保留。 |
+| B · 25° 右手发力，原推进脚的合法表面从测试碰撞集合中移除 | 推进右脚、出手右手均失去原位，保持剩余左手、左脚。 | 右手重新接触 `J02`，右脚保持自由。从受阻到返回退出均继续模拟。退出后摇杆可操作自由脚。另继续用摇杆脱离最后脚点，观察双手悬挂／摆荡并移动自由脚。 |
+| C · 同一 25° 右手受阻，在固定计算步把剩余左手体力置零 | 已能通过既有落地机制自动重试，但没有归位与支撑失效的独立动作结果。 | 受阻后记录 `Falling`，力竭左手和无效普通脚点在同一步解除。观察 `Falling → Landed → Failed`，随后自动回到当前线路起始姿态。连续两次回放均只触发一次落地，旧锚点、失败诊断和速度清除。 |
+
+对照使用相同的标准人物、起始姿态、实际岩点 A01 和同一未满蓄力输入。`BLOCK` 在动作实际启动后的第五步加入，模拟执行阶段才撞到的凸块。B/C 的失效条件分别用固定步修改测试表面集合／剩余体力。对照夹具只服务专项验证，正式线路没有添加这些障碍或疲劳脚本。
+
+### 测试覆盖
+
+| 范围 | 验证 |
+| --- | --- |
+| 碰撞及路径 | Part 1 目标自身凸缘回归。右脚绕过普通 Edge 后踩中目标，整个动作保持其他锚点。Volume 的小腿碰撞定位到 `rightFootLower`。末端坐标相同的两组合法 IK 中，肘部偏好能让原来撞岩的姿态避开实体。保留屋檐头球、全身扫掠、反向摇杆、末端非穿透和无法通过时继续操作的测试。 |
+| 支撑及负荷 | −18° 单脚站立与普通仰角双脚失效。双手悬挂时自由脚移动、单手 Dyno 悬挂后补脚、低辅助评分的真实接触、自由腿改变重心及力矩。70／95 kg 对照使用相同世界锚点。60／100／150 分别对照柔韧角度、协调的内部耗力、核心容量、Crimp 指力及手臂力量。身高、臂展和腿长另外比较实际骨段。 |
+| 动作状态 | A/B/C、恢复失败退出、严重承载不足在同一计算步解除、原地冻结保护、摆荡仍可操作、落地、两次连续重试及残留清理。 |
+| 现有玩法 | 普通抓踩、小脚点、低辅助评分的确认、正常蓄力末端重读、GOOD／PERFECT、并手并脚、Dyno、呼吸互斥及完攀。Chrome 横屏正常回放中，垂直墙右手与仰角墙左手均建立 A01 接触，导出显示逻辑 IK 锚点误差为 `0.000 mm`。 |
+
+生产构建通过，自动测试共 240 项。Chrome 使用软件 WebGL，在 932×430 和 844×390 两种横屏视口加载原像素人物与场景。932×430 的触摸回放同时取得摇杆及右手蓄力指针，`touchcancel` 后两者清除且未释放动作。A 的第 6 版姿态导出记录 `rightHandEnd` 碰到 `BLOCK`。排除右手后，预测峰值为 44.84%、储备为 55.16%，力／力矩残差为 5.75%／12.95%。没有采集手机真机帧率或音频听感。
+
+### 源文件与限制
+
+- [simulation.ts](src/simulation.ts) 中的 `planReach`、`solveStaticStep`、`stepStatic`、`beginChargedReturn`、`stepChargedReturn`、`endChargedReturn`、`remainingSupport` 和 `reconcileSupport` 串接输入、姿态、失败、受力与恢复。`commitContact` 沿用 Part 1 的真实锚点及占用事务。
+- [pose-solver.ts](src/pose-solver.ts) 的 `checkPose`、`solvePose`、`solvePoseTick` 与 [rig.ts](src/rig.ts) 的 `withBendHint` 负责终点证明、关节姿态偏好与连续验证。[static-avoidance.ts](src/static-avoidance.ts) 的 `avoidancePaths` 负责有界局部路线。[body-collision.ts](src/body-collision.ts) 继续提供共享实体检测和扫掠。
+- [support-loads.ts](src/support-loads.ts) 的 `evaluateSupportReserve` 重用受力求解并约束平衡残差。[action-failure.ts](src/action-failure.ts)、[support-debug.ts](src/support-debug.ts) 及 [reach-inspection.ts](src/reach-inspection.ts) 提供失败类型、面板和回放数据。公式见 [数值模型](NUMERICAL_MODEL.md#part-2-剩余支撑预测与受阻恢复)。
+- 局部绕障和恢复使用有限候选。遮挡很窄、转角很复杂或原支点周围空间不足时仍可能找不到合法姿态。路径叠加展示进入 IK 检查的候选和最终路线。预检受阻且动作尚未离点时，人物保留原支点；恢复只对实际开始、离点后失败的蓄力动作运行。某个极限挂姿的可承载性仍由当前属性、姿态与实际受力决定。尚未对每条正式线路穷举测试。
+
+回退基线为 `bf035f686a4a1759b3b01b98a3f0cb48c66c23ae`，也可切换到本地 `backup/core-contact-part2-before` 对照。若需撤销当前主线只包含 Part 2 的提交，可在主线上使用 `git revert <Part 2 提交>`，保留既有历史。
+
 ## Part 1 三维接触修复与测试
 
 ### 已定位的拒绝环节

@@ -19,6 +19,7 @@ export const SUPPORT = {
   coreLever: .34, coreClearance: .12, coreFree: .27, balanceAcceleration: .56,
   launchContact: { acting: .44, leverage: .42, lateral: .52 }, impactOverload: 1.18, impactReject: 1.93,
   impactGripAllowance: 4.2, impactMuscleAllowance: 3.9, catchResidual: .91,
+  reserveIterations: 6, reserveRatioTolerance: .015, reserveForceSlack: .025, reserveTorqueSlack: .035,
 };
 
 export type SupportState = 'Stable' | 'Overloaded' | 'Unstable' | 'Detached';
@@ -30,6 +31,7 @@ export type SupportLimb = LimbLoad & {
 export type SupportSnapshot = LoadSnapshot & {
   limbs: LimbMap<SupportLimb>; core: { demand: number; capacity: number; ratio: number };
   bodyTension: { demand: number; capacity: number; ratio: number; feet: Limb[] };
+  center: Vec3;
 };
 export function worldGravity(weight: number): Vec3 { return v(0, -LOAD.baseGravity * weight / LOAD.baseWeight); }
 
@@ -45,6 +47,7 @@ type Frame = {
   previous?: Wrench['warm']; acceleration?: Vec3; angularAcceleration?: number; yawAcceleration?: number;
   impact?: { force: Vec3; limb: Limb };
   brakingEffort?: LimbMap<number>;
+  peakLimit?: number;
 };
 
 export function postureEffort(rig: Skeleton, id: Limb, attached: boolean, coordination: number, weightKg: number) {
@@ -114,15 +117,23 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
   const abilityLimit = (id: Limb, ray: Vec3, impact = false) => {
     const b = bases[id];
     const grip = b.gripUnscaled * forceQuality(b.contact!, ray) * (impact ? SUPPORT.impactGripAllowance * b.impactTolerance : 1);
-    const muscle = Math.max(0, b.muscleCapacity * (impact ? SUPPORT.impactMuscleAllowance : 1) - b.muscle);
-    return Math.min(grip, muscle);
+    const muscle = b.muscleCapacity * (impact ? SUPPORT.impactMuscleAllowance : 1);
+    return { grip, muscle, effort: b.muscle };
   };
   const applied = frame.impact ? add(gravity, scale(frame.impact.force, -1))
     : sub(gravity, scale(frame.acceleration ?? v(), -gravity.y / 9.81));
   const wrench = solveWrench(applied, rig.centerOfMass, contacts, radius, frame.previous, {
     rays: ({ limb }) => bases[limb].cone!.rays,
-    limit: ({ limb }, ray) => SUPPORT.hardLimit * abilityLimit(limb, ray, !!frame.impact),
-    penalty: ({ limb }, ray) => SUPPORT.capacityPenalty / (.27 + abilityLimit(limb, ray, !!frame.impact) / 100) ** 2,
+    limit: ({ limb }, ray) => {
+      const { grip, muscle, effort } = abilityLimit(limb, ray, !!frame.impact);
+      const hard = SUPPORT.hardLimit * Math.min(grip, Math.max(0, muscle - effort));
+      return frame.peakLimit === undefined ? hard
+        : Math.min(hard, grip * frame.peakLimit, Math.max(0, muscle * frame.peakLimit - effort));
+    },
+    penalty: ({ limb }, ray) => {
+      const { grip, muscle, effort } = abilityLimit(limb, ray, !!frame.impact);
+      return SUPPORT.capacityPenalty / (.27 + Math.min(grip, Math.max(0, muscle - effort)) / 100) ** 2;
+    },
     iterations: SUPPORT.iterations, normalization: frame.impact ? Math.max(length(applied), -gravity.y) : -gravity.y,
     moment: frame.impact ? scale(cross(sub(rig.limbs[frame.impact.limb].end, rig.centerOfMass), frame.impact.force), -.35)
       : scale(v(0, frame.yawAcceleration ?? 0, frame.angularAcceleration ?? 0), gravity.y / 9.81 * radius ** 2 * .21),
@@ -163,7 +174,7 @@ export function evaluateSupport(frame: Frame): SupportSnapshot {
     ratio: feet.length ? safeLoadRatio(demand, tensionCapacity) : 0, feet };
   const stability = contacts.length ? clamp01(1 - wrench.normalizedForce - wrench.normalizedMoment
     - Math.max(0, core.ratio - 1, ...contacts.map(({ limb }) => limbs[limb].ratio - 1))) : 0;
-  return { ...wrench, gravity, limbs, core, bodyTension, stability, externalMagnitude, tension: demand };
+  return { ...wrench, gravity, limbs, core, bodyTension, center: rig.centerOfMass, stability, externalMagnitude, tension: demand };
 }
 
 export function assessSupport(load: SupportSnapshot, contacts: readonly Support[]) {
@@ -174,6 +185,44 @@ export function assessSupport(load: SupportSnapshot, contacts: readonly Support[
     ? '支撑方向或承载不足' : '当前支撑无法抵消力矩') : state === 'Overloaded' ? (load.core.ratio === ratio ? '核心超载' : '肢体超载')
     : state === 'Detached' ? '无有效接触' : '';
   return { state, reason };
+}
+
+export function describeSupportReserve(load: SupportSnapshot, contacts: readonly Support[]) {
+  const top = contacts.reduce<Limb | null>((peak, { limb }) => !peak || load.limbs[limb].ratio > load.limbs[peak].ratio ? limb : peak, null);
+  const coreLoadRatio = Math.max(load.core.ratio, load.bodyTension.ratio);
+  const peakLoadRatio = Math.max(coreLoadRatio, top ? load.limbs[top].ratio : 0);
+  const assessment = assessSupport(load, contacts);
+  const footOnly = independentFootSupport(load, contacts, load.center);
+  const wrenchFeasible = (assessment.state === 'Stable' || assessment.state === 'Overloaded') && (footOnly?.feasible ?? true);
+  const staticEquilibriumFeasible = wrenchFeasible && peakLoadRatio <= 1 + SUPPORT.reserveRatioTolerance;
+  return { staticEquilibriumFeasible, wrenchFeasible, peakLoadRatio, supportReserve: wrenchFeasible ? 100 * clamp01(1 - peakLoadRatio) : null,
+    forceResidual: load.normalizedForce, torqueResidual: load.normalizedMoment, coreLoadRatio: load.core.ratio,
+    tensionLoadRatio: load.bodyTension.ratio,
+    limitingContact: contacts.length && top && load.limbs[top].ratio >= coreLoadRatio ? top : null,
+    limitingCore: !!contacts.length && (!top || coreLoadRatio > load.limbs[top].ratio),
+    instabilityReason: footOnly && !footOnly.feasible ? footOnly.reason : assessment.reason || (wrenchFeasible && !staticEquilibriumFeasible ? '有平衡解，当前能力余量不足' : '') };
+}
+
+/** An upper estimate of the lowest peak this bounded solver can find. It is advisory only. */
+export function evaluateSupportReserve(frame: Pick<Frame, 'rig' | 'body' | 'profile' | 'contacts' | 'fatigue'>, baseline = evaluateSupport(frame)) {
+  let best = describeSupportReserve(baseline, frame.contacts);
+  if (!best.wrenchFeasible) return best;
+  let lower = 0, upper = best.peakLoadRatio;
+  let previous = baseline.warm;
+  const forceLimit = baseline.normalizedForce + SUPPORT.reserveForceSlack;
+  const torqueLimit = baseline.normalizedMoment + SUPPORT.reserveTorqueSlack;
+  for (let attempt = 0; attempt < SUPPORT.reserveIterations && upper - lower > SUPPORT.reserveRatioTolerance; attempt++) {
+    const limit = (lower + upper) / 2;
+    const candidate = evaluateSupport({ ...frame, previous, peakLimit: limit });
+    const reading = describeSupportReserve(candidate, frame.contacts);
+    if (reading.wrenchFeasible && reading.forceResidual <= forceLimit && reading.torqueResidual <= torqueLimit
+      && reading.peakLoadRatio <= limit + SUPPORT.reserveRatioTolerance && reading.peakLoadRatio < best.peakLoadRatio) {
+      best = reading;
+      upper = reading.peakLoadRatio;
+      previous = candidate.warm;
+    } else lower = limit;
+  }
+  return best;
 }
 
 export function independentFootSupport(load: SupportSnapshot, contacts: readonly Support[], center: Vec3) {

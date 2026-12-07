@@ -33,7 +33,8 @@ export function avoidancePaths(from: Vec3, to: Vec3, hit: PathObstacle, volumes:
     if (front + gap - Math.min(dot(from, normal), dot(to, normal)) <= AVOIDANCE.maximumLift)
       routes.push([out(from, front + gap), out(to, front + gap)]);
   }
-  for (const [axis, level] of [[side, hi(side) + clearance], [side, low(side) - clearance], [up, hi(up) + clearance]] as const) {
+  for (const [axis, level] of [[side, hi(side) + clearance], [side, low(side) - clearance], [up, hi(up) + clearance],
+    [up, low(up) - clearance]] as const) {
     for (const lift of [.018, .065]) {
       if (Math.max(Math.abs(level - dot(from, axis)), Math.abs(level - dot(to, axis))) > budget) continue;
       const a = add(from, scale(normal, lift)), b = add(to, scale(normal, lift));

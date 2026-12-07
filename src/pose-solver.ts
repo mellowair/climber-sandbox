@@ -6,7 +6,7 @@ import { LIMBS, limbMap } from './model.ts';
 import type { Abilities, Body, LimbMap, Pose, RouteData } from './model.ts';
 import { blendPose, boundedPose, limitPose, poseAngleDelta, poseParametersFinite } from './pose.ts';
 import type { Targets } from './pose.ts';
-import { chainFor, frame, solveLimb, solveSkeleton } from './rig.ts';
+import { chainFor, frame, solveLimb, solveSkeleton, withBendHint } from './rig.ts';
 import type { LimbSolution, Skeleton } from './rig.ts';
 import { limbObstacle } from './route-geometry.ts';
 import type { HoldVolume } from './route-geometry.ts';
@@ -34,13 +34,16 @@ export type PoseCheck = {
   goalLimit?: 'REACH_LIMIT' | 'JOINT_LIMIT';
 };
 type TargetsError = Partial<LimbMap<number>>;
-export type PoseResult = PoseCheck & { pose: Pose; displacement: number; candidates: number; milliseconds: number };
+export type PoseResult = PoseCheck & { pose: Pose; displacement: number; candidates: number; milliseconds: number;
+  endpointFeasible?: boolean; exhausted?: boolean };
+export type PosePreference = { poles?: Partial<LimbMap<Vec3>>; hipTurn?: number; shoulderTurn?: number; lean?: number; pitch?: number };
 type Context = {
   current: Pose; previous: Skeleton; body: Body; abilities: Abilities; anchors: Targets;
   free: LimbMap<Vec3>; goals: Targets; mass: MassProfile; volumes: readonly HoldVolume[]; bounds: RouteData['bounds'];
   panels?: readonly SegmentFrame[];
+  preference?: PosePreference;
 };
-export type PoseRequest = Context & { direction: Vec3; force: number; wallAngle: number; depth: number };
+export type PoseRequest = Context & { direction: Vec3; force: number; wallAngle: number; depth: number; endpointOnly?: boolean };
 type TickRequest = Context & { requested: Pose; candidateLimit?: number };
 
 const stage = POSE_STAGE;
@@ -60,7 +63,7 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
   const basis = frame(pose, body);
   const panels = context.panels ?? [];
   const targets = limbMap((id) => anchors[id] ?? goals[id] ?? free[id]);
-  let rig = solved ?? solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels);
+  let rig = solved ?? solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, {}, context.preference?.poles);
   const needsGeometry = panels.length && LIMBS.every((id) => !(anchors[id] || goals[id]) || rig.limbs[id].valid);
   let clipping = needsGeometry ? bodyCollision(body, rig, panels, context.volumes) : undefined;
   const firstCollision = clipping;
@@ -69,14 +72,14 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
     const limb = LIMBS.find((id) => clipping!.part.startsWith(id));
     if (!limb || overrides[limb]) break;
     const old = previous.limbs[limb];
-    const replacement = solveLimb(chainFor(body, abilities, pose, limb, basis), targets[limb], sub(old.joint, old.root), panels,
+    const replacement = solveLimb(withBendHint(chainFor(body, abilities, pose, limb, basis), context.preference?.poles?.[limb]), targets[limb], sub(old.joint, old.root), panels,
       (candidate) => {
         const hit = limbCollision(body, limb, candidate, panels, context.volumes);
         return hit ? 4 + hit.depth * 100 : 0;
       });
     if (!replacement.valid) break;
     overrides[limb] = replacement;
-    rig = solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, overrides);
+    rig = solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, overrides, context.preference?.poles);
     clipping = bodyCollision(body, rig, panels, context.volumes);
   }
   if (panels.length) {
@@ -115,6 +118,13 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
     collision: clipping ?? firstCollision, corrected: !clipping && !!firstCollision && reason === null };
 }
 
+function preferPose(pose: Pose, preference?: PosePreference): Pose {
+  if (!preference) return pose;
+  const towards = (value: number, desired?: number) => desired !== undefined && Number.isFinite(desired) ? mix(value, desired, .65) : value;
+  return { ...pose, lean: towards(pose.lean, preference.lean), pitch: towards(pose.pitch, preference.pitch),
+    turn: towards(pose.turn ?? 0, preference.hipTurn), torsoTurn: towards(pose.torsoTurn ?? 0, preference.shoulderTurn) };
+}
+
 function collisionCorrections(pose: Pose, collision: BodyCollision, amount: number): Pose[] {
   const n = collision.normal;
   const escape = Math.min(amount, collision.depth + .009);
@@ -130,20 +140,22 @@ export function solvePose(input: PoseRequest): PoseResult {
   const started = performance.now();
   const { current, direction, force, wallAngle, depth, body, abilities, anchors, bounds } = input;
   let candidates = 0;
+  let endpointFeasible = false;
   const finish = (pose: Pose, result: PoseCheck, reason = result.reason): PoseResult =>
-    ({ ...result, feasible: reason === null, reason, pose, displacement: distance(current.pelvis, pose.pelvis), candidates, milliseconds: performance.now() - started });
+    ({ ...result, feasible: reason === null, reason, pose, displacement: distance(current.pelvis, pose.pelvis), candidates,
+      endpointFeasible, exhausted: reason !== null && candidates >= stage.maxCandidates, milliseconds: performance.now() - started });
   const initial = checkPose({ ...input, goals: {} }, current);
   if (!finitePoint(direction) || ![force, wallAngle, depth].every(Number.isFinite) || Object.values(input.goals).some((point) => !finitePoint(point))) {
     return finish(current, initial, 'invalid-input');
   }
   const movement = LIMBS.reduce((sum, id) => input.goals[id] ? add(sum, sub(input.goals[id]!, input.previous.limbs[id].end)) : sum, v());
   const follow = stage.follow + clamp(force, 0, 1) * stage.forceFollow;
-  const preferred = boundedPose({
+  const preferred = boundedPose(preferPose({
     ...current,
     pelvis: add(current.pelvis, v(movement.x * follow, movement.y * follow, clamp(depth - current.pelvis.z, -POSE.searchDepth, POSE.searchDepth))),
     lean: current.lean - movement.x * POSE.leanFollow,
     pitch: current.pitch + movement.y * POSE.pitchFollow * Math.cos(rad(wallAngle)),
-  }, bounds, abilities.Flexibility);
+  }, input.preference), bounds, abilities.Flexibility);
   let best: { pose: Pose; check: PoseCheck; cost: number } | undefined;
   let fixedFeasible = false;
   let goalLimit: PoseCheck['goalLimit'];
@@ -167,7 +179,8 @@ export function solvePose(input: PoseRequest): PoseResult {
       return;
     }
     fixedFeasible = true;
-    if (limitPose(current, candidate, body, abilities, anchors, bounds, input.panels).limited) { pathBlocked = true; return; }
+    endpointFeasible = true;
+    if (!input.endpointOnly && limitPose(current, candidate, body, abilities, anchors, bounds, input.panels).limited) { pathBlocked = true; return; }
     const delta = sub(candidate.pelvis, current.pelvis);
     const continuity = LIMBS.reduce((sum, id) => {
       const before = input.previous.limbs[id];
@@ -212,14 +225,15 @@ export function solvePose(input: PoseRequest): PoseResult {
 export function solvePoseTick(input: TickRequest): PoseResult {
   const started = performance.now();
   const { current, previous, body, abilities, anchors, bounds } = input;
-  const next = boundedPose(input.requested, bounds, abilities.Flexibility);
+  const next = boundedPose(preferPose(input.requested, input.preference), bounds, abilities.Flexibility);
   let candidates = 0;
   let reason: PoseFailure = 'motion-boundary';
   let obstacleId: string | undefined;
   let goalLimit: PoseCheck['goalLimit'];
   let collision: BodyCollision | undefined;
   const finish = (pose: Pose, check: PoseCheck, failure = check.reason): PoseResult =>
-    ({ ...check, feasible: failure === null, reason: failure, pose, displacement: distance(pose.pelvis, current.pelvis), candidates, milliseconds: performance.now() - started });
+    ({ ...check, feasible: failure === null, reason: failure, pose, displacement: distance(pose.pelvis, current.pelvis), candidates,
+      exhausted: failure !== null && candidates > (input.candidateLimit ?? stage.tickCandidates), milliseconds: performance.now() - started });
   const fallback = checkPose({ ...input, goals: {} }, current);
   if (!poseParametersFinite(input.requested)
     || Object.values(input.goals).some((target) => !finitePoint(target))) return finish(current, fallback, 'invalid-input');
@@ -256,5 +270,5 @@ export function solvePoseTick(input: TickRequest): PoseResult {
         collision: collision ?? accepted.collision, corrected: !!collision || accepted.corrected });
     }
   }
-  return finish(current, { ...fallback, obstacleId, goalLimit, collision }, reason);
+  return { ...finish(current, { ...fallback, obstacleId, goalLimit, collision }, reason), endpointFeasible: rough.feasible };
 }

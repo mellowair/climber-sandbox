@@ -25,6 +25,7 @@ import { abilityPreset, ABILITY_PRESETS, BODY_ABILITIES, BODY_GROWTH, readAbilit
 import type { AbilityProfile } from './support-profile.ts';
 import type { GrowthAttribute } from './growth.ts';
 import { mountSupportDebug } from './support-debug.ts';
+import { failureHint } from './action-failure.ts';
 import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
 import type { RoutePreview3D, RouteView } from './route-preview.ts';
@@ -822,7 +823,9 @@ function updateInterface(aim: Preview | null, fps: number): void {
   }
   const complete = gameplay.state === 'Completed';
   const failed = gameplay.state === 'Failed';
-  text(notice, complete ? 'TOP!' : failed ? (sim.session.expired ? '本次挑战结束' : '失手 · 返回起点') : devMode ? sim.notice.text : '动作受限');
+  const actionIssue = sim.actionFailure;
+  text(notice, complete ? 'TOP!' : failed ? (sim.session.expired ? '本次挑战结束' : '失手 · 返回起点') : devMode ? sim.notice.text
+    : actionIssue && sim.time - actionIssue.time < .85 ? failureHint[actionIssue.kind] : '动作受限');
   topPanel.hidden = !gameplay.canInput || sim.topTime <= 0;
   if (!topPanel.hidden) { topBar.max = sim.topStatus.seconds; topBar.value = sim.topTime; }
   game.dataset.attempt = ended ? gameplay.result?.result ?? gameplay.state : stageActive ? 'Active' : 'Idle';
@@ -863,7 +866,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   if (dialog.open) {
     text(debugNote, sim.notice.text);
     refreshPoseDebug(fps);
-    refreshSupportDebug();
+    refreshSupportDebug(debugLimb.value as Limb);
     const swing = sim.dynamic?.swingStatus;
     const match = sim.dynamic?.matchStatus;
     const capture = swing?.capture;

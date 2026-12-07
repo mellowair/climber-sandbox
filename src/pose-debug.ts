@@ -11,7 +11,7 @@ import { FAILURE_LABELS } from './stability.ts';
 import { BODY_ABILITIES, BODY_GROWTH, readAbility } from './support-profile.ts';
 
 const phaseText: Record<PoseActionPhase, string> = {
-  Preparing: '准备', Driving: '踩点蹬伸', Detaching: '解除原接触', Moving: '重心转移', Following: '主动伸手', Contact: '确认接触', Settling: '稳定姿态',
+  Preparing: '准备', Driving: '踩点蹬伸', Detaching: '解除原接触', Moving: '重心转移', Following: '主动伸手', Contact: '确认接触', Settling: '稳定姿态', Returning: '沿已验证路径归位',
 };
 const assign = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
 const vector = (point: Vec3, precision = 3) => [point.x, point.y, point.z].map((n) => n.toFixed(precision)).join(' / ');

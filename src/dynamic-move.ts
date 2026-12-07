@@ -111,11 +111,12 @@ export class DynamicMove {
   get swingYaw(): number { return this.yawSpeed; }
   get caughtDyno(): boolean { return this.catchReading !== null; }
 
-  resumeSupportedMotion(velocity: Vec3, yaw: number, point: Vec3): void {
+  resumeSupportedMotion(velocity: Vec3, yaw: number, point: Vec3, angular?: number): void {
     const lever = unit(sub(this.sim.rig.centerOfMass, point), v());
     this.velocity = scale(sub(velocity, scale(lever, Math.max(0, dot(velocity, lever)))), .46);
     this.yawSpeed = clamp(yaw * .40, -1.4, 1.4);
-    if (length(this.velocity) > C.recoverSpeed || Math.abs(this.yawSpeed) > DYNO.settleTurn) {
+    if (angular !== undefined) this.angularVelocity = clamp(angular * .46, -2, 2);
+    if (length(this.velocity) > C.recoverSpeed || Math.max(Math.abs(this.yawSpeed), angular === undefined ? 0 : Math.abs(this.angularVelocity)) > DYNO.settleTurn) {
       this.hanging = true;
       this.nextRelax = this.sim.time + DYNO.hangStep;
     }

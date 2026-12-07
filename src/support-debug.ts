@@ -11,22 +11,28 @@ const set = (element: HTMLElement, value: string) => { if (element.textContent !
 
 export function mountSupportDebug(sim: Simulation) {
   const grid = document.querySelector('#support-metrics')!;
+  const risk = document.querySelector('#motion-risk')!;
   const table = document.querySelector('#support-rows')!;
   const fatigue = document.querySelector('#fatigue-fields')!;
   const energyTable = document.querySelector('#energy-rows')!;
   const fields = ['支撑状态', '失稳原因', '最近负荷脱离', '世界重力 XYZ · U', '重心 XYZ · m', '力残差 XYZ · U',
     '力矩残差 XYZ · U·m', '归一化力 / 力矩', '核心需求 / 能力 · U', '核心负荷率', '支撑力大小之和 · U',
     '全身失稳', '尝试次数', '比赛剩余时间', '地面累计休息', '最近动作消耗', '最近脱手或掉落原因'];
-  const outputs = fields.map((field) => {
+  const metric = (container: Element, field: string) => {
     const row = document.createElement('div');
     const caption = document.createElement('span');
     const value = document.createElement('strong');
     value.dataset.metric = field;
     caption.textContent = field;
     row.append(caption, value);
-    grid.append(row);
+    container.append(row);
     return value;
-  });
+  };
+  const outputs = fields.map((field) => metric(grid, field));
+  const riskOutputs = ['预测排除肢体', '可行性 / 剩余支撑储备', '峰值 / 核心负荷率', '预测力 / 力矩残差', '限制来源',
+    '剩余接触与支撑力 · U', '最近动作失败', '碰撞或路径阻挡', '目标距离 / 最大肢长 · m', '轻蓄力失败处理', '最近支撑失效']
+    .map((field) => metric(risk, field));
+  let predicted: { limb: keyof typeof LIMB_LABELS; time: number; rig: Simulation['rig']; reading: ReturnType<Simulation['remainingSupport']> } | undefined;
   const rows = limbMap((id) => {
     const row = document.createElement('tr');
     row.dataset.supportLimb = id;
@@ -72,7 +78,29 @@ export function mountSupportDebug(sim: Simulation) {
     return { cells, energyCells, inputs };
   });
 
-  return () => {
+  return (selected: keyof typeof LIMB_LABELS) => {
+    if (risk.closest('details')?.open && sim.support) {
+      if (!predicted || selected !== predicted.limb || Math.abs(sim.time - predicted.time) >= .17 || sim.paused && predicted.rig !== sim.rig) {
+        predicted = { limb: selected, time: sim.time, rig: sim.rig, reading: sim.remainingSupport(selected) };
+      }
+      const { reading } = predicted;
+      const failure = sim.actionFailure;
+      const hit = failure?.hit;
+      const result = sim.chargedResolution;
+      const loss = sim.supportFailure;
+      const feasibility = reading.staticEquilibriumFeasible ? '可行' : reading.wrenchFeasible ? '平衡但超载' : '当前解未平衡';
+      const values = [LIMB_LABELS[selected], `${feasibility} / ${reading.supportReserve === null ? '—' : num(reading.supportReserve) + '%'}`,
+        percent(reading.peakLoadRatio) + ' / ' + percent(reading.coreLoadRatio), percent(reading.forceResidual) + ' / ' + percent(reading.torqueResidual),
+        [reading.limitingCore ? '核心' : reading.limitingContact ? LIMB_LABELS[reading.limitingContact] : '', reading.footOnly?.reason, reading.instabilityReason].filter(Boolean).join(' · ') || '—',
+        reading.contacts.map(({ limb, hold, force }) => `${LIMB_LABELS[limb]} ${hold} (${vector(force)})`).join(' ｜ ') || '—',
+        failure ? `${failure.kind} · ${failure.phase} · ${failure.evidence} · ${failure.upstream}` : '—',
+        hit ? `${hit.part} / ${hit.obstacle} / ${num(hit.depth * 1000)} mm`
+          : failure?.obstacle ? `${failure.obstacle} · ${failure.endpointFeasible === true ? '终点已验证' : failure.endpointFeasible === false ? '终点搜索未通过' : '终点未检查'}` : '—',
+        failure?.distance !== undefined && failure.maximum !== undefined ? `${num(failure.distance)} / ${num(failure.maximum)}` : '—',
+        result ? `${result.state} · ${result.reason} · ${result.restored.map((id) => LIMB_LABELS[id]).join('、') || '—'}` : '—',
+        loss ? `${LIMB_LABELS[loss.limb]} · ${loss.kind} · ${loss.upstream}` : '—'];
+      riskOutputs.forEach((node, index) => set(node, values[index]));
+    }
     if (!grid.closest('details')?.open || !sim.support) return;
     const load = sim.support;
     const released = sim.lastSupportRelease;

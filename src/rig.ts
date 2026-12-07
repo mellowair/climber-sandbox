@@ -203,13 +203,21 @@ function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: numb
     error: unreachableNumber ? Number.MAX_VALUE : length(sub(end, requested)), minReach, maxReach };
 }
 
+export function withBendHint(chain: Chain, pole?: Vec3): Chain {
+  if (!pole || !Number.isFinite(length(pole)) || length(pole) < .001) return chain;
+  const standard = unit(chain.bend);
+  const hint = unit(pole);
+  return { ...chain, bend: unit(add(standard, scale(hint, .85)), standard) };
+}
+
 export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton, mass: MassProfile = MASS,
-  panels: readonly SegmentFrame[] = [], overrides: Partial<LimbMap<LimbSolution>> = {}): Skeleton {
+  panels: readonly SegmentFrame[] = [], overrides: Partial<LimbMap<LimbSolution>> = {}, poles?: Partial<LimbMap<Vec3>>): Skeleton {
   const current = frame(pose, body);
   const { pelvis, chest, head } = current;
   const limbs = limbMap((id) => {
     const old = previous?.limbs[id];
-    return overrides[id] ?? solveLimb(chainFor(body, abilities, pose, id, current), targets[id], old ? sub(old.joint, old.root) : undefined, panels);
+    return overrides[id] ?? solveLimb(withBendHint(chainFor(body, abilities, pose, id, current), poles?.[id]), targets[id],
+      old ? sub(old.joint, old.root) : undefined, panels);
   });
   const bones: Record<string, Bone> = {};
   const bone = (name: string, parent: string | null, start: Vec3, end: Vec3) => { bones[name] = { parent, start, end, imageAnchor: v() }; };
