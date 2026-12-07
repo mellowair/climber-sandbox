@@ -1,10 +1,10 @@
+import { hasContactSurface } from './contact-surfaces.ts';
 import { contactPlacement } from './contact-fit.ts';
 import { contactPriority, decideContact, placementOverlaps } from './contact-management.ts';
 import type { ContactConflict, OccupiedContact } from './contact-management.ts';
 import { panelContact, wallPoint } from './holds.ts';
 import { sub, v } from './math.ts';
 import type { Vec3 } from './math.ts';
-import { isHand } from './model.ts';
 import type { Body, Limb } from './model.ts';
 import type { HoldVolume } from './route-geometry.ts';
 
@@ -15,7 +15,7 @@ export function inspectContactSpace(volume: HoldVolume, limb: Limb, body: Body, 
   const cellArea = 4 * hold.size.x * hold.size.y / (cols * rows);
   let samples = 0, space = 0, matches = 0, partialMatches = 0, swaps = 0, maxFit = 0;
   const conflicts: Partial<Record<ContactConflict, number>> = {};
-  if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet)) {
+  if (!hasContactSurface(hold, limb)) {
     return { area: 0, remaining: 0, matches, partialMatches, swaps, maxFit, conflicts: { invalid: 1 } };
   }
   for (let x = 0; x < cols; x++) for (let y = 0; y < rows; y++) {
@@ -28,7 +28,7 @@ export function inspectContactSpace(volume: HoldVolume, limb: Limb, body: Body, 
     maxFit = Math.max(fit, maxFit);
     if (!reason && !peers.some((peer) => placementOverlaps(peer, { limb, contact, footprint, fit, mode: footprint.mode }))) space++;
     const action = decideContact(limb, contact, peers, true, false, body);
-    if (action.kind === 'match') {
+    if (action.kind === 'match' || action.kind === 'attach' && peers.length) {
       if (contactPriority(action, contact) === 1) partialMatches++;
       else matches++;
     }

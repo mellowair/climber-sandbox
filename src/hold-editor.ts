@@ -1,5 +1,6 @@
 import { v } from './math.ts';
 import { contactCapacity, contactConflictText } from './contact-management.ts';
+import { contactPatchesFor, recommendedUsage } from './contact-surfaces.ts';
 import { CONTACT_FIT } from './contact-fit.ts';
 import { inspectContactSpace } from './contact-space.ts';
 import { HOLD_SUPPORT } from './support-cone.ts';
@@ -23,7 +24,7 @@ const numeric = {
 } as const;
 const types: HoldType[] = ['Jug', 'Crimp', 'Sloper', 'Pinch', 'Pocket', 'Edge', 'Foothold', 'Macro', 'Volume'];
 const shapes: Hold['shape'][] = ['ellipse', 'box', 'triangle', 'wedge', 'facet', 'rail', 'asymmetric'];
-const flags = { hands: '允许手抓', feet: '允许脚踩', match: '允许并点', palmPush: '允许掌推', onRoute: '当前线路' } as const;
+const flags = { hands: '推荐手部', feet: '推荐脚部', match: '允许并点', palmPush: '允许掌推', onRoute: '当前线路' } as const;
 type Flag = keyof typeof flags;
 
 export function mountHoldEditor(sim: Simulation, onChange: () => void) {
@@ -58,7 +59,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
       if (space.textContent !== value) space.textContent = value;
     }
     const content = occupied.map(({ limb, contact, footprint, fit, mode }) =>
-      `${LIMB_LABELS[limb]} · ${contact.placement?.fingers ? '部分抓握 · ' + contact.placement.fingers + ' 指' : contact.placement?.footMode ?? mode} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(2 * footprint.x)} × ${format(2 * footprint.y)} m / ${Math.round(footprint.angle * 180 / Math.PI)}° · 位置 ${Math.round(contact.quality * 100)}% · K_fit ${fit.toFixed(2)}`).join(' ｜ ');
+      `${LIMB_LABELS[limb]} · ${(contact.placement?.gripMode ?? contact.placement?.footMode ?? mode) + (contact.placement?.fingers ? ' · ' + contact.placement.fingers + ' 指' : '')} · ${[contact.point.x, contact.point.y, contact.point.z].map(format).join(' / ')} m · ${format(2 * footprint.x)} × ${format(2 * footprint.y)} m / ${Math.round(footprint.angle * 180 / Math.PI)}° · 位置 ${Math.round(contact.quality * 100)}% · K_fit ${fit.toFixed(2)}`).join(' ｜ ');
     const value = content || '当前无接触';
     if (occupancy.textContent !== value) occupancy.textContent = value;
   };
@@ -131,8 +132,8 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
     for (const key of flagsList) checks[key].checked = key === 'onRoute' ? hold.onRoute !== false : hold[key];
     checks.match.checked = policy.allowMatch;
     allowSwap.checked = policy.allowSwap;
-    const patches = hold.contactPatches;
-    kind.textContent = `${hold.type} · ${hold.wallRegion}${patches ? ` · 手区 ${patches.hand.length} / 脚区 ${patches.foot.length}` : ''}`;
+    const hands = contactPatchesFor(hold, 'hand'), feet = contactPatchesFor(hold, 'foot');
+    kind.textContent = `${hold.type} · ${hold.wallRegion} · 推荐 ${recommendedUsage(hold)} · 手区 ${hands?.length ?? '整面'} / 脚区 ${feet?.length ?? '整面'}`;
   }
   const n = (key: keyof typeof numeric) => entry[key].valueAsNumber;
   const apply = (patch: Partial<Hold>) => {

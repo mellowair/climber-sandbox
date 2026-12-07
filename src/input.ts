@@ -2,7 +2,8 @@ import { CLIMB_INPUT } from './config.ts';
 import { PlayControls } from './play-controls.ts';
 import { dot, scale, sub, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
-import { isHand, LIMBS } from './model.ts';
+import { hasContactSurface } from './contact-surfaces.ts';
+import { LIMBS } from './model.ts';
 import type { Limb, WorldTarget } from './model.ts';
 import type { Renderer } from './renderer.ts';
 import type { Simulation } from './simulation.ts';
@@ -87,7 +88,7 @@ export class InputController {
 
   private supportsTarget(limb: Limb, target: WorldTarget): boolean {
     const hold = this.sim.wall.holds.find(({ id }) => id === target.holdId);
-    return !!hold && (isHand(limb) ? hold.hands : hold.feet);
+    return !!hold && hasContactSurface(hold, limb);
   }
 
   private setTarget(target: WorldTarget | null): void {

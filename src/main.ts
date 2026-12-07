@@ -97,6 +97,8 @@ const stick = get<HTMLDivElement>('stick');
 const limbButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-limb]'));
 const liveMove = get('live-move');
 const livePointers = get('live-pointer-metrics');
+const stabilityOverlay = get('live-stability-metrics');
+const drawStability = get<HTMLInputElement>('draw-stability-values');
 const drawPointers = get<HTMLInputElement>('draw-pointers');
 const browserMetrics = get('browser-metrics');
 let previewDirty = true;
@@ -352,6 +354,7 @@ function reflectGameplay(): void {
     applyCharacterMode();
     input.reset();
     if (spawned && state === 'Climbing' && developerLab) prepareWholeBodyLab(developerLab, sim);
+    hud.resetContacts(sim.limbs);
     renderer.resetTracking();
     strain.reset();
   }
@@ -882,6 +885,10 @@ function updateInterface(aim: Preview | null, fps: number): void {
     text(panel.phase, state.contact ? state.contact.hold.id + (state.phase === 'Adjusting' ? ' · 微调' : '') : meterHeading[state.phase]);
     hud.energy(id, state);
   }
+  stabilityOverlay.hidden = !devMode || !drawStability.checked || overviewMode;
+  if (!stabilityOverlay.hidden) text(stabilityOverlay,
+    `接触 ${count} · 核心 ${pct(sim.support?.core.ratio ?? 0)} · ` + LIMBS.map((id) =>
+      `${LIMB_LABELS[id]} ${sim.limbs[id].contact?.hold.id ?? '自由'} / 失稳 ${Math.round(sim.limbs[id].instability)}`).join(' · '));
   livePointers.hidden = !devMode || !drawPointers.checked || overviewMode;
   if (!livePointers.hidden || dialog.open) {
     const pointers = input.pointerState;
@@ -976,6 +983,7 @@ function frame(now: number): void {
       if (inputBefore) input.prepare(now);
       if (replayLab && !replayLab(seconds)) replayLab = undefined;
       gameplay.step(seconds);
+      hud.syncContacts(sim.limbs, now);
       if (inputBefore && gameplayAllowed()) input.step();
       else if (inputBefore) input.clearGestures();
     });
@@ -1011,6 +1019,7 @@ function frame(now: number): void {
   }
   else if (overviewMode && !portraitBlocked && !dialog.open) routePreview?.render();
   hud.input(input, now);
+  hud.syncContacts(sim.limbs, now);
   reflectPosture();
   if (uiTime > 0.055) { updateInterface(preview, fps); uiTime = 0; }
   if (devMode && dialog.open) text(characterMetrics, renderer.characterMetrics);

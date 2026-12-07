@@ -128,3 +128,29 @@
 }
 .pose-status small { color: #ffd4a4; }
 .manual-pose-debug pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); }
+
+/* Contact fill, selected outline, stamina and charge occupy separate parts of each control. */
+.shell[data-dev='false'] .developer-stage-readout { display: none !important; }
+.limb-contact-glow {
+  position: absolute; inset: 9%; border-radius: inherit; pointer-events: none;
+  opacity: 0; box-shadow: inset 0 0 0 1px var(--status-color), inset 0 0 10px var(--status-color);
+  --status-color: var(--limb);
+}
+.limb-button[data-contact-state='attached'] .limb-contact-glow { opacity: .40; }
+.limb-button[data-contact-state='slipping'] .limb-contact-glow {
+  --status-color: #ffc08b; opacity: .72; animation: contact-warning 1.15s alternate infinite ease-in-out;
+}
+.limb-button[data-contact-state='slipping'] .limb-contact { border-color: #ffd29f; background: #ffc08b; }
+.limb-button[data-contact-state='free']:not([data-mode='ready']) .limb-icon,
+.limb-button[data-contact-state='moving']:not([data-mode='ready']) .limb-icon { color: #bebfb9; }
+.limb-button[data-contact-state='free'] .limb-contact,
+.limb-button[data-contact-state='moving'] .limb-contact { border-color: #a6b4ad; }
+.limb-button[data-contact-effect='attach']:not([data-contact-state='slipping']) .limb-contact-glow { animation: contact-in .18s ease-out; }
+.limb-button[data-contact-effect='detach'] .limb-contact { border-color: #ffd6a8; animation: contact-out .17s ease-out; }
+@keyframes contact-in { from { opacity: .95; } to { opacity: .40; } }
+@keyframes contact-out { from { opacity: 1; } to { opacity: .25; } }
+@keyframes contact-warning { from { opacity: .56; } to { opacity: .85; } }
+@media (prefers-reduced-motion: reduce) {
+  .limb-button .limb-contact-glow, .limb-button .limb-contact { animation: none !important; }
+}
+.live-stability-metrics { inset-block-end: 72px; }

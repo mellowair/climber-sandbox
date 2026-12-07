@@ -1,3 +1,4 @@
+import { contactPatchesFor, hasContactSurface } from './contact-surfaces.ts';
 import { DYNAMIC as C } from './dynamic-config.ts';
 import { contactConflictText } from './contact-management.ts';
 import type { ContactConflict } from './contact-management.ts';
@@ -77,9 +78,9 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   let conflict: ContactConflict | undefined;
   for (const volume of sim.holdVolumes) {
     const { hold } = volume;
-    if (hold.onRoute === false || !(isHand(limb) ? hold.hands : hold.feet) || intent.target && intent.target.holdId !== hold.id) continue;
+    if (!hasContactSurface(hold, limb) || intent.target && intent.target.holdId !== hold.id) continue;
     const samples = intent.target ? [volume.panel?.local(intent.target.point) ?? intent.target.point]
-      : [hold.position, ...(hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'].map(({ center }) =>
+      : [hold.position, ...(contactPatchesFor(hold, isHand(limb) ? 'hand' : 'foot')?.map(({ center }) =>
         wallPoint(hold, center)) ?? []), ...volumeFaces(volume).filter((face) => face.edge).flatMap(({ geometry }) =>
         geometry.points.map((point, i) => {
           const edge = blend(point, geometry.points[(i + 1) % geometry.points.length], .5);

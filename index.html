@@ -44,7 +44,7 @@
       </section>
       <section class="aim-zone pane" aria-labelledby="aim-title">
         <div class="zone-heading"><h2 id="aim-title">方向</h2><output id="direction-value">34°</output></div>
-        <div class="preview-readout" aria-label="动作预览">
+        <div class="preview-readout developer-stage-readout" aria-label="开发者动作预览">
           <div><span>肢体</span><strong id="preview-limb">—</strong></div>
           <div><span>移动</span><strong id="preview-distance">—</strong></div>
           <div><span>岩点</span><strong id="preview-hold">—</strong></div>
@@ -64,10 +64,11 @@
           <button type="button" data-route-view="side" aria-pressed="false" disabled>侧面</button>
           <button type="button" data-route-view="oblique" aria-pressed="true" disabled>斜侧面</button>
         </div>
-        <div class="wall-tags"><span id="wall-title">动作测试岩墙</span><span id="sim-state">全墙预览</span></div>
+        <div class="wall-tags developer-stage-readout"><span id="wall-title">动作测试岩墙</span><span id="sim-state">全墙预览</span></div>
         <div class="wall-message" id="notice" aria-live="polite">查看全墙后开始攀爬。</div>
         <div class="top-control" id="top-control" hidden><label for="top-progress">控制结束点</label><progress id="top-progress" max="1" value="0"></progress></div>
         <output id="live-pointer-metrics" class="pointer-overlay" hidden></output>
+        <output id="live-stability-metrics" class="pointer-overlay live-stability-metrics" hidden></output>
       </section>
 
       <section class="action-zone pane" aria-labelledby="controls-title">
@@ -222,7 +223,7 @@
           <thead><tr><th>肢体</th><th>状态 / 岩点</th><th>受力 XYZ · U</th><th>外部 / 肌肉 · U</th><th>基础力量 / 指力 · U</th>
             <th>有效 / 接触 / 肌肉 · U</th><th>接触 / 肌肉 / 综合负荷率</th><th>岩点 / 位置 / 方向质量</th><th>几何适配 K_fit</th>
             <th>模式与摩擦</th><th>表面 / 支撑法向</th><th>实际 / 最佳方向</th><th>允许支撑方向</th>
-            <th>脚部接触 / 覆盖率</th><th>实体宽 × 长 × 深 · cm</th><th>法向压力 / 摩擦 · U</th></tr></thead>
+            <th>推荐用途 / 使用方式 / 接触覆盖</th><th>实体宽 × 长 × 深 · cm</th><th>法向压力 / 摩擦 · U</th></tr></thead>
           <tbody id="support-rows"></tbody>
         </table></div>
         <div class="form-actions"><label>体力预设 <select id="energy-preset">
@@ -243,6 +244,7 @@
           <label class="check"><input id="draw-contact-endpoints" type="checkbox">显示肩髋、视觉末端及接触锚点</label>
           <label class="check"><input id="draw-colliders" type="checkbox">显示人物全身碰撞体</label>
           <label class="check"><input id="draw-rock-solids" type="checkbox">显示墙体及岩点碰撞几何</label>
+          <label class="check"><input id="draw-stability-values" type="checkbox">显示实时接触与失稳数值</label>
           <label class="check"><input id="draw-support-forces" type="checkbox">显示接触受力及负荷</label>
           <label class="check"><input id="draw-avoidance" type="checkbox">显示自动绕行路径</label>
           <label class="check"><input id="draw-pointers" type="checkbox">攀爬时显示触控指针</label></div>

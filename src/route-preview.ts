@@ -1,3 +1,4 @@
+import { hasContactSurface } from './contact-surfaces.ts';
 import {
   AmbientLight, BasicShadowMap, BoxGeometry, BufferGeometry, Color, DirectionalLight, Float32BufferAttribute, GridHelper, Group, PlaneGeometry,
   LineBasicMaterial, LineLoop, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
@@ -225,7 +226,7 @@ export class RoutePreview3D {
     this.patches.clear();
     const selected = this.volumes.find(({ id }) => id === this.selected);
     if (selected) for (const [limb, color] of [['leftHand', 0xffce75], ['leftFoot', 0x91d9ed]] as const) {
-      if (!(limb === 'leftHand' ? selected.hold.hands : selected.hold.feet)) continue;
+      if (!hasContactSurface(selected.hold, limb)) continue;
       for (const patch of contactOutlines(selected, limb)) {
         if (patch.length < 3) continue;
         const vertices = patch.map((p) => space(p).addScaledVector(space(selected.normal), .002));

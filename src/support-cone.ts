@@ -42,7 +42,7 @@ function pressureRays(rays: Vec3[], wall: Vec3): Vec3[] {
 export function supportCone(id: Limb, contact: Contact): SupportCone {
   const { hold } = contact;
   const hand = isHand(id);
-  const options = hand ? hold.support?.hand : hold.support?.foot;
+  const options = { ...(hand ? hold.support?.hand : hold.support?.foot), ...contact.surfaceSupport };
   const defaults = HOLD_SUPPORT[hold.type];
   const wall = unit(contact.wallNormal ?? v(0, 0, 1));
   const up = contact.wallUp ?? v(0, 1);
@@ -80,8 +80,8 @@ export function supportCone(id: Limb, contact: Contact): SupportCone {
       if (hold.palmPush) rays.push(...pressureRays(cone(surface, friction, 4), wall));
     } else if (dot(preferred, axis) > .93) rays.push(preferred);
   }
-  if (!contact.auxiliary && (contact.allowedWorldDirections?.length || !contact.volumeSurface && options?.directions?.length)) {
-    const authored = (contact.allowedWorldDirections ?? options?.directions ?? []).map((ray) => unit(ray));
+  if (!contact.auxiliary && (contact.allowedWorldDirections?.length || !contact.volumeSurface && options.directions?.length)) {
+    const authored = (contact.allowedWorldDirections ?? options.directions ?? []).map((ray) => unit(ray));
     const compressive = mode === 'pressure' || mode === 'friction' || mode === 'heelHook' || mode === 'toeHook';
     rays = compressive ? authored.filter((ray) => {
       const pressure = dot(ray, normal);
@@ -92,7 +92,7 @@ export function supportCone(id: Limb, contact: Contact): SupportCone {
 }
 
 export function forceQuality(contact: Contact, force: Vec3): number {
-  if (contact.auxiliary || contact.volumeSurface?.mode !== undefined && contact.volumeSurface.mode !== 'grip') return 1;
+  if (contact.auxiliary || contact.surfaceSupport?.mode === 'friction' || contact.volumeSurface?.mode !== undefined && contact.volumeSurface.mode !== 'grip') return 1;
   if (length(force) < 1e-7) return 1;
   const angle = angleBetween(contact.preferredWorldDirection ?? contact.hold.preferredDirection, force);
   return clamp01(1 - (angle / rad(Math.max(.5, contact.hold.toleranceDeg))) ** contact.hold.directionFalloff);

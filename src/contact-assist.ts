@@ -2,11 +2,12 @@ import { add, clamp, clamp01, distance, dot, finitePoint, length, scale, sub, un
 import type { Vec2, Vec3 } from './math.ts';
 import { isHand } from './model.ts';
 import type { Contact, Limb } from './model.ts';
-import { panelContact, localPoint, wallPoint } from './holds.ts';
+import { panelContact, panelContacts, localPoint, wallPoint } from './holds.ts';
 import type { HoldVolume } from './route-geometry.ts';
 import type { SupportSnapshot } from './support-loads.ts';
 import type { Support } from './loads.ts';
 import { volumeContacts } from './volume-contact.ts';
+import { contactPatchesFor, hasContactSurface } from './contact-surfaces.ts';
 import { nearestInGripArea, patchQuality } from './contact-regions.ts';
 
 export type AssistMode = 'DirectMove' | 'ChargedStaticMove';
@@ -64,7 +65,7 @@ const interior = (point: Vec2, center: Vec2, radius: Vec2) => nearestInGripArea(
 export function assistEnvelope(volume: HoldVolume, limb: Limb, baseRadius: number, baseBest: number, mode: AssistMode) {
   const { hold } = volume;
   const hand = isHand(limb);
-  const patches = hold.contactPatches?.[hand ? 'hand' : 'foot'];
+  const patches = contactPatchesFor(hold, hand ? 'hand' : 'foot');
   const broad = patches?.some((patch) => patchQuality(hold, patch).optimal.some(({ radius }) => radius.x >= .041));
   const narrowFoot = !hand && hold.type !== 'Volume' && (patches?.some(({ radius }) => Math.min(radius.x, radius.y) < .04)
     ?? Math.min(hold.effective.x, hold.effective.y) < .04);
@@ -88,7 +89,7 @@ export function sharingSamples(volume: HoldVolume, limb: Limb, origin: Vec3, rad
   if (radius <= 0) return [];
   const results: Contact[] = [];
   const record = (sample: Contact | null) => {
-    if (sample && distance(sample.point, origin) <= radius && !results.some((other) => distance(other.point, sample.point) < .003)) results.push(sample);
+    if (sample && distance(sample.point, origin) <= radius && !results.some((other) => other.surfaceId === sample.surfaceId && distance(other.point, sample.point) < .003)) results.push(sample);
   };
   const offsets = [.35, .64, .93].flatMap((fraction) => Array.from({ length: 12 }, (_, step) => {
     const angle = step * Math.PI / 6;
@@ -106,8 +107,8 @@ export function sharingSamples(volume: HoldVolume, limb: Limb, origin: Vec3, rad
   }
   const { hold } = volume;
   const point = localPoint(hold, toLocal(volume, origin));
-  const patches = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'] ?? [{ center: v(), radius: hold.effective }];
-  const sampleAt = (x: number, y: number) => record(panelContact(volume, wallPoint(hold, v(x, y)), limb));
+  const patches = contactPatchesFor(hold, isHand(limb) ? 'hand' : 'foot') ?? [{ center: v(), radius: hold.effective }];
+  const sampleAt = (x: number, y: number) => panelContacts(volume, wallPoint(hold, v(x, y)), limb).forEach(record);
   for (const patch of patches) {
     const close = interior(point, patch.center, patch.radius);
     sampleAt(patch.center.x, patch.center.y);
@@ -120,7 +121,7 @@ export function snapContact(request: Request): AssistReading {
   const { mode, limb, origin, manual, volumes, accepts, onlyHold, retain } = request;
   const stability = clamp01(finite(request.stability));
   const radii = request.disabled ? { radius: 0, bestRadius: 0 }
-    : snapRadii(stability, request.control, request.speed, mode, isHand(limb) ? request.focus : undefined);
+    : snapRadii(stability, request.control, request.speed, mode, request.focus);
   const baseBest = request.allowBest === false ? 0 : radii.bestRadius;
   const read: AssistReading = { mode, limb, origin, stability, ...radii, bestRadius: baseBest, candidate: null, manual,
     correction: 0, applied: 0, before: null, after: null, kind: null, targetHold: null, candidateOptions: [],
@@ -132,7 +133,7 @@ export function snapContact(request: Request): AssistReading {
   const aim = request.intentPoint && finitePoint(request.intentPoint) ? request.intentPoint : origin;
   const heading = unit(finitePoint(request.direction) ? request.direction : v(), v());
   const allowed = (volume: HoldVolume) => volume.hold.onRoute !== false
-    && (!onlyHold || onlyHold === volume.id) && (isHand(limb) ? volume.hold.hands : volume.hold.feet);
+    && (!onlyHold || onlyHold === volume.id) && hasContactSurface(volume.hold, limb);
 
   type Envelope = ReturnType<typeof assistEnvelope>;
   type Entry = { sample: Contact; volume: HoldVolume; envelope: Envelope; score: number;
@@ -175,8 +176,8 @@ export function snapContact(request: Request): AssistReading {
     };
     addSample(exact, 'manual');
     if (identificationLimit) {
-      const sampleAt = (p: Vec2, kind: Entry['kind']) => addSample(panelContact(volume, wallPoint(hold, p), limb), kind);
-      const patches = hold.contactPatches?.[isHand(limb) ? 'hand' : 'foot'];
+      const sampleAt = (p: Vec2, kind: Entry['kind']) => panelContacts(volume, wallPoint(hold, p), limb).forEach((sample) => addSample(sample, kind));
+      const patches = contactPatchesFor(hold, isHand(limb) ? 'hand' : 'foot');
       if (hold.type === 'Volume') {
         for (const sample of volumeContacts(volume, limb, aim, Math.hypot(identificationLimit, depthLimit))) addSample(sample, 'region');
       }
@@ -228,7 +229,7 @@ export function snapContact(request: Request): AssistReading {
       .sort((a, b) => a.priority - b.priority || Number(b.kind === 'best') - Number(a.kind === 'best') || a.score - b.score);
     const distinct: typeof ordered = [];
     for (const entry of ordered) {
-      if (!distinct.some(({ sample }) => distance(sample.point, entry.sample.point) < .003)) distinct.push(entry);
+      if (!distinct.some(({ sample }) => sample.surfaceId === entry.sample.surfaceId && distance(sample.point, entry.sample.point) < .003)) distinct.push(entry);
     }
     const ranked = [0, 1, 2].flatMap((rank) => {
       const same = distinct.filter((entry) => entry.priority === rank);

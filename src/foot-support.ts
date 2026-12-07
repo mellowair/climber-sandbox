@@ -1,5 +1,6 @@
 import { clamp01, dot, distance, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
+import { hasContactSurface } from './contact-surfaces.ts';
 import { localPoint, panelContact } from './holds.ts';
 import type { Contact, Hold, Limb } from './model.ts';
 import { holdSurfaceAt, pointInHoldFace } from './route-geometry.ts';
@@ -11,7 +12,7 @@ export const FOOT_SUPPORT = { wallGap: .13, rockGap: .045, edgeMargin: .02, wall
 
 export function rockBrace(volume: HoldVolume, point: Vec3, gap: number, foot?: Limb): Contact | null {
   const { panel, hold } = volume;
-  if (!panel || !hold.feet || hold.onRoute === false || !(hold.step > 0)) return null;
+  if (!panel || !hasContactSurface(hold, foot ?? 'leftFoot') || !(hold.step > 0)) return null;
   const local = panel.local(point);
   if (!pointInHoldFace(hold, localPoint(hold, local))) return null;
   const top = holdSurfaceAt(volume, local);
@@ -56,7 +57,7 @@ export function footSupportFactor(contact: Contact, wrist: Vec3): number {
   }
   const placement = contact.placement;
   const coverage = placement?.footMode === 'PartialContact' ? clamp01((placement.coverage ?? 0) / FOOT_SUPPORT.fullCoverage) : 1;
-  if (contact.volumeSurface?.mode !== 'friction') return coverage;
+  if (contact.volumeSurface?.mode !== 'friction' && contact.surfaceSupport?.mode !== 'friction') return coverage;
   const normal = contact.normal ?? v(0,0,1);
   return coverage * clamp01((dot(unit(sub(wrist, contact.point), v()), normal) - .08) / .75);
 }

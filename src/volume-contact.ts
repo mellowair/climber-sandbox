@@ -42,8 +42,8 @@ function buildFaces(volume: HoldVolume) {
     const rule = hold.volumeSurfaces?.[id];
     const normal = geometry.normal;
     const floor = dot(normal, panel?.up ?? v(0, 1));
-    const feet = rule?.feet ?? hold.feet;
-    const edge = hold.hands && rule?.hand ? Math.max(.005, rule.edgeWidth ?? .025) : 0;
+    const feet = rule?.feet ?? (hold.step > 0 && (floor > .36 || (rule?.friction ?? hold.friction) > .12));
+    const edge = rule?.hand ? Math.max(.005, rule.edgeWidth ?? .025) : 0;
     if (!feet && !edge) return [];
     const first = geometry.points[0];
     const right = unit(sub(geometry.points[1], first));
@@ -77,7 +77,7 @@ export function volumeContacts(volume: HoldVolume, limb: Limb, world: Vec3, gap:
     const preferred = hand ? panel?.vector(hold.preferredDirection) ?? hold.preferredDirection :
       mode === 'friction' ? geometry.normal : unit(add(geometry.normal, scale(panel?.up ?? v(0,1), .3)));
     const position = .38 + .62 * clamp01(inside / Math.max(.025, distance(face.center, geometry.points[0]) * .25));
-    return [{ hold, point, quality: position, normal: geometry.normal, supportNormal: geometry.normal, wallNormal: wall,
+    return [{ hold, surfaceId: face.id, point, quality: position, normal: geometry.normal, supportNormal: geometry.normal, wallNormal: wall,
       wallUp: panel?.up, surfaceRight: right, surfaceUp: up, surfaceLocal: local(point), preferredWorldDirection: preferred,
       allowedWorldDirections: face.directions, style: hand ? 'edge' : face.pressure ? 'toe' : 'sideEdge',
       volumeSurface: { id: face.id, outline, friction, mode, quality } } satisfies Contact];

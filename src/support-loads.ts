@@ -79,9 +79,9 @@ function gripBase(id: Limb, profile: AbilityProfile, contact?: Contact): number 
   const context = { limb: id, action: 'support' as const, holdType: contact?.hold.type, gripMode: contact?.placement?.gripMode };
   const style = contact?.placement?.footprint.mode ?? contact?.style;
   const type = contact?.hold.type;
-  const fingerShare = style === 'pocket' || style === 'crimp' || style === 'edge'
-    || type === 'Pocket' || type === 'Crimp' || type === 'Edge' || contact?.placement?.engagement !== undefined ? 1
-    : style === 'pinch' || type === 'Pinch' ? .25 : 0;
+  const mode = style ?? type?.toLowerCase();
+  const fingerShare = mode === 'pocket' || mode === 'crimp' || mode === 'edge' || contact?.placement?.engagement !== undefined ? 1
+    : mode === 'pinch' ? .25 : 0;
   const fingers = abilityScale(readAbility(profile, 'FingerStrength', context), 'FingerStrength');
   const grip = abilityScale(readAbility(profile, 'GripStrength', context), 'GripStrength');
   return mix(grip, fingers, fingerShare) * ABILITY_CURVE.handGrip;

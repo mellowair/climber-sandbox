@@ -163,7 +163,9 @@ test('60, 100 and 150 ratings alter their own pose and support limits at matched
   const pins = sim.anchors();
   const contact = sim.limbs.rightHand.contact!;
   const fixed = currentSupports(sim.limbs).map((entry) => entry.limb === 'rightHand'
-    ? { ...entry, contact: { ...contact, hold: { ...contact.hold, type: 'Crimp' as const } } } : entry);
+    ? { ...entry, contact: { ...contact, style: 'crimp' as const, placement: contact.placement && {
+      ...contact.placement, gripMode: 'crimp' as const, footprint: { ...contact.placement.footprint, mode: 'crimp' as const },
+    } } } : entry);
   const frame = { rig: sim.rig, body: sim.body, contacts: fixed, fatigue: sim.fatigue };
   const rows = [60, 100, 150].map((level) => {
     const profile = structuredClone(sim.profile);

@@ -1,3 +1,4 @@
+import { recommendedUsage } from './contact-surfaces.ts';
 import { limbMap, LIMBS, isHand } from './model.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { Simulation } from './simulation.ts';
@@ -129,8 +130,10 @@ export function mountSupportDebug(sim: Simulation) {
         cone ? vector(cone.surface) + ' ｜ ' + vector(cone.normal) : '—',
         vector(limb.actualDirection) + ' ｜ ' + vector(limb.preferredDirection),
         cone ? cone.rays.map(vector).join(' ｜ ') || '无合法方向' : '—',
-        isHand(id) ? '—' : (contact?.placement?.footMode ?? 'FreeLimb') + ' · ' + percent(contact?.placement?.coverage ?? 0)
-          + (contact?.volumeSurface ? ' · ' + contact.volumeSurface.id : ''),
+        contact ? [energy.phase, '推荐 ' + recommendedUsage(contact.hold), contact.placement?.footprint.mode ?? contact.style,
+          contact.placement?.footMode ?? contact.placement?.gripMode, contact.placement?.fingers && contact.placement.fingers + ' 指',
+          contact.surfaceId, percent(contact.placement?.coverage ?? 0), contact.placement && num(Math.PI * contact.placement.footprint.x *
+            contact.placement.footprint.y * (contact.placement.coverage ?? 1) * 10000) + ' cm²'].filter(Boolean).join(' · ') : '自由',
         contact?.placement ? [contact.placement.footprint.x * 200, contact.placement.footprint.y * 200,
           contact.placement.footprint.depth * 200].map(num).join(' × ') : '—',
         isHand(id) ? '—' : num(limb.pressure) + ' / ' + num(limb.frictionForce)];

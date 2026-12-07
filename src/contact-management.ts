@@ -1,5 +1,6 @@
 import { DEFAULT_BODY } from './config.ts';
 import { contactPlacement, contactSpaceOverlaps, partialContact } from './contact-fit.ts';
+import { contactPatchesFor, hasContactSurface } from './contact-surfaces.ts';
 import { isHand, LIMBS } from './model.ts';
 import type { Body, Contact, ContactFootprint, Hold, Limb, LimbMap } from './model.ts';
 
@@ -10,22 +11,24 @@ export const CONTACT_MANAGEMENT = {
 export type OccupiedContact = {
   limb: Limb; contact: Contact; footprint: ContactFootprint; fit: number; mode: string;
 };
-export type ContactConflict = 'occupied' | 'capacity' | 'geometry' | 'region' | 'limb' | 'invalid' | 'route';
+export type ContactConflict = 'occupied' | 'capacity' | 'geometry' | 'region' | 'limb' | 'invalid' | 'route' | 'direction';
 export const contactConflictText: Record<ContactConflict, string> = {
   occupied: '接触占用重叠', capacity: '岩点接触容量已满', geometry: '手脚尺寸与接触面不适配',
   region: '有效接触区放不下当前接触', limb: '肢体末端发生碰撞或无法退让', invalid: '岩点不支持该接触',
-  route: '该接触不符合当前线路规则',
+  route: '该接触不符合当前线路规则', direction: '手脚进入接触面的方向受限',
 };
 export type ContactDecision = { kind: 'attach' | 'match'; peer?: Limb; partial?: Contact } | { kind: 'swap'; replaced: Limb; reason: 'occupied' | 'capacity' }
   | { kind: 'blocked'; reason: ContactConflict };
 
 export function contactCapacity(hold: Readonly<Hold>) {
   const config = hold.contactCapacity;
-  const broadHandRegion = hold.hands && ['Jug', 'Sloper', 'Macro'].includes(hold.type)
-    && (hold.contactPatches?.hand ?? [{ radius: hold.effective }]).some(({ radius }) => Math.max(radius.x, radius.y) >= .083);
-  const allowMatch = config?.allowMatch ?? (hold.match || broadHandRegion);
-  const maxHandContacts = !hold.hands ? 0 : config?.maxHandContacts ?? (allowMatch ? 2 : 1);
-  const maxFootContacts = !hold.feet ? 0 : config?.maxFootContacts ?? ((config?.allowMatch ?? hold.match) ? 2 : 1);
+  const hand = hasContactSurface(hold, 'leftHand'), foot = hasContactSurface(hold, 'leftFoot');
+  const broadHandRegion = hand && ['Jug', 'Sloper', 'Macro'].includes(hold.type)
+    && (contactPatchesFor(hold, 'hand') ?? [{ radius: hold.effective }]).some(({ radius }) => Math.max(radius.x, radius.y) >= .083);
+  const broadMixed = hand && foot && hold.size.x >= .115 && hold.size.y >= .045;
+  const allowMatch = config?.allowMatch ?? (hold.match || broadHandRegion || broadMixed);
+  const maxHandContacts = !hand ? 0 : config?.maxHandContacts ?? (allowMatch ? 2 : 1);
+  const maxFootContacts = !foot ? 0 : config?.maxFootContacts ?? ((config?.allowMatch ?? hold.match) ? 2 : 1);
   const maxTotalContacts = config?.maxTotalContacts ?? (allowMatch ? maxHandContacts + maxFootContacts : 1);
   return { allowMatch, allowSwap: config?.allowSwap ?? true, maxHandContacts, maxFootContacts, maxTotalContacts,
     footprint: config?.footprint };
@@ -85,5 +88,5 @@ export function decideContact(limb: Limb, contact: Contact, occupied: readonly O
 export function contactPriority(decision: ContactDecision, contact: Contact): number {
   if (decision.kind === 'blocked') return 3;
   if (decision.kind === 'swap') return 2;
-  return decision.partial || contact.placement?.physicalFootprint || contact.placement?.footMode === 'PartialContact' ? 1 : 0;
+  return decision.partial || contact.placement?.physicalFootprint || (contact.placement?.fingers ?? 4) < 4 || contact.placement?.footMode === 'PartialContact' ? 1 : 0;
 }

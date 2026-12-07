@@ -5,6 +5,7 @@ import { ActionEnergy, ChallengeSession, configureEnergy, fatigueAccumulation, f
 import type { ChallengeMode } from './energy.ts';
 import { bodyInstability, contactFailure, FAILURE_LABELS, localInstability, supportReleaseScore } from './stability.ts';
 import type { ContactFailure } from './stability.ts';
+import { contactPatchesFor, hasContactSurface, invalidateContactSurfaces } from './contact-surfaces.ts';
 import { contactsAt, contactsAtWorld, panelContact, wallPoint } from './holds.ts';
 import { evaluateLoads, wallGravity } from './loads.ts';
 import type { LoadSnapshot, Support } from './loads.ts';
@@ -30,7 +31,7 @@ import { ClimbEvents } from './climb-events.ts';
 import { ContactFeedback } from './contact-feedback.ts';
 import { CONTACT_MANAGEMENT, contactConflictText, contactPriority, decideContact, occupiedContacts } from './contact-management.ts';
 import type { ContactConflict, ContactDecision } from './contact-management.ts';
-import { partialContact, placeContact } from './contact-fit.ts';
+import { contactEntryAllowed, partialContact, placeContact } from './contact-fit.ts';
 import { FOOT_SUPPORT, rockBrace, wallSmear } from './foot-support.ts';
 import { volumeContacts } from './volume-contact.ts';
 import { createBody, validBody } from './body-profile.ts';
@@ -401,7 +402,7 @@ export class Simulation {
     const contacts = limbMap((id) => {
       const initial = this.wall.initialContacts[id];
       const hold = this.wall.holds.find((item) => item.id === initial.holdId);
-      if (!hold || !(isHand(id) ? hold.hands : hold.feet)) throw new Error(`Invalid starting hold for ${id}`);
+      if (!hold || !hasContactSurface(hold, id)) throw new Error(`Invalid starting hold for ${id}`);
       const local = wallPoint(hold, initial.local);
       const volume = this.volumes.find((item) => item.id === hold.id)!;
       const contact = panelContact(volume, local, id) ?? volumeContacts(volume, id, volume.panel?.at(local) ?? local, .01)[0];
@@ -655,7 +656,8 @@ export class Simulation {
       this.say('岩点适配参数无效。', 'warn');
       return false;
     }
-    const forceOptions = [next.support?.hand, next.support?.foot];
+    const forceOptions = [next.support?.hand, next.support?.foot,
+      ...[...(next.contactPatches?.hand ?? []), ...(next.contactPatches?.foot ?? [])].map(({ support }) => support)];
     if ((next.impactTolerance !== undefined && (!Number.isFinite(next.impactTolerance) || next.impactTolerance <= 0))
       || forceOptions.some((part) => part && (
         (part.friction !== undefined && (!Number.isFinite(part.friction) || part.friction < 0))
@@ -668,8 +670,11 @@ export class Simulation {
       && [center.x, center.y, radius.x, radius.y].every(Number.isFinite);
     const probability = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1;
     if (next.contactPatches && [...next.contactPatches.hand, ...next.contactPatches.foot].some((zone) => {
-      const { best, optimal, preferred, weak, falloff } = zone;
+      const { best, optimal, preferred, weak, falloff, entry, support } = zone;
       return ![zone, ...(optimal ?? []), ...(preferred ?? []), ...(weak ?? [])].every(positiveArea)
+        || (entry && (!finitePoint(entry.direction) || length(entry.direction) < 1e-7 ||
+          !Number.isFinite(entry.angleDeg) || entry.angleDeg <= 0 || entry.angleDeg > 180))
+        || (support?.preferred && (!finitePoint(support.preferred) || length(support.preferred) < 1e-7))
         || (best ?? []).some((point) => !Number.isFinite(point.x + point.y))
         || preferred?.some(({ quality }) => !probability(quality)) || weak?.some(({ maximum }) => !probability(maximum))
         || (falloff && (![falloff.distance, falloff.exponent, falloff.scale].every((n) => Number.isFinite(n) && n > 0) || !probability(falloff.minimum)));
@@ -691,7 +696,7 @@ export class Simulation {
       const local = this.wall.initialContacts[limb].local;
       const nextContact = panelContact(volume, wallPoint(next, local), limb);
       const previous = panelContact(oldVolume, wallPoint(hold, local), limb);
-      return next.wallRegion !== hold.wallRegion || next.onRoute === false || !(isHand(limb) ? next.hands : next.feet)
+      return next.wallRegion !== hold.wallRegion || !hasContactSurface(next, limb)
         || !nextContact || !previous || distance(nextContact.point, previous.point) > RIGID_CONTACT_EPSILON;
     });
     const starts = occupiedContacts(Object.fromEntries(affectedStart.map((limb) => [
@@ -708,6 +713,7 @@ export class Simulation {
       return false;
     }
     Object.assign(hold, next);
+    invalidateContactSurfaces(hold);
     if (this.wall.top?.holdId === id && this.wall.top.region) this.wall.top.region = resizeArea(this.wall.top.region);
     this.panels = wallFrames(this.wall);
     this.volumes = this.wall.holds.map((item) => this.volume(item));
@@ -718,7 +724,9 @@ export class Simulation {
     for (const limb of occupied) {
       const state = this.limbs[limb];
       const point = state.contact!.point;
-      const sample = this.contactOn(updated, point, limb);
+      const surface = state.contact!.surfaceId;
+      const sample = surface ? contactsAtWorld([updated], limb, point, .004).find((contact) => contact.surfaceId === surface)
+        : this.contactOn(updated, point, limb);
       const nextContact = sample && this.place(limb, sample);
       const decision = nextContact && decideContact(limb, nextContact, occupiedContacts(kept, undefined, this.body), false, true, this.body);
       if (!nextContact || distance(nextContact.point, point) > RIGID_CONTACT_EPSILON || !decision || decision.kind === 'blocked' || decision.kind === 'swap') {
@@ -774,7 +782,8 @@ export class Simulation {
   private adjustedContact(id: Limb, sample: Contact, rig: Skeleton): Contact | null {
     const placed = this.place(id, sample, rig);
     const decision = this.contactDecision(id, placed);
-    return decision.kind !== 'blocked' && decision.kind !== 'swap' && !this.terminalOverlap(id, placed, rig) ? decision.partial ?? placed : null;
+    return decision.kind !== 'blocked' && decision.kind !== 'swap'
+      && contactEntryAllowed(placed, sub(placed.point, rig.limbs[id].wrist)) && !this.terminalOverlap(id, placed, rig) ? decision.partial ?? placed : null;
   }
 
   private reportContactBlock(id: Limb, target: Vec3, gap: number): boolean {
@@ -825,7 +834,7 @@ export class Simulation {
     if (!adjust && this.occupiedContacts(lock.holdId).some(({ limb }) => limb !== id)) {
       samples.push(...sharingSamples(volume, id, lock.point, .10).map(({ point }) => point));
     }
-    const patch = volume.hold.contactPatches?.[isHand(id) ? 'hand' : 'foot'] ?? [{ center: v(), radius: volume.hold.effective }];
+    const patch = contactPatchesFor(volume.hold, isHand(id) ? 'hand' : 'foot') ?? [{ center: v(), radius: volume.hold.effective }];
     for (const { center, radius } of patch) {
       for (const step of [v(), v(.48), v(-.48), v(0,.48), v(0,-.48)]) {
         const local = wallPoint(volume.hold, add(v(center.x, center.y), v(step.x * radius.x, step.y * radius.y)));
@@ -833,10 +842,11 @@ export class Simulation {
         if (point && distance(point, lock.point) < .10) samples.push(point);
       }
     }
-    return samples.flatMap((point) => {
-      const sample = this.findContact(id, point, adjust, leaving, .025, lock.holdId, this.geometryOnly);
-      return sample ? [sample] : [];
-    }).filter((contact, i, candidates) => candidates.findIndex((other) => distance(contact.point, other.point) < .006) === i)
+    const locked = this.limbs[id].contact;
+    return samples.flatMap((point) => this.contactCandidates(id, point, .025, lock.holdId).filter((sample) =>
+      (!adjust || sample.hold.id === locked?.hold.id
+        && (!sample.auxiliary || sample.auxiliary === locked?.auxiliary) && (!sample.treadEdge || locked?.treadEdge))
+      && this.contactDecision(id, sample, this.geometryOnly && !adjust, leaving).kind !== 'blocked')).filter((contact, i, candidates) => candidates.findIndex((other) => contact.surfaceId === other.surfaceId && distance(contact.point, other.point) < .006) === i)
       .map((contact) => ({ contact, priority: this.placementPriority(id, contact, !adjust, leaving) }))
       .sort((a, b) => a.priority - b.priority || distance(a.contact.point, lock.point) - distance(b.contact.point, lock.point))
       .map(({ contact }) => contact);
@@ -855,6 +865,10 @@ export class Simulation {
     }
     const result = fit(fixed, { [id]: sample.point });
     const placed = result ? this.place(id, sample, result.rig) : this.place(id, sample);
+    if (result && !contactEntryAllowed(placed, sub(placed.point, result.rig.limbs[id].wrist))) {
+      this.lastContactConflict = 'direction';
+      return null;
+    }
     const decision = this.contactDecision(id, placed, swap);
     if (decision.kind === 'blocked') this.lastContactConflict = decision.reason;
     if (result && (decision.kind === 'attach' || decision.kind === 'match')) {
@@ -881,7 +895,7 @@ export class Simulation {
       if (!result) continue;
       const contact = this.place(id, sample, result.rig);
       if (this.contactDecision(id, contact, false, new Set([other])).kind === 'blocked'
-        || this.terminalOverlap(id, contact, result.rig, peers, other)) continue;
+        || !contactEntryAllowed(contact, sub(contact.point, result.rig.limbs[id].wrist)) || this.terminalOverlap(id, contact, result.rig, peers, other)) continue;
       this.lastContactConflict = null;
       return { id, contact, decision, current, result, exit: { id: other, direction } };
     }
@@ -894,7 +908,8 @@ export class Simulation {
     const tip = result.rig.limbs[id];
     const tipError = distance(tip.end, contact.point);
     const rejection = this.rig !== current ? 'stale-solved-pose' : !tip.valid ? 'invalid-final-ik'
-      : tipError > POSE_STAGE.contactTolerance ? 'final-anchor-error' : this.numericSupport && isHand(id) && this.limbs[id].stamina <= 0 ? 'hand-exhausted' : '';
+      : tipError > POSE_STAGE.contactTolerance ? 'final-anchor-error'
+        : !contactEntryAllowed(contact, sub(tip.end, tip.wrist)) ? 'contact-entry-direction' : exit && this.numericSupport && isHand(id) && this.limbs[id].stamina <= 0 ? 'swap-hand-exhausted' : '';
     if (rejection) {
       this.trackContact(id, 'failure', rejection, contact, tipError);
       return false;
@@ -3261,7 +3276,7 @@ export class Simulation {
       const volume = this.volumes.find(({ id }) => id === pin.hold.id);
       if (distance(pin.point, from) > CHARGED_RETURN.attachGap || !pin.auxiliary && (!volume
         || !contactsAtWorld([volume], id, pin.point, POSE_STAGE.contactTolerance).some((contact) =>
-          distance(contact.point, pin.point) <= POSE_STAGE.contactTolerance && contact.volumeSurface?.id === pin.volumeSurface?.id))) continue;
+          distance(contact.point, pin.point) <= POSE_STAGE.contactTolerance && contact.surfaceId === pin.surfaceId && contact.volumeSurface?.id === pin.volumeSurface?.id))) continue;
       const fit = this.fitContact(id, pin, (fixed, goals) => {
         const path = reachPathObstacle(this.volumes, from, pin.point, false, pin.normal, this.panels);
         if (path) return null;

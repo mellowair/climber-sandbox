@@ -45,7 +45,7 @@ export type Body = {
 };
 
 export type HoldType = 'Jug' | 'Crimp' | 'Sloper' | 'Pinch' | 'Pocket' | 'Edge' | 'Foothold' | 'Macro' | 'Volume';
-export type ContactStyle = 'jug' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'edge' | 'toe' | 'sideEdge' | 'sole' | 'palm';
+export type ContactStyle = 'jug' | 'crimp' | 'openHand' | 'sloper' | 'pinch' | 'pocket' | 'edge' | 'toe' | 'sideEdge' | 'insideEdge' | 'outsideEdge' | 'sole' | 'palm';
 export type GripMode = 'palm' | 'openHand' | 'fourFinger' | 'threeFinger' | 'twoFinger' | 'oneFinger' | 'crimp' | 'pinch' | 'pocket' | 'sloper';
 export type ContactFitGeometry = {
   openingWidth?: number; openingDepth?: number; edgeWidth?: number; edgeDepth?: number;
@@ -61,7 +61,9 @@ export type ForceMode = 'grip' | 'sloper' | 'pressure' | 'friction' | 'heelHook'
 export type HoldSupport = { mode?: ForceMode; normal?: Vec3; directions?: readonly Vec3[]; friction?: number; spread?: number };
 export type GripArea = { center: Vec2; radius: Vec2 };
 export type QualityFalloff = { distance: number; scale: number; exponent: number; minimum: number };
-export type ContactPatch = GripArea & { style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry;
+export type ContactPatch = GripArea & { id?: string; style: ContactStyle; best?: readonly Vec2[]; fit?: ContactFitGeometry;
+  support?: HoldSupport & { preferred?: Vec3 };
+  entry?: { direction: Vec3; angleDeg: number };
   optimal?: readonly GripArea[]; preferred?: readonly (GripArea & { quality: number })[];
   weak?: readonly (GripArea & { maximum: number })[]; falloff?: QualityFalloff };
 export type VolumeFaceRule = { friction?: number; quality?: number; feet?: boolean;
@@ -91,6 +93,7 @@ export type Hold = {
   directionFalloff: number;
   friction: number;
   palmPush: boolean;
+  /** Recommended usage for route design and legacy full-face areas. */
   hands: boolean;
   feet: boolean;
   match: boolean;
@@ -110,7 +113,10 @@ export type Contact = { readonly hold: Readonly<Hold>; readonly point: Vec3; rea
   readonly surfaceLocal?: Vec3; readonly normal?: Vec3;
   readonly surfaceRight?: Vec3; readonly surfaceUp?: Vec3;
   readonly region?: ContactRegion; readonly fitGeometry?: ContactFitGeometry; readonly placement?: ContactPlacement; readonly wallNormal?: Vec3; readonly wallUp?: Vec3;
+  readonly surfaceId?: string;
+  readonly entry?: { direction: Vec3; angleDeg: number };
   readonly supportNormal?: Vec3; readonly allowedWorldDirections?: readonly Vec3[];
+  readonly surfaceSupport?: Pick<HoldSupport, 'mode' | 'friction' | 'spread'>;
   readonly preferredWorldDirection?: Vec3; readonly style?: ContactStyle;
   readonly footPivot?: true;
   readonly auxiliary?: 'BraceContact' | 'WallSmear'; readonly treadEdge?: boolean;

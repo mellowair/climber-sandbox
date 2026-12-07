@@ -1,3 +1,4 @@
+import { hasContactSurface } from './contact-surfaces.ts';
 import { DYNO } from './dynamic-config.ts';
 import { Camera } from './camera.ts';
 import { DEFAULT_BODY } from './config.ts';
@@ -359,7 +360,7 @@ export class Renderer {
     const subject = projectedBounds([...bodyScreen, ...[...focus, ...acting].map((p) => this.projection.project(p))]);
     // A nearby usable next hold nudges the framing without forcing a wide zoom.
     const nearby = this.volumes
-      .filter(({ hold, point, panel }) => hold.onRoute !== false && hold.hands && point.y > rig.chest.y &&
+      .filter(({ hold, point, panel }) => hasContactSurface(hold, 'rightHand') && point.y > rig.chest.y &&
         distance(point, rig.chest) < .95 && this.projection.facing(panel?.normal ?? v(0,0,1), point))
       .sort((a,b) => distance(a.point, rig.chest) - distance(b.point, rig.chest))[0];
     const velocity = this.projection.direction(sim.centerVelocity, rig.centerOfMass);
@@ -1165,7 +1166,7 @@ export class Renderer {
     ctx.save();
     ctx.lineWidth = 1;
     for (const volume of sim.holdVolumes) {
-      if (volume.hold.onRoute === false || !(isHand(limb) ? volume.hold.hands : volume.hold.feet)) continue;
+      if (!hasContactSurface(volume.hold, limb)) continue;
       const valid = contactOutlines(volume, limb);
       const radius = assist && (assist.targetHold === volume.id ? assist.identificationRadius :
         assistEnvelope(volume, limb, assist.baseRadius, assist.baseBestRadius, assist.mode).identificationRadius);

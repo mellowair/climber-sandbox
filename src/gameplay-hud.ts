@@ -1,10 +1,10 @@
-import { ENERGY } from './config.ts';
+import { ENERGY, STABILITY } from './config.ts';
 import { actionTier } from './climb-motion.ts';
 import type { DynamicMove } from './dynamic-move.ts';
 import { fatigueLevel } from './energy.ts';
 import type { InputController } from './input.ts';
 import { LIMBS, limbMap } from './model.ts';
-import type { Limb, LimbState } from './model.ts';
+import type { Limb, LimbMap, LimbState } from './model.ts';
 import { LIMB_LABELS } from './simulation.ts';
 
 function flag(node: HTMLElement, key: string, value: string): void {
@@ -15,10 +15,14 @@ export function hudStyle(node: HTMLElement, key: string, value: string): void {
   if (node.style.getPropertyValue(key) !== value) node.style.setProperty(key, value);
 }
 
+const contactEffects = { attachMs: 180, detachMs: 170, warnAt: STABILITY.response, recoverAt: STABILITY.response / 2 };
+type ContactDisplay = { hold: string | null; warning: boolean; changedUntil: number; effect: 'attach' | 'detach' | '' };
+
 export class GameplayHUD {
   readonly limbs;
   private matchEnd = 0;
   private matchPhase = '';
+  private contacts = limbMap<ContactDisplay>(() => ({ hold: null, warning: false, changedUntil: 0, effect: '' }));
 
   constructor(buttons: HTMLButtonElement[], privateNodes: {
     stick: HTMLElement; dyno: HTMLElement; charge: HTMLElement; match: HTMLButtonElement; matchLabel: HTMLElement;
@@ -26,6 +30,10 @@ export class GameplayHUD {
     this.nodes = privateNodes;
     this.limbs = limbMap((id) => {
       const button = buttons.find((element) => element.dataset.limb === id)!;
+      const glow = document.createElement('i');
+      glow.className = 'limb-contact-glow';
+      glow.setAttribute('aria-hidden', 'true');
+      button.prepend(glow);
       const bar = document.createElement('i');
       bar.className = 'limb-stamina';
       bar.setAttribute('aria-hidden', 'true');
@@ -36,12 +44,37 @@ export class GameplayHUD {
 
   private readonly nodes;
 
+  resetContacts(states: LimbMap<LimbState>): void {
+    this.contacts = limbMap((id) => ({ hold: states[id].contact?.hold.id ?? null, warning: false, changedUntil: 0, effect: '' }));
+    this.syncContacts(states, 0);
+  }
+
+  syncContacts(states: LimbMap<LimbState>, now: number): void {
+    for (const id of LIMBS) {
+      const state = states[id], previous = this.contacts[id], { button } = this.limbs[id];
+      const hold = state.contact?.hold.id ?? null;
+      if (previous.hold !== hold) {
+        previous.hold = hold;
+        previous.effect = hold ? 'attach' : 'detach';
+        previous.changedUntil = now + (hold ? contactEffects.attachMs : contactEffects.detachMs);
+        previous.warning = false;
+      }
+      if (now >= previous.changedUntil) previous.effect = '';
+      previous.warning = !!hold && (state.phase === 'Slipping' ||
+        state.instability >= (previous.warning ? contactEffects.recoverAt : contactEffects.warnAt));
+      const phase = hold ? previous.warning ? 'slipping' : 'attached' : previous.effect === 'detach' ? 'detached'
+        : state.phase === 'Moving' ? 'moving' : 'free';
+      flag(button, 'contactState', phase);
+      flag(button, 'contactEffect', previous.effect);
+      flag(button, 'supported', String(hold !== null));
+      const contactLabel = hold ? previous.warning ? '接触失稳' : '已接触' : '自由';
+      const label = `${LIMB_LABELS[id]} · ${contactLabel} · 体力 ${Math.round(state.stamina)} / ${Math.round(state.maxStamina)}`;
+      if (button.title !== label) { button.title = label; button.setAttribute('aria-label', label); }
+    }
+  }
+
   energy(id: Limb, state: LimbState): void {
     const { button, bar } = this.limbs[id];
-    const contacted = !!state.contact && state.phase !== 'Slipping';
-    const label = `${LIMB_LABELS[id]} · ${contacted ? '已接触' : '自由'} · 体力 ${Math.round(state.stamina)} / ${Math.round(state.maxStamina)}`;
-    if (button.title !== label) { button.title = label; button.setAttribute('aria-label', label); }
-    flag(button, 'supported', String(contacted));
     flag(button, 'fatigue', fatigueLevel(state.stamina));
     hudStyle(bar, '--stamina', `${Math.round(state.stamina / ENERGY.max * 100)}%`);
     hudStyle(bar, '--recoverable', `${Math.round(state.maxStamina / ENERGY.max * 100)}%`);

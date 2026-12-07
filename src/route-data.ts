@@ -1,3 +1,4 @@
+import { hasContactSurface } from './contact-surfaces.ts';
 import { finitePoint, rad, v } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { AuthoredRoute, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
@@ -123,7 +124,8 @@ export function validateRoute(route: AuthoredRoute): string[] {
   const { pelvis, lean, pitch, turn, headPitch } = route.initialPose;
   if (!finitePoint(pelvis) || ![lean, pitch, turn ?? 0, headPitch ?? 0].every(Number.isFinite)) errors.push('Invalid start pose');
   const top = route.top;
-  if (!primary.has(top.holdId) || !holds.get(top.holdId)?.hands || !route.finishHoldIds.includes(top.holdId)
+  const finish = holds.get(top.holdId);
+  if (!primary.has(top.holdId) || !finish || !hasContactSurface(finish, 'rightHand') || !route.finishHoldIds.includes(top.holdId)
     || (top.requiredHands !== undefined && top.requiredHands !== 1 && top.requiredHands !== 2)
     || (top.region && (!finitePair(top.region.center) || !positivePair(top.region.radius)))
     || [top.controlSeconds, top.maximumSpeed, top.maximumAngularSpeed, top.maximumLoadRatio]
