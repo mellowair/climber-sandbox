@@ -98,10 +98,10 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
   const limb = left || id === 'cross-flagging' ? 'leftHand' : 'rightHand';
   const charge = folding || flag ? 0 : longer ? .90 : .58;
   const targetX = mirror * (longer ? frontal ? .62 : .69 : frontal ? .35 : folding ? .52 : id === 'flagging' ? .58 : flag ? .32 : .79);
-  const targetY = longer ? frontal ? 2.25 : 2.12 : frontal ? 2.02 : folding || flag ? 1.86 : 1.90;
+  const targetY = longer ? frontal ? 2.25 : 2.18 : frontal ? 2.02 : folding || flag ? 1.86 : 1.90;
   const holdId = 'A01';
   const positions = {
-    nearFoot: mirror * (id === 'flagging' ? .35 : id === 'twist-reach' ? -.41 : frontal ? .39 : id === 'cross-flagging' ? .43 : folding || flag ? .29 : -.12),
+    nearFoot: mirror * (id === 'flagging' ? .35 : frontal ? .39 : id === 'cross-flagging' ? .43 : folding || flag ? .29 : -.12),
     farFoot: mirror * (id === 'frontal-reach' ? -.43 : frontal || id === 'flagging' ? -.22 : -.44),
   };
   const leftX = left ? positions.nearFoot : positions.farFoot;
@@ -110,8 +110,8 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
   const holds: Hold[] = [
     handhold('J01', id === 'flagging' ? .34 : -.39, 1.56, .125, id === 'weak-hand' ? .31 : 1.15),
     handhold('J02', .39, 1.56, .125, 1.15),
-    foothold('F01', leftX, id === 'frontal-reach' ? .29 : left ? footHeight : .51, folding ? 22 : 0, false),
-    foothold('F02', rightX, id === 'twist-reach' ? .28 : left ? .51 : footHeight, folding ? -24 : 0, id === 'low-friction'),
+    foothold('F01', leftX, id === 'frontal-reach' ? .29 : id === 'twist-reach' ? .28 : left ? footHeight : .51, folding ? 22 : 0, false),
+    foothold('F02', rightX, left ? .51 : footHeight, folding ? -24 : 0, id === 'low-friction'),
     handhold(holdId, targetX, targetY, .133),
   ];
   const preparationHeight = 1.04;

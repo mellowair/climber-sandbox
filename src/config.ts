@@ -81,9 +81,9 @@ export const ENERGY = {
   max: 100,
   rates: [
     { ratio: 0, hand: 3, foot: 4 }, { ratio: 0.15, hand: 1, foot: 2 },
-    { ratio: 0.30, hand: -0.5, foot: -0.3 }, { ratio: 0.5, hand: -1.5, foot: -0.8 },
-    { ratio: 0.80, hand: -3, foot: -2.0 }, { ratio: 1, hand: -6, foot: -4 },
-    { ratio: 1.2, hand: -10, foot: -7 },
+    { ratio: 0.30, hand: -0.5, foot: -0.1 }, { ratio: 0.5, hand: -1.5, foot: -0.25 },
+    { ratio: 0.80, hand: -3, foot: -0.6 }, { ratio: 1, hand: -6, foot: -1.2 },
+    { ratio: 1.2, hand: -10, foot: -2.5 },
   ],
   abilityNeutral: 60,
   fatigueLimit: 45, fatigueConversion: .20, groundFatigueRecovery: .04,

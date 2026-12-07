@@ -8,7 +8,7 @@ import { CONTACT_LAB } from '../src/contact-lab.ts';
 import { dynamicLab } from '../src/dynamic-lab.ts';
 import { planDynamic } from '../src/dynamic-plan.ts';
 import { panelContact } from '../src/holds.ts';
-import { add, distance, length, v } from '../src/math.ts';
+import { add, distance, length, rad, v } from '../src/math.ts';
 import { limbMap, LIMBS } from '../src/model.ts';
 import type { Limb } from '../src/model.ts';
 import { solveSkeleton } from '../src/rig.ts';
@@ -16,6 +16,9 @@ import { Simulation } from '../src/simulation.ts';
 import { currentSupports, evaluateSupport } from '../src/support-loads.ts';
 import { abilityPreset } from '../src/support-profile.ts';
 import { GYM_ROUTE } from '../src/test-wall.ts';
+import { defineRoute } from '../src/route-data.ts';
+import { wallFrames } from '../src/wall-segments.ts';
+import { wholeBodyLab } from '../src/whole-body-lab.ts';
 
 const tick = 1 / 30;
 const ticks = (sim: Simulation, count: number) => { for (let i = 0; i < count; i++) sim.step(tick); };
@@ -32,13 +35,60 @@ function aim(sim: Simulation, id: Limb, holdId: string) {
 
 test('stage 4B — measured rates interpolate, add bounded overload cost and use independent endurance or recovery', () => {
   close(loadRate('leftHand', .225), .25);
-  close(loadRate('rightFoot', .65), -1.4);
+  close(loadRate('rightFoot', .65), -.425);
+  close(loadRate('rightFoot', 1), -1.2);
   close(loadRate('rightHand', 1.4), -14);
   close(loadRate('leftFoot', 10), -ENERGY.exhaustion.foot);
   close(staminaRate('rightHand', 1, 60, 60), -6);
   assert.ok(staminaRate('rightHand', 1, 100, 60) > -6);
   close(staminaRate('rightHand', 0, 60, 100), 4.2);
   close(staminaRate('leftFoot', 0, 100, 60), 4);
+});
+
+test('Part 3 ordinary feet endure 12 seconds at 0°, 30° and 45° while the hands spend stamina', () => {
+  const author = wholeBodyLab('twist-right')!.route;
+  const local = wallFrames(author)[0].local(author.initialPose.pelvis);
+  for (const angle of [0, 30, 45]) {
+    const wall = { ...author, wallAngle: angle, segments: [{ ...author.segments[0], angle }] };
+    const { at } = wallFrames(wall)[0];
+    const sim = new Simulation(defineRoute({ ...wall, initialPose: { ...author.initialPose, pelvis: at(local), pitch: rad(angle) } }));
+    for (const id of LIMBS) sim.setLimbEnergy(id, 92);
+    const pins = sim.anchors();
+    ticks(sim, 360);
+    assert.deepEqual(sim.anchors(), pins);
+    assert.ok(sim.limbs.leftHand.stamina < 85 && sim.limbs.rightHand.stamina < 90);
+    assert.ok(sim.limbs.leftFoot.stamina > 92 && sim.limbs.rightFoot.stamina > 92);
+    assert.ok(sim.limbs.leftFoot.loadRatio < .30 && sim.limbs.rightFoot.loadRatio < .30);
+    assert.equal(sim.actionEnergy.totalSpent, 0);
+  }
+});
+
+test('Part 3 weaker traction, capacity and body tension can still cause slips with fresh feet', () => {
+  const route = wholeBodyLab('tension')!.route;
+  const friction = new Simulation(route);
+  assert.ok(friction.editHold('F02', { friction: .003, support: { foot: { mode: 'friction', normal: v(0, .25, 1), directions: [v(0, 1, .2)] } } }));
+  ticks(friction, 1);
+  assert.equal(friction.limbs.rightFoot.stamina, 100);
+  assert.deepEqual(friction.lastSupportRelease && [friction.lastSupportRelease.limb, friction.lastSupportRelease.cause], ['rightFoot', 'direction']);
+
+  const tension = new Simulation(route);
+  const profile = structuredClone(tension.profile);
+  profile.body.Core = 0;
+  for (const id of ['leftHand', 'rightHand'] as const) Object.assign(profile.limbs[id], { Strength: 110, GripStrength: 110 });
+  assert.ok(tension.setAbilityProfile(profile) && tension.changeBodyWeight(95));
+  tension.moveBody({ ...tension.pose, pelvis: add(tension.pose.pelvis, v(0, -.04, .20)) });
+  ticks(tension, 12);
+  assert.ok(tension.supportCascade.some(({ cause, limb }) => cause === 'tension' && tension.limbs[limb].stamina === 100));
+  assert.ok(tension.limbs.leftHand.contact && tension.limbs.rightHand.contact);
+
+  const support = new Simulation(GYM_ROUTE);
+  supportOnly(support, 'rightFoot');
+  assert.ok(support.editHold(support.limbs.rightFoot.contact!.hold.id, { step: .04 }));
+  let atSlip = 0;
+  support.events.subscribe(({ type, limb }) => { if (type === 'foot-slip' && limb === 'rightFoot') atSlip = support.limbs[limb].stamina; });
+  ticks(support, 90);
+  assert.ok(atSlip > 98);
+  assert.equal(support.lastSupportRelease?.cause, 'grip-overload');
 });
 
 test('stage 4B — paid effort creates fatigue without charging for the cap or counting recovered energy', () => {
@@ -116,7 +166,7 @@ test('stage 4B — local overload accumulates with hysteresis and peels only the
   assert.ok(sim.limbs.rightFoot.contact);
   assert.ok(sim.limbs.rightFoot.instability > 6 && sim.limbs.rightFoot.instability < 90);
   assert.equal(sim.limbs.leftFoot.instability, 0);
-  ticks(sim, 65);
+  ticks(sim, 90);
   assert.equal(sim.limbs.rightFoot.contact, null);
   assert.equal(sim.lastSupportRelease?.limb, 'rightFoot');
   assert.match(sim.lastSupportRelease!.cause, /overload/);
@@ -141,7 +191,7 @@ test('stage 4B — putting a free foot back on the wall redistributes load and r
   const sim = new Simulation(GYM_ROUTE);
   const left = sim.limbs.leftFoot.contact!, right = sim.limbs.rightFoot.contact!;
   supportOnly(sim, 'rightFoot');
-  sim.setLimbEnergy('rightFoot', 23);
+  sim.setLimbEnergy('rightFoot', 20);
   ticks(sim, 12);
   assert.ok(sim.limbs.rightFoot.instability > 5);
   assert.ok(sim.debugReach('leftFoot', left.point, 'grip'));

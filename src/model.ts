@@ -129,7 +129,8 @@ export type LimbState = {
   impulse: number;
 } & LimbEnergy;
 export type WorldTarget = { holdId: string; point: Vec3 };
-export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean; mode?: 'ChargedStaticMove' | 'DynamicMove'; target?: WorldTarget };
+export type PlayerIntent = { limb: Limb; direction: Vec2; force: number; adjust: boolean; charge?: number; dynamic?: boolean;
+  mode?: 'ChargedStaticMove' | 'SupportedPowerMove' | 'DynamicMove'; target?: WorldTarget };
 export type RouteStyle = 'Power' | 'Balance' | 'DynamicCoordination' | 'Mixed';
 export type RouteStatus = 'draft' | 'available' | 'archived';
 export type RouteRules = {

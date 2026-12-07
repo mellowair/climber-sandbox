@@ -2,7 +2,7 @@ import { CLIMB_INPUT } from './config.ts';
 import { performanceRating } from './growth.ts';
 import { add, clamp, clamp01, cross, dot, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
-import { isHand, limbMap, side } from './model.ts';
+import { isHand, side } from './model.ts';
 import type { Limb, LimbMap, Pose } from './model.ts';
 import type { Support } from './loads.ts';
 import type { Skeleton } from './rig.ts';
@@ -16,28 +16,29 @@ export const COOP = {
   minimumStep: .0025, maximumSetbacks: .23, maximumPelvisDrive: .055, maxForceError: .39, maxMomentError: .49,
   minimumReaction: .035, minimumAlignment: .18,
   driveTicks: 2, driveAttempts: 3, baseTravel: .32, driveTravel: .53, bridgeFootBelowPelvis: .43,
-  retainedVelocityTime: .12, catchEffectiveMass: .19,
+  retainedVelocityTime: .16, catchEffectiveMass: .19, oneDriveCost: .55, impulseCost: 1.65,
 };
 export type CooperativeTraits = { deadpointTiming?: number; contactControl?: number; oneFootPower?: number; inertiaControl?: number };
 type Hand = 'leftHand' | 'rightHand';
 type Foot = 'leftFoot' | 'rightFoot';
-export type DriveKind = 'Frontal' | 'Rotational';
-type DriveTemplate = { kind: DriveKind; pushFoot: Foot; tensionFoot: Foot; supportHand: Hand };
+export type DriveKind = 'Frontal' | 'Rotational' | 'Supported';
+type DriveTemplate = { kind: DriveKind; pushFoot: Foot; releaseFoot?: Foot; tensionFoot: Foot; supportHand: Hand };
 export const COOPERATIVE_TEMPLATES: Readonly<Record<Hand, readonly DriveTemplate[]>> = {
   rightHand: [
-    { kind: 'Frontal', pushFoot: 'leftFoot', tensionFoot: 'rightFoot', supportHand: 'leftHand' },
-    { kind: 'Rotational', pushFoot: 'rightFoot', tensionFoot: 'leftFoot', supportHand: 'leftHand' },
+    { kind: 'Frontal', pushFoot: 'leftFoot', releaseFoot: 'leftFoot', tensionFoot: 'rightFoot', supportHand: 'leftHand' },
+    { kind: 'Rotational', pushFoot: 'rightFoot', releaseFoot: 'leftFoot', tensionFoot: 'rightFoot', supportHand: 'leftHand' },
   ],
   leftHand: [
-    { kind: 'Frontal', pushFoot: 'rightFoot', tensionFoot: 'leftFoot', supportHand: 'rightHand' },
-    { kind: 'Rotational', pushFoot: 'leftFoot', tensionFoot: 'rightFoot', supportHand: 'rightHand' },
+    { kind: 'Frontal', pushFoot: 'rightFoot', releaseFoot: 'rightFoot', tensionFoot: 'leftFoot', supportHand: 'rightHand' },
+    { kind: 'Rotational', pushFoot: 'leftFoot', releaseFoot: 'rightFoot', tensionFoot: 'leftFoot', supportHand: 'rightHand' },
   ],
 };
-export type CooperativeDrive = DriveTemplate & {
-  direction: Vec3; charge: number; output: number; shares: LimbMap<number>; feet: readonly { limb: Foot; score: number }[];
-  push: Vec3; legAxis: Vec3; turn: number; torsoTurn: number; releaseFoot?: Foot; reaction: Vec3; driveAcceleration: number;
-  preload: number; wallNormal: Vec3; score: number;
+export type SupportedPowerMove = DriveTemplate & {
+  direction: Vec3; charge: number; output: number; feet: readonly { limb: Foot; score: number }[];
+  push: Vec3; legAxis: Vec3; turn: number; torsoTurn: number; reaction: Vec3; driveAcceleration: number;
+  preload: number; wallNormal: Vec3; wallRight: Vec3; score: number; coordination: number; balance: number;
 };
+export type CooperativeDrive = SupportedPowerMove;
 
 export type CooperativeContext = { pose?: Pose; target?: Vec3; targetNormal?: Vec3 };
 
@@ -90,7 +91,14 @@ export function cooperativeDrives(acting: Limb, direction: Vec3, charge: number,
   const arm = Math.sqrt(abilityScale(readAbility(profile, 'Strength', action), 'Strength')) * fatigue[acting];
   const stance = new Map(contacts.map((contact) => [contact.limb, contact]));
   const candidates: CooperativeDrive[] = [];
-  for (const template of COOPERATIVE_TEMPLATES[handId]) {
+  const standard = COOPERATIVE_TEMPLATES[handId];
+  const alternate = standard[0];
+  const oneFoot: DriveTemplate = { kind: 'Supported', pushFoot: alternate.pushFoot, tensionFoot: alternate.pushFoot, supportHand: alternate.supportHand };
+  // If the normal roles cannot reach, a genuine Volume ledge can supply a different supported takeoff.
+  const volumeExit = standard.filter(({ pushFoot, kind }) => kind === 'Rotational' && stance.get(pushFoot)?.contact.hold.type === 'Volume')
+    .map((template): DriveTemplate => ({ ...template, kind: 'Supported', releaseFoot: template.pushFoot, tensionFoot: alternate.pushFoot }));
+  const templates = stance.has(alternate.tensionFoot) ? [...standard, ...volumeExit] : [oneFoot];
+  for (const template of templates) {
     const { pushFoot, tensionFoot, supportHand, kind } = template;
     const pushing = stance.get(pushFoot), tension = stance.get(tensionFoot), gripping = stance.get(supportHand);
     if (!pushing || !tension || !gripping || !holdsLoad(tension, loaded.limbs[tensionFoot], bodyWeight) ||
@@ -122,17 +130,17 @@ export function cooperativeDrives(acting: Limb, direction: Vec3, charge: number,
       + .22 * outsideReach + .62 * Math.abs(context.pose?.turn ?? 0));
     const currentTurn = context.pose?.turn ?? 0;
     const turnSign = Math.sign(side(acting) * (.38 - dot(unit(reach, heading), normal)) + lateral * .44) || side(acting);
-    const turn = kind === 'Rotational' ? turnSign * rad(14 + 9 * turnNeed + .055 * flexibility) * (.56 + .44 * output)
+    const rotation = kind === 'Rotational' || kind === 'Supported' && template.releaseFoot;
+    const turn = rotation ? turnSign * rad(14 + 9 * turnNeed + .055 * flexibility) * (.56 + .44 * output)
       : currentTurn * -.52 + lateral * rad(3);
-    const turnSuitability = kind === 'Rotational' ? .73 + turnNeed * .66 : 1.19 - turnNeed * .49;
-    const push = unit(add(scale(heading, kind === 'Rotational' ? .76 : .79), scale(unit(support.reaction), kind === 'Rotational' ? .24 : .21)));
-    const shares = limbMap((limb) => limb === pushFoot ? 1 : limb === tensionFoot ? .52 : limb === supportHand ? .38 : .22);
-    const torsoTurn = kind === 'Rotational' ? -.31 * turn : -.15 * turn;
-    candidates.push({ ...template, direction: heading, charge, output, shares, feet: [{ limb: pushFoot, score: support.projected / bodyWeight }],
-      push, legAxis: leg, turn, torsoTurn, releaseFoot: pushFoot, reaction: support.reaction, driveAcceleration, wallNormal: normal,
-      preload: (.028 + .047 * charge) * (.66 + .34 * output), score: turnSuitability * support.score * (1 + balance * .001) });
+    const turnSuitability = kind === 'Rotational' ? .65 + turnNeed * .84 : 1.25 - turnNeed * .57;
+    const push = unit(add(scale(heading, rotation ? .76 : .79), scale(unit(support.reaction), rotation ? .24 : .21)));
+    const torsoTurn = rotation ? -.31 * turn : -.15 * turn;
+    candidates.push({ ...template, direction: heading, charge, output, feet: [{ limb: pushFoot, score: support.projected / bodyWeight }],
+      push, legAxis: leg, turn, torsoTurn, reaction: support.reaction, driveAcceleration, wallNormal: normal, wallRight: right, coordination, balance,
+      preload: (.032 + .054 * charge) * (.66 + .34 * output), score: turnSuitability * support.score * (1 + balance * .001) });
   }
-  return candidates.sort((a, b) => b.score - a.score);
+  return candidates.sort((a, b) => Number(a.kind === 'Supported') - Number(b.kind === 'Supported') || b.score - a.score);
 }
 
 export function cooperativeDrive(acting: Limb, direction: Vec3, charge: number, contacts: readonly Support[],
@@ -153,13 +161,22 @@ export function cooperativePreparation(pose: Pose, drive: CooperativeDrive, amou
 export function cooperativePose(pose: Pose, drive: CooperativeDrive, amount: number, stage: 'drive' | 'transfer' = 'drive'): Pose {
   const phase = clamp01(amount);
   const travel = COOP.maximumPelvisDrive * drive.output * phase;
-  const pressingTurn = drive.kind === 'Rotational' && stage === 'drive';
+  const pressingTurn = (drive.kind === 'Rotational' || drive.kind === 'Supported' && drive.releaseFoot) && stage === 'drive';
   // While the foot is still planted, a lateral shift alone can close the pushing hip. Move along the leg axis
   // as well and reserve the larger hip rotation for transfer after the contact is released.
   const legShare = pressingTurn ? .16 + .37 * clamp01((.65 - dot(drive.push, drive.legAxis)) / .65) : 0;
   const heading = unit(add(scale(drive.push, 1 - legShare), scale(drive.legAxis, legShare)), drive.push);
-  return { ...pose, pelvis: add(pose.pelvis, scale(heading, travel)),
+  const intoWall = drive.kind === 'Rotational' && stage === 'transfer' ? -.022 * phase * drive.output : 0;
+  return { ...pose, pelvis: add(pose.pelvis, add(scale(heading, travel), scale(drive.wallNormal, intoWall))),
     turn: (pose.turn ?? 0) + drive.turn * phase * (pressingTurn ? .44 : 1),
     torsoTurn: (pose.torsoTurn ?? 0) + drive.torsoTurn * phase,
     lean: pose.lean - drive.direction.x * (drive.kind === 'Rotational' ? .085 : .048) * drive.output * phase };
+}
+
+/** Shoulder follows the transfer slightly ahead of the hand; the last part of the reach decelerates. */
+export function supportedTransfer(clock: number, drive: SupportedPowerMove) {
+  const rate = clamp01(clock);
+  const limb = rate * rate * (3 - 2 * rate);
+  const body = clamp01(limb + Math.sin(Math.PI * rate) * (.045 + .10 * drive.output + .0003 * drive.coordination));
+  return { limb, body, extension: Math.sin(Math.PI * rate) };
 }

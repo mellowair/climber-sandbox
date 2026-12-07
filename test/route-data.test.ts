@@ -70,11 +70,11 @@ test('developer whole-body scenarios use legal authored starts and remain outsid
   }
 });
 
-for (const [scenario, kind, push, tension, anchor] of [
-  ['frontal-right', 'Frontal', 'leftFoot', 'rightFoot', 'leftHand'],
-  ['frontal-left', 'Frontal', 'rightFoot', 'leftFoot', 'rightHand'],
-  ['twist-right', 'Rotational', 'rightFoot', 'leftFoot', 'leftHand'],
-  ['twist-left', 'Rotational', 'leftFoot', 'rightFoot', 'rightHand'],
+for (const [scenario, kind, push, release, tension, anchor] of [
+  ['frontal-right', 'Frontal', 'leftFoot', 'leftFoot', 'rightFoot', 'leftHand'],
+  ['frontal-left', 'Frontal', 'rightFoot', 'rightFoot', 'leftFoot', 'rightHand'],
+  ['twist-right', 'Rotational', 'rightFoot', 'leftFoot', 'rightFoot', 'leftHand'],
+  ['twist-left', 'Rotational', 'leftFoot', 'rightFoot', 'leftFoot', 'rightHand'],
 ] as const) {
   test(`${scenario} produces a measured push before release and remains directly controllable on catch`, () => {
     const lab = wholeBodyLab(scenario)!;
@@ -93,7 +93,7 @@ for (const [scenario, kind, push, tension, anchor] of [
     const heldHand = sim.limbs[anchor].contact!.point;
     const initialForceCone = sim.support!.limbs[push].cone!;
     const released: number[] = [];
-    sim.events.subscribe((event) => { if (event.type === 'push' && event.limb === push) released.push(sim.time); });
+    sim.events.subscribe((event) => { if (event.type === 'push' && event.limb === release) released.push(sim.time); });
     let replay = replayWholeBodyLab(lab, sim);
     assert.ok(replay);
     let caught = false;
@@ -104,7 +104,7 @@ for (const [scenario, kind, push, tension, anchor] of [
       assert.ok(pose.feasible, pose.reason ?? undefined);
       assert.ok(pose.boneError <= POSE_STAGE.boneTolerance);
       assert.ok(Math.max(0, ...Object.values(pose.contactErrors)) <= POSE_STAGE.contactTolerance);
-      if (!released.length) assert.equal(sim.limbs[push].contact, pushContact);
+      if (!released.length) assert.deepEqual(sim.limbs[push].contact?.point, pushContact.point);
       assert.deepEqual(sim.limbs[tension].contact?.point, heldFoot);
       assert.deepEqual(sim.limbs[anchor].contact?.point, heldHand);
       caught = sim.limbs[lab.intent.limb].contact?.hold.id === 'A01';
@@ -113,6 +113,7 @@ for (const [scenario, kind, push, tension, anchor] of [
     const report = sim.wholeBodyDrive!;
     assert.equal(report.plan.kind, kind);
     assert.equal(report.plan.pushFoot, push);
+    assert.equal(report.plan.releaseFoot, release);
     assert.equal(report.plan.tensionFoot, tension);
     assert.equal(report.releaseTime, released[0]);
     assert.equal(released.length, 1);
@@ -127,13 +128,16 @@ for (const [scenario, kind, push, tension, anchor] of [
     const turn = Math.abs(report.samples.at(-1)!.turn);
     assert.ok(kind === 'Rotational' ? turn > .035 : turn < .04);
     assert.ok(caught);
+    assert.ok(report.energy && report.energy.shares[push] > 0);
     assert.ok(distance(origin, sim.rig.centerOfMass) > .06);
-    assert.equal(sim.limbs[push].contact, null);
-    const freeFoot = sim.rig.limbs[push].end;
-    assert.ok(sim.beginDirect(push));
-    sim.aimStatic(v(push === 'leftFoot' ? -.8 : .8, .5));
+    assert.equal(sim.limbs[release].contact, null);
+    assert.equal(sim.support!.limbs[release].demand, 0);
+    if (kind === 'Rotational') assert.ok((report.flag?.side ?? 0) > .09);
+    const freeFoot = sim.rig.limbs[release].end;
+    assert.ok(sim.beginDirect(release));
+    sim.aimStatic(v(release === 'leftFoot' ? -.8 : .8, .5));
     for (let tick = 0; tick < 5; tick++) game.step(dt);
-    assert.ok(distance(freeFoot, sim.rig.limbs[push].end) > .004);
+    assert.ok(distance(freeFoot, sim.rig.limbs[release].end) > .004);
     assert.equal(sim.limbs[lab.intent.limb].contact?.hold.id, 'A01');
     assert.equal(game.state, 'Climbing');
   });
@@ -157,6 +161,48 @@ test('frontal and rotational stepping reach a contact rejected with the same ori
     assert.equal(sim.wholeBodyDrive?.catch?.holdId, 'A01');
     assert.equal(sim.rig.limbs[intent.limb].maxReach, arm);
   }
+});
+
+test('a side drive with the opposite foot already free uses one real foot and never reports a second release', () => {
+  const lab = wholeBodyLab('twist-right')!;
+  const sim = new Simulation(lab.route);
+  assert.ok(sim.release('leftFoot'));
+  const pin = sim.anchors().rightFoot;
+  const events: string[] = [];
+  sim.events.subscribe(({ type }) => events.push(type));
+  const intent = wholeBodyLabIntent(lab, sim)!;
+  assert.ok(sim.execute({ ...intent, mode: 'SupportedPowerMove' }));
+  for (let i = 0; i < 60 && sim.actionBusy; i++) sim.stepPose();
+  assert.equal(sim.wholeBodyDrive?.plan.kind, 'Rotational');
+  assert.equal(sim.wholeBodyDrive?.catch?.holdId, 'A01');
+  assert.equal(sim.wholeBodyDrive?.energy?.shares.leftFoot, 0);
+  assert.equal(sim.wholeBodyDrive?.releaseTime, undefined);
+  assert.deepEqual(sim.anchors().rightFoot, pin);
+  assert.equal(sim.support!.limbs.leftFoot.demand, 0);
+  assert.equal(events.filter((type) => type === 'cooperative-drive').length, 1);
+  assert.equal(events.filter((type) => type === 'push').length, 0);
+});
+
+test('the same wall and target respond independently to leg strength, core and flexibility', () => {
+  const run = (attribute: 'LegStrength' | 'Core' | 'Flexibility', level: number) => {
+    const lab = wholeBodyLab('tension')!;
+    const sim = new Simulation(lab.route);
+    const profile = structuredClone(sim.profile);
+    if (attribute === 'LegStrength') profile.limbs.leftFoot.LegStrength = profile.limbs.rightFoot.LegStrength = level;
+    else profile.body[attribute] = level;
+    assert.ok(sim.setAbilityProfile(profile));
+    assert.ok(sim.execute(wholeBodyLabIntent(lab, sim)!));
+    for (let i = 0; i < 60 && sim.actionBusy; i++) sim.stepPose();
+    const result = sim.wholeBodyDrive!;
+    return { result, sample: result.samples.at(-1), reach: sim.rig.limbs.rightHand.root };
+  };
+  const weakLeg = run('LegStrength', 25), strongLeg = run('LegStrength', 115);
+  assert.equal(weakLeg.result.failure, 'PUSH_LIMIT');
+  assert.ok(strongLeg.result.catch && distance(strongLeg.result.start.centerOfMass, strongLeg.sample!.center) > .035);
+  const weakerCore = run('Core', 5), strongerCore = run('Core', 150);
+  assert.ok(weakerCore.sample!.core > strongerCore.sample!.core * 6);
+  const rigid = run('Flexibility', 20), flexible = run('Flexibility', 150);
+  assert.ok(distance(flexible.reach, flexible.result.start.limbs.rightHand.root) > distance(rigid.reach, rigid.result.start.limbs.rightHand.root));
 });
 
 test('developer 45 degree recovery catches the real Dyno and can plant a free foot', () => {

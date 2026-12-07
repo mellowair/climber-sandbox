@@ -220,9 +220,9 @@ test('stage C: two hands can Match with separate, player-selected points', () =>
 
 test('stage C: piecewise stamina curve is continuous and fixed ticks are independent of render FPS', () => {
   near(loadRate('rightHand', .80), -3);
-  near(loadRate('rightFoot', 1), -4);
+  near(loadRate('rightFoot', 1), -1.2);
   near(loadRate('rightHand', 1.2), -10);
-  near(loadRate('rightFoot', .65), -1.4);
+  near(loadRate('rightFoot', .65), -.425);
   near(loadRate('leftHand', .3 - 1e-10), loadRate('leftHand', .3 + 1e-10));
   const simulate = (fps: number) => {
     const sim = make();

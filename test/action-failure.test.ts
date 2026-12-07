@@ -87,27 +87,27 @@ test('A: a blocked charge reverses through checked poses to its real original ha
 test('B: a missing return foothold ends recovery, keeping valid hand contacts and making steering available', () => {
   const { sim, gameplay, pins, start } = blockedCharge(true);
   start();
-  sim['volumes'] = sim['volumes'].filter(({ id }) => id !== 'F02');
+  sim['volumes'] = sim['volumes'].filter(({ id }) => id !== 'F01');
   for (let i = 0; i < 50 && sim.actionBusy; i++) gameplay.step(dt);
   assert.equal(sim.actionBusy, false);
   assert.equal(sim.chargedResolution?.state, 'Supported');
-  assert.equal(sim.limbs.rightFoot.contact, null);
+  assert.equal(sim.limbs.leftFoot.contact, null);
   assert.deepEqual(sim.anchors().leftHand, pins.leftHand);
   assert.deepEqual(sim.anchors().rightHand, pins.rightHand);
-  assert.ok(sim.beginDirect('rightFoot'));
-  sim.endStatic(false);
   assert.ok(sim.beginDirect('leftFoot'));
-  sim.aimStatic(v(-1, .10));
-  for (let i = 0; i < 15 && sim.limbs.leftFoot.contact; i++) gameplay.step(dt);
-  assert.equal(sim.limbs.leftFoot.contact, null);
+  sim.endStatic(false);
+  assert.ok(sim.beginDirect('rightFoot'));
+  sim.aimStatic(v(1, .10));
+  for (let i = 0; i < 15 && sim.limbs.rightFoot.contact; i++) gameplay.step(dt);
+  assert.equal(sim.limbs.rightFoot.contact, null);
   sim.endStatic(false);
   for (let i = 0; i < 12; i++) gameplay.step(dt);
   assert.ok(['RelaxedHang', 'Swinging'].includes(sim.bodyState));
-  const tip = sim.rig.limbs.rightFoot.end;
-  assert.ok(sim.beginDirect('rightFoot'));
-  sim.aimStatic(v(.80, .2));
+  const tip = sim.rig.limbs.leftFoot.end;
+  assert.ok(sim.beginDirect('leftFoot'));
+  sim.aimStatic(v(-.80, .2));
   for (let i = 0; i < 12; i++) gameplay.step(dt);
-  assert.ok(distance(sim.rig.limbs.rightFoot.end, tip) > .025);
+  assert.ok(distance(sim.rig.limbs.leftFoot.end, tip) > .025);
   assert.deepEqual(sim.anchors().leftHand, pins.leftHand);
 });
 

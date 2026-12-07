@@ -41,9 +41,10 @@ export function mountPoseDebug(sim: Simulation) {
     '可达判定', '肩部或髋部世界 XYZ', '候选接触世界 XYZ', '目标距离 / 最大肢体可达 · m',
     '碰撞部位 / 对象 / 深度', '碰撞修正结果', '结束点 / 绑定肢体', '完攀进度', '完攀中断原因', '接触距最佳区域及位置质量',
     '脚点独立支撑', '连续脱落顺序', '绕行路径 / 失败原因', '绕行额外体力', '骨盆转角 / 躯干扭转 / 角速度', '接触承载系数', '当前属性组',
-    '原始动作输入 / 蓄力', '全身动作方案 / 实际阶段', '推进脚 / 张力脚 / 支撑手', '主动脱脚时刻', '推进脚反作用力 XYZ',
+    '原始动作输入 / 蓄力', '全身动作方案 / 实际阶段', '推进脚 / 离点脚 / 张力脚 / 支撑手', '主动脱脚时刻', '推进脚反作用力 XYZ',
     '骨盆 / 肩部位移 XYZ · m', '协同动作重心变化 XYZ · m', '蹬伸时各肢体负荷率', '核心 / 身体张力负荷率',
-    '转脚 / 左右膝弯曲角', '自由腿 / 重心位移', '协同接触 / 速度 / 冲击', '可达级别 / 失败阶段'];
+    '转脚 / 左右膝弯曲角', '自由腿 / 重心位移', '协同接触 / 速度 / 冲击', '可达级别 / 失败阶段',
+    '蹬伸身体速度 / 足压', '脚部瞬时发力支出 / 当前持续率', '前后肩到目标 / 最大臂展', '发力前后各肢体体力'];
   const outputs = labels.map((label) => {
     const block = document.createElement('div');
     const caption = document.createElement('span');
@@ -104,7 +105,7 @@ export function mountPoseDebug(sim: Simulation) {
     const leftFoot = sim.limbs.leftFoot.contact?.placement?.footprint;
     const rightFoot = sim.limbs.rightFoot.contact?.placement?.footprint;
     const levels = sim.reachLevels;
-    const planName = drive ? drive.plan.kind === 'Frontal' ? '正身协同' : '侧身协同'
+    const planName = drive ? ({ Frontal: '正身协同', Rotational: '侧身协同', Supported: '其他有支撑发力' } as const)[drive.plan.kind]
       : staticPose ? staticNames[staticPose.technique] : '—';
     const technicalFailure = drive?.failure ?? levels?.result ?? reach?.failure;
     const values = [vector(posture.pelvis), vector(posture.center), vector(posture.centerVelocity), vector(posture.chest),
@@ -136,7 +137,7 @@ export function mountPoseDebug(sim: Simulation) {
       intent ? `${LIMB_LABELS[intent.limb]} · ${intent.direction.x.toFixed(2)} / ${intent.direction.y.toFixed(2)} · ${percent(intent.charge ?? 0)}` : '—',
       `${planName} · ${phase ? phaseText[phase] : sim.bodyState}${staticPose?.kneeDrive && !drive
         ? ` · 膝降 ${(staticPose.kneeDrive.kneeDrop * 100).toFixed(1)} cm · 同侧髋近墙 ${(staticPose.kneeDrive.hipIn * 100).toFixed(1)} cm · 足压 ${staticPose.kneeDrive.footPressure.toFixed(1)} U` : ''}`,
-      drive ? [drive.plan.pushFoot, drive.plan.tensionFoot, drive.plan.supportHand].map((id) => LIMB_LABELS[id]).join(' / ') : '—',
+      drive ? [drive.plan.pushFoot, drive.plan.releaseFoot, drive.plan.tensionFoot, drive.plan.supportHand].map((id) => id ? LIMB_LABELS[id] : '—').join(' / ') : '—',
       drive?.releaseTime !== undefined ? `${drive.releaseTime.toFixed(3)} s` : '—',
       driveSample ? vector(driveSample.reaction, 1) : '—',
       drive ? `${vector(sub(sim.pose.pelvis, drive.start.pose.pelvis))} ｜ ${vector(sub(sim.rig.limbs[drive.intent.limb].root,
@@ -147,10 +148,18 @@ export function mountPoseDebug(sim: Simulation) {
         ? ` · ${bodyTension.feet.map((id) => LIMB_LABELS[id]).join('、')}` : ''}` : '—',
       `${[leftFoot, rightFoot].map((foot) => foot ? angle(foot.angle) : '—').join(' / ')} ｜ ${[sim.rig.limbs.leftFoot, sim.rig.limbs.rightFoot]
         .map((foot) => angle(foot.flex)).join(' / ')}`,
-      staticPose?.flag ? `${LIMB_LABELS[staticPose.flag.limb]} · ${flagNames[staticPose.flag.style]} · Δ ${vector(sub(staticPose.centerAfter, staticPose.centerBefore))} m`
+      drive?.flag ? `${LIMB_LABELS[drive.flag.limb]} · 外展 ${(drive.flag.side * 100).toFixed(1)} cm · 重力力臂 ${drive.flag.before?.toFixed(4) ?? '—'} → ${drive.flag.after?.toFixed(4) ?? '—'} m`
+      : staticPose?.flag ? `${LIMB_LABELS[staticPose.flag.limb]} · ${flagNames[staticPose.flag.style]} · Δ ${vector(sub(staticPose.centerAfter, staticPose.centerBefore))} m`
         + (staticPose.benefit ? ` · 重力臂 ${staticPose.benefit.leverBefore.toFixed(3)}→${staticPose.benefit.leverAfter.toFixed(3)} m · 力矩残差 ${staticPose.benefit.momentBefore.toFixed(3)}→${staticPose.benefit.momentAfter.toFixed(3)}` : '') : '—',
       drive?.catch ? `${drive.catch.holdId} · ${vector(drive.catch.point)} · ${drive.catch.bodySpeed.toFixed(2)} / ${drive.catch.handSpeed.toFixed(2)} m/s · ${length(drive.catch.force).toFixed(1)} · ${percent(drive.catch.ratio)}` : '—',
-      `${levels ? `L${levels.allowed}` : '—'} · ${technicalFailure ?? '—'}${drive?.failurePhase ? ` · ${phaseText[drive.failurePhase]}` : ''}${technicalFailure && report?.reason ? ` · ${poseFailureText[report.reason]}` : ''}`];
+      `${levels ? `L${levels.allowed}` : '—'} · ${technicalFailure ?? '—'}${drive?.failurePhase ? ` · ${phaseText[drive.failurePhase]}` : ''}${technicalFailure && report?.reason ? ` · ${poseFailureText[report.reason]}` : ''}`,
+      driveSample ? `${vector(driveSample.velocity)} m/s · ${driveSample.pressure.toFixed(1)} U` : '—',
+      ['leftFoot', 'rightFoot'].map((id) => {
+        const foot = id as Limb;
+        return `${LIMB_LABELS[foot]} ${(drive?.energy ? drive.energy.points * drive.energy.shares[foot] : 0).toFixed(2)} / ${sim.limbs[foot].staminaChangeRate.toFixed(2)}/s`;
+      }).join(' ｜ '),
+      drive?.catch ? `${length(sub(drive.start.limbs[drive.intent.limb].root, drive.catch.point)).toFixed(3)} → ${length(sub((drive.end?.limbs[drive.intent.limb] ?? sim.rig.limbs[drive.intent.limb]).root, drive.catch.point)).toFixed(3)} / ${drive.start.limbs[drive.intent.limb].maxReach.toFixed(3)} m` : '—',
+      drive ? LIMBS.map((id) => `${LIMB_LABELS[id]} ${drive.start.limbs[id].stamina.toFixed(1)}→${(drive.end?.limbs[id].stamina ?? sim.limbs[id].stamina).toFixed(1)}`).join(' ｜ ') : '—'];
     outputs.forEach((output, index) => assign(output, values[index]));
     for (const id of LIMBS) {
       const { root, joint, wrist, end, lengths, extension, bend, baseAngle, minReach, maxReach, state } = posture.limbs[id];

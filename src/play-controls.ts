@@ -108,7 +108,8 @@ export class PlayControls {
           press.ready = true;
           this.sim.events.emit({ type: 'dynamic-ready', limb: press.limb, point: this.sim.rig.limbs[press.limb].end });
         }
-        this.sim.setCharge({ limb: press.limb, direction: world, amount: this.progress(now), mode: ready ? 'DynamicMove' : 'ChargedStaticMove' });
+        this.sim.setCharge({ limb: press.limb, direction: world, amount: this.progress(now),
+          mode: ready ? 'DynamicMove' : isHand(press.limb) ? 'SupportedPowerMove' : 'ChargedStaticMove' });
       }
       return;
     }
@@ -163,7 +164,7 @@ export class PlayControls {
     const dynamic = isHand(press.limb) && charge >= 1;
     const aim = v(direction.x, direction.y);
     return { limb: press.limb, direction: length(aim) ? unit(aim) : v(), force: mix(dynamic ? .17 : .20, 1, charge),
-      charge, adjust: false, dynamic, mode: dynamic ? 'DynamicMove' : 'ChargedStaticMove', target };
+      charge, adjust: false, dynamic, mode: dynamic ? 'DynamicMove' : isHand(press.limb) ? 'SupportedPowerMove' : 'ChargedStaticMove', target };
   }
 
   private submit(intent: PlayerIntent): void {

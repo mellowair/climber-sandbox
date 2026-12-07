@@ -299,6 +299,25 @@ test('live Folded attempt climbs five facets with static moves and a Dyno, then 
   assert.deepEqual(history.best(FOLDED_ROUTE.id), result);
 });
 
+test('ordinary footholds remain economical while a hand loads the 90-degree roof of Folded', (t) => {
+  const { sim, gameplay } = session();
+  start(gameplay);
+  for (const move of approach) staticMove(gameplay, move);
+  dynoToEdge(gameplay);
+  for (const move of traverse) staticMove(gameplay, move);
+  staticMove(gameplay, ['rightHand', 'R03', v(.075)]);
+  assert.equal(sim.wallPanels.find(({ segment }) => segment.id === 'roof')?.segment.angle, 90);
+  const pins = sim.anchors();
+  for (let i = 0; i < 30; i++) tick(gameplay);
+  assert.deepEqual(sim.anchors(), pins);
+  assert.ok(sim.limbs.rightHand.staminaChangeRate < 0);
+  for (const id of ['leftFoot', 'rightFoot'] as const) {
+    assert.ok(sim.limbs[id].contact);
+    assert.ok(sim.limbs[id].staminaChangeRate > sim.limbs.rightHand.staminaChangeRate);
+  }
+  t.diagnostic(LIMBS.map((id) => `${id} ${sim.limbs[id].loadRatio.toFixed(3)} load, ${sim.limbs[id].staminaChangeRate.toFixed(3)}/s`).join(' | '));
+});
+
 test('six falls automatically respawn and rebuild contacts, stamina and motion while retaining each result', () => {
   const { sim, history, gameplay } = session();
   const events: string[] = [];
