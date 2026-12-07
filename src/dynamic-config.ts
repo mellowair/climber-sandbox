@@ -4,7 +4,7 @@ import type { HoldType } from './model.ts';
 export const DYNAMIC = {
   gravity: 9.81, substeps: 4, launchSpeed: 5.8, maxSpeed: 12, reachHand: 5.1, reachFoot: 4,
   minDuration: .26, maxDuration: .52, steeringAngle: .57, captureGap: .065, captureFloor: .34,
-  trainedCapture: { coordination: .022, precision: .014 }, trainedLaunchHeadroom: .24,
+  trainedCapture: { coordination: .022 }, trainedLaunchHeadroom: .24,
   outwardSpeed: .14, legPushCharge: .78, footPeelCharge: .44, preloadGravity: .28, driveGravity: .48,
   swingDrag: 1.35, supportBrake: 2.8, airborneDrag: .18, recoverSpeed: .21, fallSpeed: .47,
   maxArc: .48, idleCarry: .29, brakeTime: .17, overloadTime: .13, landingTime: .26, fallStallSeconds: .48,

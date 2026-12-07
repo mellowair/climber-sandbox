@@ -16,7 +16,7 @@ export const WHOLE_BODY_LABS = {
   'frontal-reach': '静态不可达 · 正身伸展',
   'twist-reach': '静态不可达 · 侧身伸展',
   'drop-knee': '双脚转脚与折膝',
-  flagging: '单脚支撑与标准旗式',
+  flagging: '单脚支撑与旗式平衡',
   'cross-flagging': '内侧与后侧交叉旗式',
   'flag-smear': '悬空与抵墙对照',
   tension: '45° 单手单脚身体张力',
@@ -95,20 +95,20 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
   const tension = id === 'tension' || id === 'low-friction' || id === 'weak-hand';
   const tilt = tension ? 45 : frontal || flag ? 0 : 25;
   const pitch = rad(tilt);
-  const limb = left ? 'leftHand' : 'rightHand';
+  const limb = left || id === 'cross-flagging' ? 'leftHand' : 'rightHand';
   const charge = folding || flag ? 0 : longer ? .90 : .58;
-  const targetX = mirror * (longer ? frontal ? .62 : .69 : frontal ? .35 : folding ? .52 : flag ? -.05 : .79);
+  const targetX = mirror * (longer ? frontal ? .62 : .69 : frontal ? .35 : folding ? .52 : id === 'flagging' ? .58 : flag ? .32 : .79);
   const targetY = longer ? frontal ? 2.25 : 2.12 : frontal ? 2.02 : folding || flag ? 1.86 : 1.90;
   const holdId = 'A01';
   const positions = {
-    nearFoot: mirror * (id === 'twist-reach' ? -.41 : frontal ? .39 : id === 'flagging' ? -.04 : folding || flag ? .29 : -.12),
-    farFoot: mirror * (id === 'frontal-reach' ? -.43 : frontal ? -.22 : -.44),
+    nearFoot: mirror * (id === 'flagging' ? .35 : id === 'twist-reach' ? -.41 : frontal ? .39 : id === 'cross-flagging' ? .43 : folding || flag ? .29 : -.12),
+    farFoot: mirror * (id === 'frontal-reach' ? -.43 : frontal || id === 'flagging' ? -.22 : -.44),
   };
   const leftX = left ? positions.nearFoot : positions.farFoot;
   const rightX = left ? positions.farFoot : positions.nearFoot;
-  const footHeight = folding ? .82 : .49;
+  const footHeight = folding ? .82 : id === 'flagging' ? .73 : .49;
   const holds: Hold[] = [
-    handhold('J01', -.39, 1.56, .125, id === 'weak-hand' ? .31 : 1.15),
+    handhold('J01', id === 'flagging' ? .34 : -.39, 1.56, .125, id === 'weak-hand' ? .31 : 1.15),
     handhold('J02', .39, 1.56, .125, 1.15),
     foothold('F01', leftX, id === 'frontal-reach' ? .29 : left ? footHeight : .51, folding ? 22 : 0, false),
     foothold('F02', rightX, id === 'twist-reach' ? .28 : left ? .51 : footHeight, folding ? -24 : 0, id === 'low-friction'),
@@ -126,7 +126,7 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
     landingZone: undefined, segments: [{ id: 'coordination-wall', label: `协调测试墙 ${tilt}°`, width: 4.2, length: 3.6, angle: tilt, thickness: .16, origin }],
     bounds: { minX: -2.1, maxX: 2.1, minY: 0, maxY: 3.7 } }, holdId, description);
   return { id, route, intent: { limb, holdId, charge },
-    releaseOnStart: flag ? [id === 'cross-flagging' ? 'rightFoot' : 'leftFoot'] : undefined };
+    releaseOnStart: flag ? ['leftFoot'] : undefined };
 }
 
 export function wholeBodyLabProfile(lab: WholeBodyLab, rating: string | null) {
@@ -177,7 +177,7 @@ export function replayWholeBodyLab(lab: WholeBodyLab, sim: Simulation, smear = f
         return false;
       }
       if (intent.target) sim.aimStatic(scale(sim.directionToTarget(intent.limb, intent.target),
-        Math.min(.60, distance(intent.target.point, sim.rig.limbs[intent.limb].end) * 4)));
+        Math.min(lab.id === 'flagging' ? .96 : .60, distance(intent.target.point, sim.rig.limbs[intent.limb].end) * 4)));
       return true;
     };
   }

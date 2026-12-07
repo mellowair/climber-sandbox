@@ -4,7 +4,7 @@ import { reachPathObstacle } from './route-geometry.ts';
 import type { HoldVolume, PathObstacle } from './route-geometry.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 
-export const AVOIDANCE = { clearance: .041, maximumLift: .36, previewLimit: 8, sampleLength: .047, maximumRadius: .38 };
+export const AVOIDANCE = { clearance: .041, maximumLift: .36, previewLimit: 8, directCandidates: 3, sampleLength: .047, maximumRadius: .38 };
 export type AvoidanceReport = { original: Vec3[]; candidates: Vec3[][]; path: readonly Vec3[]; obstacle: string;
   reason: string; extra: number };
 

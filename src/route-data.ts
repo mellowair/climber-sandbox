@@ -85,6 +85,8 @@ export function validateRoute(route: AuthoredRoute): string[] {
       errors.push(`Invalid wall geometry ${id}`);
     }
     if (collision && collision !== 'solidPanel') errors.push(`Invalid wall collision ${id}`);
+    if (segment.camera && ((segment.camera.yaw !== undefined && !inRange(segment.camera.yaw, -65, 65))
+      || (segment.camera.pitch !== undefined && !inRange(segment.camera.pitch, 0, 34)))) errors.push(`Invalid wall view ${id}`);
     if (material && (!material.name.trim() || (material.color !== undefined && (!Number.isSafeInteger(material.color)
       || !inRange(material.color, 0, 0xffffff))) || (material.friction !== undefined && !inRange(material.friction, 0, 2)))) {
       errors.push(`Invalid wall material ${id}`);
@@ -159,6 +161,8 @@ const hallWidth = 10.4;
 const hallLengths = [2.03, 1.12, 1.27, 1.04, 1.28] as const;
 const hallPanels = GYM_ROUTE.segments!.map((segment, index) => ({ ...segment,
   width: hallWidth, length: hallLengths[index], thickness: .22,
+  camera: [{ yaw: 28, pitch: 6 }, { yaw: 30, pitch: 6 }, { yaw: 33, pitch: 5 },
+    { yaw: 36, pitch: 4 }, { yaw: 35, pitch: 2 }][index],
   material: { name: '涂层胶合板', color: [0xe6d1a9, 0xe8d4b4, 0xdac8ac, 0xcabbaa, 0xb8b2a7][index] },
   collision: 'solidPanel' as const,
 }));
@@ -188,7 +192,7 @@ export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   startSpawnPosition: hallSpawn,
   landingZone: { minX: -hallWidth / 2 - .12, maxX: hallWidth / 2 + .12, minZ: padFront, maxZ: padFront + hallWidth * .41, height: .07 },
   initialPose: { ...GYM_ROUTE.initialPose, pelvis: hallSpawn },
-  camera: { ...GYM_ROUTE.camera, subjectFraction: .325, lowerBias: .125, targetRange: 2.0, zoomFactor: 1 },
+  camera: { ...GYM_ROUTE.camera, adaptToWall: true, subjectFraction: .325, lowerBias: .125, targetRange: 2.0, zoomFactor: 1 },
   startHoldIds: ['F01', 'F02', 'J01', 'J02'],
   routeHoldIds: ['F01', 'F02', 'J01', 'J02', 'V01', 'E01', 'M01', 'P02', 'S02', 'R03'],
   optionalHoldIds: ['C02', 'H01'],

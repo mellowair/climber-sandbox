@@ -2,7 +2,7 @@ import type { Vec2, Vec3 } from './math.ts';
 import type { FollowSettings } from './camera.ts';
 import type { WallView } from './wall-projection.ts';
 import type { LimbEnergy } from './energy.ts';
-import type { GrowthAttribute } from './growth.ts';
+import type { AbilityRating } from './growth.ts';
 
 export const LIMBS = ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const;
 export type Limb = typeof LIMBS[number];
@@ -15,7 +15,7 @@ export const side = (limb: Limb) => limb === 'leftHand' || limb === 'leftFoot' ?
 
 export const ABILITIES = ['Strength', 'Grip', 'Power', 'Core', 'Flexibility', 'Balance', 'Coordination', 'Endurance', 'Recovery'] as const;
 export type Ability = typeof ABILITIES[number];
-export type Abilities = Record<Ability, number> & Partial<Record<Exclude<GrowthAttribute, Ability>, number>> & {
+export type Abilities = Record<Ability, number> & Partial<Record<Exclude<AbilityRating, Ability>, number>> & {
   jointFlexibility?: LimbMap<number>;
 };
 
@@ -156,6 +156,7 @@ export type WallSegment = {
   material?: WallMaterial;
   collision?: 'solidPanel';
   routeRules?: RouteLocalRules;
+  camera?: Partial<Pick<WallView, 'yaw' | 'pitch'>>;
 };
 export type LandingZone = { minX: number; maxX: number; minZ: number; maxZ: number; height: number };
 export type RouteData = {
@@ -173,7 +174,7 @@ export type RouteData = {
   progress?: readonly RouteMilestone[];
   rules?: RouteRuleOverrides;
   holdRules?: Readonly<Record<string, RouteLocalRules>>;
-  camera?: Partial<WallView> & Partial<FollowSettings>;
+  camera?: Partial<WallView> & Partial<FollowSettings> & { adaptToWall?: boolean };
   regionId?: string;
   wallAngle: number;
   bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ?: number; maxZ?: number };

@@ -13,6 +13,7 @@ import { Simulation } from '../src/simulation.ts';
 import { currentSupports, evaluateSupport } from '../src/support-loads.ts';
 import { trainingLab } from '../src/training-lab.ts';
 import { freeLegStyles, wholeBodyStaticPlans } from '../src/whole-body-pose.ts';
+import { prepareWholeBodyLab, replayWholeBodyLab, wholeBodyLab, wholeBodyLabProfile } from '../src/whole-body-lab.ts';
 
 const standing = () => new Simulation(trainingLab('vertical')!);
 
@@ -63,6 +64,62 @@ test('planted DropKnee mirrors left/right and actually lowers the corresponding 
       if (anchors[id]) assert.ok(distance(result.rig.limbs[id].end, anchors[id]) < 1e-8);
     }
   }
+});
+
+test('a cross-body hand reach still requests its own knee and hip, independent of horizontal aiming', () => {
+  for (const [hand, foot, side] of [['rightHand', 'rightFoot', 1], ['leftHand', 'leftFoot', -1]] as const) {
+    const sim = standing();
+    const goal = add(sim.rig.limbs[hand].end, v(-.14 * side, .03, .04));
+    const input = postureInputs(sim, hand, goal, sim.anchors(hand));
+    const plan = wholeBodyStaticPlans({ ...input, pose: { ...input.pose, turn: rad(8) * side } }).find(({ technique }) => technique === 'drop-knee');
+    assert.ok(plan);
+    assert.equal(plan.pivot?.limb, foot);
+    assert.ok((plan.pivot?.radians ?? 0) * side > 0);
+  }
+});
+
+test('the live folded knee keeps both planted points and advances the operating shoulder using foot pressure', () => {
+  const lab = wholeBodyLab('drop-knee')!;
+  const sim = new Simulation(lab.route);
+  const pins = sim.anchors(lab.intent.limb);
+  const replay = replayWholeBodyLab(lab, sim)!;
+  for (let tick = 0; tick < 42; tick++) {
+    if (!replay(1 / 30)) break;
+    sim.stepPose();
+    const result = sim.wholeBodyStatic;
+    if (!result?.kneeDrive || result.kneeDrive.reachGain <= .004) continue;
+    assert.equal(result.pivot?.limb, 'rightFoot');
+    assert.ok(result.kneeDrive.kneeDrop > .008 && result.kneeDrive.hipIn > 0 && result.kneeDrive.footPressure > 5);
+    assert.deepEqual(sim.anchors(lab.intent.limb), pins);
+    assert.equal(sim.limbs.rightFoot.contact?.footPivot, true);
+    return;
+  }
+  assert.fail('folded knee did not advance the shoulder while preserving both footholds');
+});
+
+test('a live flag measurably reduces a gravity lever or moment error without supplying ground force', () => {
+  const lab = wholeBodyLab('cross-flagging')!;
+  const sim = new Simulation(lab.route);
+  assert.ok(sim.setAbilityProfile(wholeBodyLabProfile(lab, null)));
+  prepareWholeBodyLab(lab, sim);
+  const pins = sim.anchors(lab.intent.limb);
+  const initial = sim.rig.limbs.leftFoot.end;
+  const replay = replayWholeBodyLab(lab, sim)!;
+  let accepted = 0;
+  for (let tick = 0; tick < 48; tick++) {
+    if (!replay(1 / 30)) break;
+    sim.stepPose();
+    const result = sim.wholeBodyStatic;
+    if (!result?.benefit || !result.flag) continue;
+    const { leverBefore, leverAfter, momentBefore, momentAfter } = result.benefit;
+    assert.ok(leverAfter < leverBefore || momentAfter < momentBefore);
+    assert.equal(result.flag.limb, 'leftFoot');
+    assert.deepEqual(sim.support!.forces.leftFoot, v());
+    assert.deepEqual(sim.anchors(lab.intent.limb), pins);
+    accepted++;
+  }
+  assert.ok(accepted > 2);
+  assert.ok(distance(initial, sim.rig.limbs.leftFoot.end) > .10);
 });
 
 test('side and crossed flagging change center of mass while the free leg produces zero support force', () => {

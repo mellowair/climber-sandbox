@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bodyPreset, createBody } from '../src/body-profile.ts';
+import { BODY_BUILDS, bodyFromBuild, bodyPreset, createBody } from '../src/body-profile.ts';
 import { DEFAULT_BODY } from '../src/config.ts';
 import { BODY_FIT_LAB, CONTACT_LAB } from '../src/contact-lab.ts';
 import { contactPlacement, contactSpaceOverlaps } from '../src/contact-fit.ts';
@@ -24,6 +24,23 @@ function attach(sim: Simulation, id: Limb, sample: Contact) {
   assert.ok(distance(attached.point, sample.point) < 1e-6);
   return attached;
 }
+
+test('body builds generate shared hand geometry and allow only mass to change between attempts', () => {
+  const chosen = BODY_BUILDS.tall.build;
+  const base = bodyFromBuild(chosen), large = bodyFromBuild({ ...chosen, handSize: 1.3 * chosen.handSize });
+  for (const key of ['handLengthCm', 'handWidthCm', 'fingerLengthCm', 'fingerWidthCm'] as const)
+    assert.ok(Math.abs(large[key] / base[key] - 1.3) < 1e-12);
+  assert.equal(large.shoulderWidthCm, base.shoulderWidthCm);
+  assert.equal(large.hipWidthCm, base.hipWidthCm);
+  const sim = new Simulation(BODY_FIT_LAB);
+  const previous = sim.body;
+  assert.ok(sim.changeBodyWeight(previous.weightKg + 5));
+  assert.deepEqual(sim.body, { ...previous, weightKg: previous.weightKg + 5 });
+  assert.ok(sim.beginAttempt());
+  assert.equal(sim.changeBodyWeight(previous.weightKg), false);
+  assert.ok(sim.resetAttempt());
+  assert.equal(sim.body.weightKg, previous.weightKg + 5);
+});
 
 test('height creates proportional dimensions, mass stays independent and legacy profiles get defaults', () => {
   const tall = createBody(192.5, { weightKg: 75 });

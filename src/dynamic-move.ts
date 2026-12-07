@@ -663,8 +663,7 @@ export class DynamicMove {
     if (!target) return false;
     const end = sim.rig.limbs[limb].end;
     const context = { limb, action: 'dyno' as const, holdType: target.hold.type, gripMode: target.placement?.gripMode };
-    const gap = C.captureGap + C.trainedCapture.coordination * growthFraction(readAbility(sim.profile, 'Coordination', context), 'Coordination')
-      + C.trainedCapture.precision * growthFraction(readAbility(sim.profile, 'Precision', context), 'Precision');
+    const gap = C.captureGap + C.trainedCapture.coordination * growthFraction(readAbility(sim.profile, 'Coordination', context), 'Coordination');
     const sample = sim.findContact(limb, end, false, undefined, gap, target.hold.id, true);
     if (!sample || distance(end, sample.point) > gap || distance(sample.point, target.point) > .14
       || barrier(sim, end, sample.point)) return false;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { POSE_STAGE } from '../src/config.ts';
 import { COOP } from '../src/cooperative-drive.ts';
+import { pickVisibleHold, visibleFaces } from '../src/climb-visibility.ts';
 import { FOOT_SUPPORT, wallSmear } from '../src/foot-support.ts';
 import { gymFacets, gymRasterSize } from '../src/gym-environment.ts';
 import { floorWindowLight, GYM_SUN, shadowOnFloor, wallWindowLight } from '../src/gym-light.ts';
@@ -15,8 +16,38 @@ import { RouteGameplay } from '../src/route-gameplay.ts';
 import { RouteHistory } from '../src/route-results.ts';
 import { GYM_ROUTE } from '../src/test-wall.ts';
 import { tracePanels, wallFrames } from '../src/wall-segments.ts';
+import { DEFAULT_WALL_VIEW, wallClimbView, WallProjection } from '../src/wall-projection.ts';
 import { prepareWholeBodyLab, replayWholeBodyLab, WHOLE_BODY_LABS, wholeBodyLab, wholeBodyLabIntent, wholeBodyLabProfile } from '../src/whole-body-lab.ts';
 import { PerspectiveCamera, Vector3 } from 'three';
+
+test('the route roof view improves visible finish access and preserves the wall-space joystick mapping', () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const roof = sim.wallPanels.find(({ segment }) => segment.id === 'roof')!;
+  const finish = sim.holdVolumes.find(({ id }) => id === FOLDED_ROUTE.top.holdId)!;
+  const base = { ...DEFAULT_WALL_VIEW, ...FOLDED_ROUTE.camera };
+  assert.equal(wallClimbView(base, 60).yaw, 30);
+  const adjusted = wallClimbView(base, roof.segment.angle, roof.segment.camera);
+  assert.equal(adjusted.pitch, 2);
+  const visible = (projection: WallProjection) => {
+    const faces = visibleFaces(projection, sim.wallPanels, sim.holdVolumes);
+    const points = finish.surfaces.flatMap(({ points }) => points.map((point) => projection.project(point)));
+    const left = Math.min(...points.map(({ x }) => x)), right = Math.max(...points.map(({ x }) => x));
+    const low = Math.min(...points.map(({ y }) => y)), high = Math.max(...points.map(({ y }) => y));
+    let count = 0;
+    for (let i = 0; i < 18; i++) for (let j = 0; j < 18; j++) {
+      const screen = v(left + (right - left) * (i + .5) / 18, low + (high - low) * (j + .5) / 18);
+      if (pickVisibleHold(projection, faces, sim.holdVolumes, screen)?.holdId === finish.id) count++;
+    }
+    return count;
+  };
+  const projection = new WallProjection(0, adjusted);
+  assert.ok(visible(projection) > 2 * visible(new WallProjection(0, base)));
+  const origin = finish.point;
+  const screen = unit(v(.56, .82));
+  const input = projection.planeDirection(screen, roof.right, roof.up, origin);
+  const output = projection.direction(roof.vector(v(input.x, input.y)), origin);
+  assert.ok(dot(unit(v(output.x, output.y)), screen) > .999);
+});
 
 test('developer whole-body scenarios use legal authored starts and remain outside the public catalog', () => {
   assert.deepEqual(ROUTES.map(({ id }) => id), ['folded']);

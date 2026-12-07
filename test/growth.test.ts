@@ -16,6 +16,19 @@ import { chainFor, solveSkeleton } from '../src/rig.ts';
 import { Simulation } from '../src/simulation.ts';
 import { strengthCapacity } from '../src/support-loads.ts';
 import { abilityPreset, readAbility, rigAbilities } from '../src/support-profile.ts';
+
+test('Focus extends only the best-contact window and legacy ratings load into public attributes', () => {
+  const base = snapRadii(.72, 60, .18, 'DirectMove', 60);
+  const focused = snapRadii(.72, 60, .18, 'DirectMove', 150);
+  assert.equal(base.radius, focused.radius);
+  assert.ok(focused.bestRadius > base.bestRadius && focused.bestRadius < focused.radius);
+  const profile = abilityPreset('normal');
+  delete profile.body.Focus;
+  profile.body.Precision = 105;
+  profile.limbs.leftHand.Endurance = 110;
+  assert.equal(readAbility(profile, 'Focus'), 105);
+  assert.equal(readAbility(profile, 'FatigueResistance', { limb: 'leftHand' }), 82.5);
+});
 import { trainingLab } from '../src/training-lab.ts';
 
 const dyno = (sim: Simulation) => {
@@ -25,8 +38,8 @@ const dyno = (sim: Simulation) => {
     mode: 'DynamicMove', target: { holdId: volume.id, point: contact.point } }), sim.notice.text);
 };
 
-test('all fourteen growth attributes retain a neutral baseline and have their own continuous gains above 100', () => {
-  assert.equal(GROWTH_ATTRIBUTES.length, 14);
+test('the twelve upgrade attributes retain a neutral baseline and have continuous gains above 100', () => {
+  assert.equal(GROWTH_ATTRIBUTES.length, 12);
   const standard = abilityPreset('normal');
   for (const attribute of GROWTH_ATTRIBUTES) {
     const limb = attribute === 'LegStrength' ? 'rightFoot' : 'rightHand';

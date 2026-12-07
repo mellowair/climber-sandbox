@@ -95,6 +95,17 @@ test('a vertical small foot catches with the stick held on an offset aim', () =>
   assert.notEqual(result.contact.auxiliary, 'BraceContact');
 });
 
+test('a reachable small foothold rebuilds support from either single hand before the stick returns to neutral', () => {
+  for (const hand of ['leftHand', 'rightHand'] as const) {
+    const other = hand === 'leftHand' ? 'rightHand' : 'leftHand';
+    const result = continuousSurfaceApproach('technique', 'leftFoot', 'T01', .045, .045, [other, 'rightFoot']);
+    assert.equal(result.sim.lastDirectConfirmation?.confirmation, 'support-recovery');
+    assert.ok(result.tick < 48);
+    assert.ok(result.sim.support!.limbs.leftFoot.pressure > .5);
+    assert.equal(result.sim.limbs[hand].contact?.hold.id, hand === 'leftHand' ? 'J01' : 'J02');
+  }
+});
+
 test('left hand takes the original P01 Pinch on a legal vertical-wall stance with the joystick still held', () => {
   const sim = new Simulation({ ...TEST_WALL, finishHoldIds: [],
     segments: [{ id: 'test-wall', label: '0°', width: 2.84, length: 2.58, angle: 0, thickness: .16, origin: v() }],
@@ -149,9 +160,10 @@ test('ordinary and quality-rated right-hand grabs all use the same live static c
   }
 });
 
-function continuousSurfaceApproach(lab: string, limb: Limb, holdId: string, x: number, y: number) {
+function continuousSurfaceApproach(lab: string, limb: Limb, holdId: string, x: number, y: number, released: Limb[] = []) {
   const route = trainingLab(lab)!;
   const sim = new Simulation(route);
+  for (const id of released) assert.ok(sim.release(id));
   const controls = new PlayControls(sim);
   const view = new WallProjection(0, route.camera);
   const volume = sim.holdVolumes.find(({ id }) => id === holdId)!;
@@ -165,7 +177,7 @@ function continuousSurfaceApproach(lab: string, limb: Limb, holdId: string, x: n
     return unit(v(delta.x, delta.y), v());
   };
   controls.select(limb);
-  for (let tick = 1; tick <= 45; tick++) {
+  for (let tick = 1; tick <= 48; tick++) {
     const end = sim.rig.limbs[limb].end, panel = sim.inputPanel(limb)!;
     const screen = surface(end, aim);
     const wall = view.planeDirection(screen, panel.right, panel.up, end);
@@ -183,9 +195,9 @@ function continuousSurfaceApproach(lab: string, limb: Limb, holdId: string, x: n
     assert.deepEqual(sim.anchors(limb), pinned);
     const contact = sim.limbs[limb].contact;
     if (contact?.hold.id === holdId) {
-      assert.equal(sim.contactAssist?.trigger, '稳定自动接触');
+      assert.equal(sim.contactAssist?.trigger, released.length ? '补回支撑' : '稳定自动接触');
       assert.ok(distance(contact.point, sim.rig.limbs[limb].end) <= POSE_STAGE.contactTolerance);
-      return { contact, tick, failures };
+      return { sim, contact, tick, failures };
     }
   }
   assert.fail(sim.notice.text);

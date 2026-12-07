@@ -9,7 +9,7 @@ import { ClimbDepth, LimbVisualMotion, pickVisibleHold, visibleFaces } from './c
 import type { ClimbEvent } from './climb-events.ts';
 import { CONTACT_FEEDBACK, contactFeedbackLabel } from './contact-feedback.ts';
 import type { ContactFeedbackMode } from './contact-feedback.ts';
-import { DEFAULT_WALL_VIEW, WallProjection } from './wall-projection.ts';
+import { DEFAULT_WALL_VIEW, WallProjection, wallClimbView } from './wall-projection.ts';
 import type { WallView } from './wall-projection.ts';
 import { contactOutlines, contactOptima, panelContact } from './holds.ts';
 import { assistEnvelope } from './contact-assist.ts';
@@ -128,6 +128,10 @@ export class Renderer {
   readonly camera: Camera;
   readonly projection = new WallProjection();
   view: Required<WallView>;
+  private readonly routeView: Required<WallView>;
+  private manualView = false;
+  private activeWallView?: string;
+  private pendingWallView?: { key: string; seconds: number };
   private referenceHeight = 0;
   private volumes: readonly HoldVolume[] = [];
   private panels: readonly SegmentFrame[];
@@ -148,6 +152,7 @@ export class Renderer {
   private depth: ClimbDepth;
   private actor: ActorComposite;
   private visualMotion = new LimbVisualMotion();
+  private techniqueTrail?: { limb: Limb; flag: boolean; samples: { point: Vec3; time: number }[] };
   private parts?: { rig: Skeleton; debug: boolean; contacts: string; alerts: string; items: ActorPart[] };
 
   constructor(canvas: HTMLCanvasElement, route: RouteData, volumes: readonly HoldVolume[], panels: readonly SegmentFrame[], skin: Skin = {}) {
@@ -159,8 +164,9 @@ export class Renderer {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.ctx.imageSmoothingEnabled = false;
     const { yaw = DEFAULT_WALL_VIEW.yaw, pitch = DEFAULT_WALL_VIEW.pitch,
-      mode = DEFAULT_WALL_VIEW.mode, distance = DEFAULT_WALL_VIEW.distance, ...follow } = route.camera ?? {};
-    this.view = { yaw, pitch, mode, distance };
+      mode = DEFAULT_WALL_VIEW.mode, distance = DEFAULT_WALL_VIEW.distance, adaptToWall: _adapt, ...follow } = route.camera ?? {};
+    this.routeView = { yaw, pitch, mode, distance };
+    this.view = { ...this.routeView };
     this.camera = new Camera(route.bounds, follow);
     const { minX, maxX, minY, maxY } = route.bounds;
     this.scale = Math.min((TEXTURE.width - 37) / (maxX - minX), (TEXTURE.height - 30) / (maxY - minY));
@@ -187,6 +193,18 @@ export class Renderer {
   }
 
   setView(view: WallView): void {
+    this.manualView = true;
+    this.applyView(view);
+  }
+
+  resetWallView(): void {
+    this.manualView = false;
+    this.activeWallView = undefined;
+    this.pendingWallView = undefined;
+    this.applyView(this.routeView);
+  }
+
+  private applyView(view: WallView): void {
     this.view = { ...this.view, ...view };
     this.updateHolds(this.volumes);
     this.referenceHeight = 0;
@@ -198,6 +216,7 @@ export class Renderer {
     this.lastFrame = undefined;
     this.actor.reset();
     this.visualMotion.reset();
+    this.techniqueTrail = undefined;
   }
 
   async setCharacterMode(mode: CharacterMode): Promise<void> {
@@ -312,6 +331,22 @@ export class Renderer {
 
   track(sim: Simulation, elapsed: number, snap = false, target?: WorldTarget | null, aim?: Preview | null): void {
     const rig = sim.rig;
+    if (this.route.camera?.adaptToWall && !this.manualView && this.camera.mode === 'follow' && !sim.playerAdjusting && !sim.actionBusy
+      && sim.phase === 'Climbing' && (sim.bodyState === 'Supported' || sim.bodyState === 'RelaxedHang')) {
+      const focused = target && distance(target.point, rig.chest) < 1.08
+        ? sim.holdVolumes.find(({ id }) => id === target.holdId)?.panel : undefined;
+      const section = focused ?? sim.panelAt(rig.chest, this.activeWallView);
+      const key = section?.segment.id ?? '@route';
+      if (key !== this.activeWallView) {
+        const seconds = this.pendingWallView?.key === key ? this.pendingWallView.seconds + elapsed : elapsed;
+        this.pendingWallView = { key, seconds };
+        if (snap || seconds >= .23) {
+          this.activeWallView = key;
+          this.pendingWallView = undefined;
+          this.applyView(wallClimbView(this.routeView, section?.segment.angle ?? sim.wallAngle, section?.segment.camera));
+        }
+      } else this.pendingWallView = undefined;
+    } else this.pendingWallView = undefined;
     const limbs = LIMBS.flatMap((id) => [rig.limbs[id].joint, rig.limbs[id].end]);
     const body = [v(rig.head.x, rig.head.y + .18, rig.head.z), rig.pelvis, ...limbs, ...Object.values(sim.anchors())];
     const bodyScreen = body.map((p) => this.projection.project(p));
@@ -456,6 +491,10 @@ export class Renderer {
     const contacts = LIMBS.map((id) => `${sim.limbs[id].phase}/${sim.limbs[id].contact?.hold.id ?? ''}`).join(',');
     const now = performance.now();
     const moving = this.visualMotion.update(sim.limbs, sim.rig.limbs, now);
+    const flag = sim.staticLimb && sim.wholeBodyStatic?.flag;
+    const flagFoot = flag && flag.style !== 'wall' && flag.style !== 'hang' ? flag.limb : undefined;
+    const detouring = sim.avoidance?.path.length && (sim.staticLimb ?? sim.actionLimb);
+    this.sampleTechnique(flagFoot ?? (detouring || undefined), !!flagFoot, sim, now);
     const candidate = aim?.possibleContact?.hold.id ?? target?.holdId;
     const strained = this.strainVisual > 0 && !!this.strain && (this.strain.torso > .10 || Math.max(...Object.values(this.strain.tremor)) > .18);
     this.impulses = this.impulses.filter(({ start, event }) => now - start < (event.type === 'finish' ? 760
@@ -466,7 +505,7 @@ export class Renderer {
       view.assist && sim.contactAssist?.targetHold, view.assist && sim.contactAssist?.candidate?.point.x,
       view.assist && sim.contactAssist?.candidate?.point.y, view.assist && sim.contactAssist?.candidate?.point.z,
       view.endpointDetails && sim.directContactTrace?.outcome].join('|');
-    if (!view.supportForces && !this.impulses.length && !strained && !this.actor.animating && !this.character?.animating &&
+    if (!view.supportForces && !this.impulses.length && !strained && !this.actor.animating && !this.character?.animating && !this.techniqueTrail &&
       this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
@@ -499,11 +538,13 @@ export class Renderer {
     const focus = sim.actionLimb ?? sim.staticLimb ?? (aim || target ? selected : undefined);
     const targetPoint = aim?.possibleContact?.point ?? target?.point;
     this.drawActor(sim, view.bones, !!view.ids, now, moving, focus, focus && targetPoint ? [this.projectDepth(targetPoint)] : [], candidate, strained);
+    this.drawTechnique(now);
     if (view.ids) this.canvas.dataset.transparentParts = this.transparentParts.join(' ');
     if (this.feedbackVisual > 0 || sim.completed) this.drawFeedback(now, 1 / ratio);
     if (sim.canOperate) {
-      const selectedPoint = this.project(sim.rig.limbs[selected].end);
-      ctx.strokeStyle = LIMB_COLOR[selected];
+      const observed = focus ?? selected;
+      const selectedPoint = this.project(sim.rig.limbs[observed].end);
+      ctx.strokeStyle = LIMB_COLOR[observed];
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(selectedPoint.x, selectedPoint.y, 5, 0, Math.PI * 2);
@@ -645,6 +686,53 @@ export class Renderer {
       this.arrow({ x: 27, y: this.canvas.height - 52 }, this.projection.direction(this.panels.length ? v(0, -1) : gravityDirection(sim.wallAngle), sim.rig.centerOfMass), 24, '#b64e3b');
       label(ctx, 'G', { x: 18, y: this.canvas.height - 54 }, '#3a3128');
     }
+  }
+
+  private sampleTechnique(limb: Limb | undefined, flag: boolean, sim: Simulation, now: number): void {
+    if (limb) {
+      const current = this.techniqueTrail;
+      const recentFlag = current?.flag && now - (current.samples.at(-1)?.time ?? -Infinity) < 130;
+      if (flag || !recentFlag) {
+        if (!current || current.limb !== limb || current.flag !== flag) this.techniqueTrail = { limb, flag, samples: [] };
+        const samples = this.techniqueTrail!.samples;
+        const point = sim.rig.limbs[limb].end;
+        const previous = samples.at(-1);
+        if (!previous || now - previous.time >= 26 && distance(point, previous.point) >= .012) samples.push({ point, time: now });
+      }
+    }
+    if (this.techniqueTrail) {
+      const lifetime = this.techniqueTrail.flag ? 400 : 270;
+      this.techniqueTrail.samples = this.techniqueTrail.samples.filter(({ time }) => now - time < lifetime).slice(-9);
+      if (!this.techniqueTrail.samples.length) {
+        this.techniqueTrail = undefined;
+        this.lastFrame = undefined;
+      }
+    }
+  }
+
+  private drawTechnique(now: number): void {
+    const trail = this.techniqueTrail;
+    if (!trail || trail.samples.length < 2 || this.feedbackVisual <= 0) return;
+    const ctx = this.ctx;
+    const lifetime = trail.flag ? 400 : 270;
+    const color = LIMB_COLOR[trail.limb];
+    const points = trail.samples.map(({ point, time }) => ({ at: this.project(point), fade: 1 - (now - time) / lifetime }));
+    ctx.save();
+    for (let i = 1; i < points.length; i++) {
+      ctx.globalAlpha = (trail.flag ? .85 : .65) * points[i - 1].fade * this.feedbackVisual;
+      if (trail.flag) line(ctx, points[i - 1].at, points[i].at, 4, '#273735');
+      line(ctx, points[i - 1].at, points[i].at, trail.flag ? 2 : 1.5, color);
+    }
+    const tip = points.at(-1)!;
+    ctx.globalAlpha = .85 * tip.fade * this.feedbackVisual;
+    ctx.strokeStyle = color;
+    const radius = trail.flag ? 5 : 4;
+    if (trail.flag) {
+      ctx.beginPath();
+      ctx.arc(tip.at.x, tip.at.y, radius, 0, 2 * Math.PI);
+      ctx.stroke();
+    } else ctx.strokeRect(Math.round(tip.at.x) - radius, Math.round(tip.at.y) - radius, radius * 2, radius * 2);
+    ctx.restore();
   }
 
   private drawFeedback(now: number, pixel: number): void {

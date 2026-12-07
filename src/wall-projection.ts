@@ -8,6 +8,14 @@ export const DEFAULT_WALL_VIEW = { yaw: 35, pitch: 10, distance: 9, mode: 'ortho
 export const WALL_VIEW_LIMITS = { yaw: [-65, 65], pitch: [0, 34] } as const;
 export const WALL_DISTANCE_LIMITS = [6, 24] as const;
 
+export function wallClimbView(base: Required<WallView>, wallAngle: number, section?: Partial<Pick<WallView, 'yaw' | 'pitch'>>): Required<WallView> {
+  const steepness = clamp(wallAngle, 0, 90);
+  const side = Math.sign(base.yaw) || 1;
+  const yaw = section?.yaw ?? side * (15 + steepness * .25);
+  const pitch = section?.pitch ?? Math.min(base.pitch, 8 - steepness * .085);
+  return { ...base, yaw: clamp(yaw, ...WALL_VIEW_LIMITS.yaw), pitch: clamp(pitch, ...WALL_VIEW_LIMITS.pitch) };
+}
+
 /** Fixed world-space view. In perspective, the depth coordinate interpolates as reciprocal range. */
 export class WallProjection {
   private right: Vec3 = { x: 1, y: 0, z: 0 };

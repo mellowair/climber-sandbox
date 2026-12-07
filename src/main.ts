@@ -20,7 +20,7 @@ import { mountAppInstallation, standaloneApp } from './install-app.ts';
 import { deg, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, LIMBS, limbMap } from './model.ts';
-import type { Body, Limb, LimbPhase } from './model.ts';
+import type { Limb, LimbPhase } from './model.ts';
 import { abilityPreset, ABILITY_PRESETS, BODY_ABILITIES, BODY_GROWTH, readAbility } from './support-profile.ts';
 import type { AbilityProfile } from './support-profile.ts';
 import type { GrowthAttribute } from './growth.ts';
@@ -32,7 +32,8 @@ import { LIMB_LABELS, Simulation } from './simulation.ts';
 import type { ContactFeedbackMode } from './contact-feedback.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
-import { BODY_PRESETS, bodyPreset, createBody } from './body-profile.ts';
+import { BODY_BUILDS, bodyFromBuild, buildFromHeight } from './body-profile.ts';
+import type { BodyBuild } from './body-profile.ts';
 import { GameplayHUD, hudStyle } from './gameplay-hud.ts';
 import { mountGameplaySettings } from './gameplay-settings.ts';
 import { FOLDED_ROUTE, ROUTES, ROUTE_STYLES } from './route-data.ts';
@@ -562,20 +563,13 @@ for (const button of poseButtons) button.addEventListener('click', () => { sim.s
 const abilityLabels: Record<GrowthAttribute, string> = {
   Strength: '上肢力量', LegStrength: '下肢力量', FingerStrength: '指力', GripStrength: '握力',
   Power: '爆发力', Core: '核心', Flexibility: '柔韧性', Balance: '平衡', Coordination: '协调',
-  Precision: '精准', Endurance: '耐力', Recovery: '恢复能力', FatigueResistance: '抗疲劳', Focus: '专注',
+  Endurance: '耐力', Recovery: '恢复', Focus: '专注 · 手部最佳抓点',
 };
-const bodyLabels: Record<keyof Body, [string, number, number, number]> = {
+const bodyLabels: Record<keyof BodyBuild, [string, number, number, number]> = {
   heightCm: ['身高 cm', 125, 225, 1], armSpanCm: ['臂展 cm', 100, 245, 1], weightKg: ['体重 kg', 35, 155, 0.5],
-  shoulderWidthCm: ['肩宽 cm', 20, 65, .1], hipWidthCm: ['髋宽 cm', 12, 60, .1],
-  handLengthCm: ['手掌长度 cm', 5, 20, .1], handWidthCm: ['手掌宽度 cm', 4, 16, .1],
-  fingerLengthCm: ['手指长度 cm', 3, 14, .1], fingerWidthCm: ['手指宽度 cm', .6, 4, .05],
-  footLengthCm: ['脚掌长度 cm', 12, 38, .1], footWidthCm: ['脚掌宽度 cm', 5, 17, .1],
-  legLengthCm: ['腿长 cm', 55, 140, 1], upperArmCm: ['上臂 cm', 19, 46, 0.5], forearmCm: ['前臂 cm', 18, 43, 0.5],
-  thighCm: ['大腿 cm', 28, 62, 0.5], shinCm: ['小腿 cm', 25, 58, 0.5], shoulderRangeDeg: ['肩限位 °', 70, 172, 1],
-  hipRangeDeg: ['髋限位 °', 65, 172, 1], elbowMinDeg: ['肘最小弯曲 °', 1, 30, 1], elbowMaxDeg: ['肘最大弯曲 °', 80, 172, 1],
-  kneeMinDeg: ['膝最小弯曲 °', 1, 35, 1], kneeMaxDeg: ['膝最大弯曲 °', 85, 172, 1],
+  legLengthCm: ['腿长 cm', 55, 140, 1], handSize: ['手型大小倍率', .65, 1.45, .01],
 };
-const bodyKeys = Object.keys(bodyLabels) as (keyof Body)[];
+const bodyKeys = Object.keys(bodyLabels) as (keyof BodyBuild)[];
 
 function field(parent: HTMLElement, key: string, name: string, value: number, min: number, max: number, step: number): HTMLInputElement {
   const label = document.createElement('label');
@@ -640,7 +634,7 @@ const cameraInputs = knobs.map(({ key, title, range: [min, max, step], value, ap
 });
 get('camera-defaults').addEventListener('click', () => {
   projectionMode.value = originalView.mode;
-  renderer.setView(originalView);
+  renderer.resetWallView();
   knobs.forEach(({ key, value, apply }, i) => {
     cameraInputs[i].value = String(value);
     if (key !== 'yaw' && key !== 'pitch' && key !== 'distance') apply(value);
@@ -663,7 +657,7 @@ const limbFields = limbMap((id) => {
   group.append(title, fields);
   get('limb-ability-fields').append(group);
   const keys = isHand(id) ? ['Strength', 'FingerStrength', 'GripStrength'] as const : ['LegStrength'] as const;
-  return Object.fromEntries(([...keys, 'Power', 'Endurance', 'Recovery', 'FatigueResistance'] as const).map((key) =>
+  return Object.fromEntries(([...keys, 'Power', 'Endurance', 'Recovery'] as const).map((key) =>
     [key, abilityField(fields, id + '-' + key, key, id)])) as Partial<Record<GrowthAttribute, HTMLInputElement>>
       & Record<'Endurance' | 'Recovery', HTMLInputElement>;
 });
@@ -700,21 +694,21 @@ get('apply-energy-preset').addEventListener('click', () => {
 });
 const bodies = Object.fromEntries(bodyKeys.map((key) => {
   const [name, min, max, step] = bodyLabels[key];
-  return [key, field(get('body-fields'), key, name, sim.body[key], min, max, step)];
-})) as Record<keyof Body, HTMLInputElement>;
+  return [key, field(get('body-fields'), key, name, BODY_BUILDS.standard.build[key], min, max, step)];
+})) as Record<keyof BodyBuild, HTMLInputElement>;
 
 const bodySelection = get<HTMLSelectElement>('body-preset');
-for (const [id, label] of Object.entries(BODY_PRESETS)) bodySelection.add(new Option(label, id));
-function showBody(body: Body): void {
+for (const [id, { label }] of Object.entries(BODY_BUILDS)) bodySelection.add(new Option(label, id));
+function showBody(body: BodyBuild): void {
   for (const key of bodyKeys) {
     const input = bodies[key];
     const step = Number(input.step), base = Number(input.min);
     input.value = String(Number((base + Math.round((body[key] - base) / step) * step).toFixed(3)));
   }
 }
-bodySelection.addEventListener('change', () => showBody(bodyPreset(bodySelection.value as keyof typeof BODY_PRESETS)));
+bodySelection.addEventListener('change', () => showBody(BODY_BUILDS[bodySelection.value as keyof typeof BODY_BUILDS].build));
 get('body-proportions').addEventListener('click', () => {
-  if (bodies.heightCm.validity.valid) showBody(createBody(bodies.heightCm.valueAsNumber));
+  if (bodies.heightCm.validity.valid) showBody(buildFromHeight(bodies.heightCm.valueAsNumber));
 });
 get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -724,7 +718,7 @@ get<HTMLFormElement>('profile-form').addEventListener('submit', (event) => {
     limbs: limbMap((id) => ({ ...sim.profile.limbs[id],
       ...Object.fromEntries(Object.entries(limbFields[id]).map(([key, field]) => [key, field.valueAsNumber])) })),
   };
-  const nextBody = Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as Body;
+  const nextBody = bodyFromBuild(Object.fromEntries(bodyKeys.map((key) => [key, bodies[key].valueAsNumber])) as BodyBuild);
   if (sim.reset(nextBody, nextAbilities)) {
     renderer.resetTracking();
     input.reset();
@@ -739,7 +733,7 @@ get<HTMLButtonElement>('default-profile').addEventListener('click', () => {
   preset.value = 'normal';
   choosePreset('normal');
   bodySelection.value = 'standard';
-  showBody(DEFAULT_BODY);
+  showBody(BODY_BUILDS.standard.build);
   sim.reset(DEFAULT_BODY, abilityPreset('normal'));
   renderer.resetTracking();
   input.reset();

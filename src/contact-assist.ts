@@ -24,12 +24,12 @@ export type AssistReading = {
   targetHold: string | null; identificationRadius: number; depthRadius: number;
   lateralCorrection: number; depthCorrection: number; candidateOptions: AssistCandidate[];
   search?: { eligibleHolds: number; broadHits: number; sampledHolds: number; checks: number; budgetExhausted: boolean };
-  trigger?: '稳定自动接触' | '稳定微调' | '摇杆回中';
+  trigger?: '稳定自动接触' | '稳定微调' | '摇杆回中' | '补回支撑';
 };
 type AssistCandidate = { holdId: string; point: Vec3; alignment: number; lateral: number; depth: number;
   stage: 'position' | 'path' | 'accepted' };
 type Request = {
-  mode: AssistMode; limb: Limb; origin: Vec3; direction: Vec3; speed: number; control: number; stability: number;
+  mode: AssistMode; limb: Limb; origin: Vec3; direction: Vec3; speed: number; control: number; stability: number; focus?: number;
   volumes: readonly HoldVolume[]; manual: Contact | null; accepts: (contact: Contact) => boolean;
   occupied?: (holdId: string) => boolean; priority?: (contact: Contact) => number;
   retain?: string; onlyHold?: string; disabled?: boolean; allowBest?: boolean;
@@ -46,14 +46,15 @@ export function remainingStability(load: SupportSnapshot, supports: readonly Sup
   return clamp01(1 - residual - .43 * clamp01(peak) ** 2 - Math.max(0, peak - 1) * .40);
 }
 
-export function snapRadii(stability: number, ability: number, speed: number, mode: AssistMode) {
+export function snapRadii(stability: number, ability: number, speed: number, mode: AssistMode, focus = 60) {
   const s = clamp01(finite(stability));
   const [low, middle, high] = SNAP.stabilityRadii;
   const base = s < .5 ? low + (middle - low) * s * 2 : middle + (high - middle) * (s - .5) * 2;
   const normal = base * (.7 + .5 * clamp(finite(ability), 0, SNAP.maximumControl) / 100)
     * (1 - .7 * clamp01(finite(speed) / SNAP.speedReference))
     * (mode === 'ChargedStaticMove' ? SNAP.chargedScale : 1);
-  return { radius: normal, bestRadius: normal * (SNAP.bestRatio + (SNAP.bestHigh - SNAP.bestRatio) * s ** 2) };
+  const precise = 1 + .006 * (clamp(finite(focus), 0, SNAP.maximumControl) - 60);
+  return { radius: normal, bestRadius: normal * Math.min(.62, precise * (SNAP.bestRatio + (SNAP.bestHigh - SNAP.bestRatio) * s ** 2)) };
 }
 
 const toLocal = (volume: HoldVolume, point: Vec3) => volume.panel?.local(point) ?? point;
@@ -118,7 +119,8 @@ export function sharingSamples(volume: HoldVolume, limb: Limb, origin: Vec3, rad
 export function snapContact(request: Request): AssistReading {
   const { mode, limb, origin, manual, volumes, accepts, onlyHold, retain } = request;
   const stability = clamp01(finite(request.stability));
-  const radii = request.disabled ? { radius: 0, bestRadius: 0 } : snapRadii(stability, request.control, request.speed, mode);
+  const radii = request.disabled ? { radius: 0, bestRadius: 0 }
+    : snapRadii(stability, request.control, request.speed, mode, isHand(limb) ? request.focus : undefined);
   const baseBest = request.allowBest === false ? 0 : radii.bestRadius;
   const read: AssistReading = { mode, limb, origin, stability, ...radii, bestRadius: baseBest, candidate: null, manual,
     correction: 0, applied: 0, before: null, after: null, kind: null, targetHold: null, candidateOptions: [],
