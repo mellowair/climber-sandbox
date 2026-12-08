@@ -4,9 +4,15 @@
 
 ## 模型与授权
 
-Quaternius 的女性冒险者 `Adventurer` 来自 *Ultimate Modular Women Pack*。素材为 CC0 1.0，可修改、商用和重新分发，无强制署名要求。实验模型保留源素材的小背包和冒险靴，三角面数 6,796，骨骼节点 51，使用纯色材质，无纹理请求。采用可访问的 GLB 镜像，移除了自带动画与相应未使用的缓冲，文件为 889,580 字节。加载时将裙摆和绑带中的未赋权顶点归到骨盆。 [作者素材页](https://quaternius.com/packs/ultimatemodularwomen.html) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) · [镜像 GLB](https://github.com/trebeljahr/quaternius-showcase/blob/main/public/glb/modular_women/Adventurer.glb) · [镜像授权记录](https://github.com/trebeljahr/quaternius-showcase/blob/main/LICENSES.md)
+Quaternius 的女性冒险者 `Adventurer` 来自 *Ultimate Modular Women Pack*。素材为 CC0 1.0，可修改、商用和重新分发，无强制署名要求。初版实验模型保留源素材的小背包和冒险靴，三角面数 6,796，骨骼节点 51，使用纯色材质，无纹理请求。采用可访问的 GLB 镜像，移除了自带动画与相应未使用的缓冲，文件为 889,580 字节。加载时将裙摆和绑带中的未赋权顶点归到骨盆。 [作者素材页](https://quaternius.com/packs/ultimatemodularwomen.html) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) · [镜像 GLB](https://github.com/trebeljahr/quaternius-showcase/blob/main/public/glb/modular_women/Adventurer.glb) · [镜像授权记录](https://github.com/trebeljahr/quaternius-showcase/blob/main/LICENSES.md)
 
-本地文件为 `public/models/quaternius-adventurer.glb`，SHA-256 为 `6d4074de10b7d0778029d2df76c82706f71bff1d09f0c67a2de1ce52398dedd0`。
+初版 GLB 的 SHA-256 为 `6d4074de10b7d0778029d2df76c82706f71bff1d09f0c67a2de1ce52398dedd0`。
+
+## 当前模型的胯部比例
+
+当前发行 GLB 已去掉背包、束带及附属装备。新模型的 SHA-256 为 `e295125f27ffe65be122ef0bde8b8ffbb27baeb303bf3d303133c15118222353`，仍使用 4,872 个三角面。局部修改短裤和腿部网格的绑定位置与法线。胯部截面宽度约 36.6 cm，大腿上段两侧外廓约 37.4 cm，臀部截面前后深度约 25.0 cm。测试截面取模型坐标 Y = 1.04 m 和 0.86 m。
+
+`CharacterRig.refitHipWeights` 在臀部后侧将少量大腿权重转至骨盆，裤腿根部仍参与原髋部过渡。绑定姿态截面和四肢锚点检查使用发行 GLB，动画回归覆盖高抬脚、转髋、Dyno 与摆荡。人物逻辑身体参数由模拟器单独维护。
 
 ## 架构和限制
 
@@ -14,7 +20,7 @@ Quaternius 的女性冒险者 `Adventurer` 来自 *Ultimate Modular Women Pack*�
 - `character-rig.ts` 通过绑定姿态、三维关节位置、弯曲平面及现有接触法向计算模型骨骼的变换。模型只在显示时适配比例。三个显示模式共用相同的 IK、岩点锚点、碰撞、重心、负荷与疲劳。脚趾和手指按组跟随，实验没有独立抓型及鞋底形变。
 - 下肢校验同时检查关节位置和网格正面。初版把大腿及小腿的正面映射到弯曲平面的法线，双膝在起步姿态均偏转约 90°。现按大腿及小腿各自的方向算出弯曲平面内的正面，鞋面跟随小腿，足端仍使用原 IK 锚点。
 - `character-renderer.ts` 以独立 WebGL 层渲染人物。正交、透视两种镜头使用相同的世界投影，岩墙、岩点和 Volume 的面只参与人物层的深度遮挡。像素档使用低分辨率 RenderTarget、最近邻、四级明暗及一像素轮廓。原 Canvas 的墙面、影子、反馈和 HUD 继续绘制。
-- 头部或上身衣物挡住目标时独立淡化至 35%，过渡约 100 ms。当前示例的背包跟随衣物。三维模式的岩点遮挡使用实际深度，未实现原人物运动肢体的隔岩淡化。默认在进入攀爬时请求模型和人物渲染模块。WebGL 不可用或模型加载失败会回退到原人物。
+- 头部或上身衣物挡住目标时独立淡化至 35%，过渡约 100 ms。三维模式的岩点遮挡使用实际深度，未实现原人物运动肢体的隔岩淡化。默认在进入攀爬时请求模型和人物渲染模块。WebGL 不可用或模型加载失败会回退到原人物。
 - 调试面板的末端偏差测量骨骼校准标记与 IK 末端，无法衡量每个蒙皮顶点或鞋底与岩点的距离。视觉网格不是碰撞体，极端屈伸、交叉握法和手指贴合仍需美术校正。
 
 ## 动作测试

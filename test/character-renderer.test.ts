@@ -28,6 +28,33 @@ async function character() {
   return { scene, binding: new CharacterRig(scene) };
 }
 
+test('the indoor climber has a continuous hip and upper-thigh silhouette in bind space', async () => {
+  const { scene } = await character();
+  const meshes: SkinnedMesh[] = [];
+  scene.getObjectByName('Adventurer_Legs')!.traverse((part) => { if (part instanceof SkinnedMesh) meshes.push(part); });
+  const section = (height: number) => {
+    const bounds = { left: Infinity, right: -Infinity, back: Infinity, front: -Infinity };
+    for (const mesh of meshes) {
+      const index = mesh.geometry.index!, positions = mesh.geometry.getAttribute('position');
+      const vertex = new Vector3(), next = new Vector3();
+      for (let i = 0; i < index.count; i += 3) for (let edge = 0; edge < 3; edge++) {
+        vertex.fromBufferAttribute(positions, index.getX(i + edge)).applyMatrix4(mesh.matrixWorld);
+        next.fromBufferAttribute(positions, index.getX(i + (edge + 1) % 3)).applyMatrix4(mesh.matrixWorld);
+        if ((vertex.y - height) * (next.y - height) >= 0) continue;
+        vertex.lerp(next, (height - vertex.y) / (next.y - vertex.y));
+        bounds.left = Math.min(bounds.left, vertex.x);
+        bounds.right = Math.max(bounds.right, vertex.x);
+        bounds.back = Math.min(bounds.back, vertex.z);
+        bounds.front = Math.max(bounds.front, vertex.z);
+      }
+    }
+    return { width: bounds.right - bounds.left, depth: bounds.front - bounds.back };
+  };
+  const hips = section(1.04), thighs = section(.86);
+  assert.ok(hips.width > thighs.width * .94, 'hip crest should blend into the thigh envelope');
+  assert.ok(hips.depth > thighs.depth * 1.25, 'the seat needs more depth than a thigh cuff');
+});
+
 test('the shipped skin follows four exact render anchors without mutating the Folded starting state', async () => {
   const sim = new Simulation(FOLDED_ROUTE);
   const state = JSON.stringify([sim.rig, sim.anchors(), sim.support]);

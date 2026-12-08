@@ -6,7 +6,7 @@ import type { Contact, Limb } from './model.ts';
 import type { Simulation } from './simulation.ts';
 import type { Vec3 } from './math.ts';
 import type { StrainFeedback } from './strain-feedback.ts';
-import { clamp, rad } from './math.ts';
+import { clamp, ease, rad } from './math.ts';
 import { growthFraction, performanceRating } from './growth.ts';
 import { readAbility } from './support-profile.ts';
 
@@ -163,6 +163,15 @@ export class CharacterRig {
       const shifted = get(opposite) * lateral;
       influence.set(opposite, get(opposite) - shifted);
       influence.set(hips, get(hips) + shifted);
+      // Keep the rear of the shorts on the pelvis during a high step. The lower crease still follows the thighs.
+      const rear = ease(clamp((this.pelvis.z - p.z) / .09, 0, 1));
+      const seatHeight = ease(clamp((p.y - bindHip.y + .055) / .085, 0, 1));
+      const seatRetention = .36 * rear * seatHeight;
+      for (const joint of thigh) {
+        const retained = get(joint) * seatRetention;
+        influence.set(joint, get(joint) - retained);
+        influence.set(hips, get(hips) + retained);
+      }
       const waist = get(hips) + get(abdomen), leg = get(thigh[side]);
       const local = clamp((p.y - bindHip.y + .077) / .037, 0, 1);
       const transfer = Math.min(waist, leg) * local * .88;
