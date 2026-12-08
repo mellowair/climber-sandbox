@@ -12,12 +12,12 @@ import { Simulation } from '../src/simulation.ts';
 import { WallProjection } from '../src/wall-projection.ts';
 import { trainingLab } from '../src/training-lab.ts';
 import { panelContact } from '../src/holds.ts';
-import { v } from '../src/math.ts';
+import { add, distance, rad, v } from '../src/math.ts';
 import { StrainFeedback } from '../src/strain-feedback.ts';
 import { DEFAULT_ABILITIES, DEFAULT_BODY, MASS } from '../src/config.ts';
+import { createBody } from '../src/body-profile.ts';
 import { abilityPreset, rigAbilities } from '../src/support-profile.ts';
 import { chainFor, solveSkeleton } from '../src/rig.ts';
-import { add, rad } from '../src/math.ts';
 import { isHand, limbMap } from '../src/model.ts';
 import { checkPose } from '../src/pose-solver.ts';
 
@@ -28,31 +28,60 @@ async function character() {
   return { scene, binding: new CharacterRig(scene) };
 }
 
-test('the indoor climber has a continuous hip and upper-thigh silhouette in bind space', async () => {
-  const { scene } = await character();
+function meshSection(root: Object3D, height: number) {
   const meshes: SkinnedMesh[] = [];
-  scene.getObjectByName('Adventurer_Legs')!.traverse((part) => { if (part instanceof SkinnedMesh) meshes.push(part); });
-  const section = (height: number) => {
-    const bounds = { left: Infinity, right: -Infinity, back: Infinity, front: -Infinity };
-    for (const mesh of meshes) {
-      const index = mesh.geometry.index!, positions = mesh.geometry.getAttribute('position');
-      const vertex = new Vector3(), next = new Vector3();
-      for (let i = 0; i < index.count; i += 3) for (let edge = 0; edge < 3; edge++) {
-        vertex.fromBufferAttribute(positions, index.getX(i + edge)).applyMatrix4(mesh.matrixWorld);
-        next.fromBufferAttribute(positions, index.getX(i + (edge + 1) % 3)).applyMatrix4(mesh.matrixWorld);
-        if ((vertex.y - height) * (next.y - height) >= 0) continue;
-        vertex.lerp(next, (height - vertex.y) / (next.y - vertex.y));
-        bounds.left = Math.min(bounds.left, vertex.x);
-        bounds.right = Math.max(bounds.right, vertex.x);
-        bounds.back = Math.min(bounds.back, vertex.z);
-        bounds.front = Math.max(bounds.front, vertex.z);
-      }
+  root.traverse((part) => { if (part instanceof SkinnedMesh) meshes.push(part); });
+  const bounds = { left: Infinity, right: -Infinity, back: Infinity, front: -Infinity };
+  for (const mesh of meshes) {
+    const index = mesh.geometry.index!, positions = mesh.geometry.getAttribute('position');
+    const vertex = new Vector3(), next = new Vector3();
+    for (let i = 0; i < index.count; i += 3) for (let edge = 0; edge < 3; edge++) {
+      vertex.fromBufferAttribute(positions, index.getX(i + edge)).applyMatrix4(mesh.matrixWorld);
+      next.fromBufferAttribute(positions, index.getX(i + (edge + 1) % 3)).applyMatrix4(mesh.matrixWorld);
+      if ((vertex.y - height) * (next.y - height) >= 0) continue;
+      vertex.lerp(next, (height - vertex.y) / (next.y - vertex.y));
+      bounds.left = Math.min(bounds.left, vertex.x);
+      bounds.right = Math.max(bounds.right, vertex.x);
+      bounds.back = Math.min(bounds.back, vertex.z);
+      bounds.front = Math.max(bounds.front, vertex.z);
     }
-    return { width: bounds.right - bounds.left, depth: bounds.front - bounds.back };
-  };
-  const hips = section(1.04), thighs = section(.86);
+  }
+  return { width: bounds.right - bounds.left, depth: bounds.front - bounds.back };
+}
+
+test('the indoor climber has continuous hip, thigh and torso silhouettes in bind space', async () => {
+  const { scene } = await character();
+  const legs = scene.getObjectByName('Adventurer_Legs')!;
+  const hips = meshSection(legs, 1.04), thighs = meshSection(legs, .86);
   assert.ok(hips.width > thighs.width * .94, 'hip crest should blend into the thigh envelope');
   assert.ok(hips.depth > thighs.depth * 1.25, 'the seat needs more depth than a thigh cuff');
+
+  const shirt = scene.getObjectByName('Adventurer_Body')!;
+  const waist = meshSection(shirt, 1.16), ribs = meshSection(shirt, 1.33);
+  assert.ok(waist.width > .23 && ribs.width > .25 && ribs.depth > .175);
+  assert.ok(ribs.width > waist.width && hips.width > ribs.width);
+});
+
+test('body height and arm span retarget the visible skeleton to the changed IK dimensions', async () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const { scene, binding } = await character();
+  const arm = ['UpperArmR', 'LowerArmR', 'HandR'].map((name) => scene.getObjectByName(name) as Bone);
+  const armLength = () => worldPosition(arm[0]).distanceTo(worldPosition(arm[1])) + worldPosition(arm[1]).distanceTo(worldPosition(arm[2]));
+  const torsoLength = () => worldPosition(scene.getObjectByName('Hips') as Bone).distanceTo(worldPosition(scene.getObjectByName('Chest') as Bone));
+  const measure = () => {
+    binding.sync(sim);
+    verifyEndpoints(sim, binding);
+    const { root, joint, wrist } = sim.rig.limbs.rightHand;
+    assert.ok(Math.abs(armLength() - distance(root, joint) - distance(joint, wrist)) < 1e-6);
+    return { arm: armLength(), torso: torsoLength() };
+  };
+  const standard = measure();
+  assert.ok(sim.reset(createBody(175, { armSpanCm: 185 })));
+  const longArms = measure();
+  assert.ok(longArms.arm > standard.arm + .045);
+  assert.ok(Math.abs(longArms.torso - standard.torso) < 1e-6);
+  assert.ok(sim.reset(createBody(190)));
+  assert.ok(measure().torso > standard.torso * 1.05);
 });
 
 test('the shipped skin follows four exact render anchors without mutating the Folded starting state', async () => {
