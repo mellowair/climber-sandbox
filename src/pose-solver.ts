@@ -82,7 +82,7 @@ export function checkPose(context: Context, pose: Pose, solved?: Skeleton): Pose
       (candidate) => {
         const hit = limbCollision(body, limb, candidate, panels, context.volumes);
         return hit ? 4 + hit.depth * 100 : 0;
-      });
+      }, old.forwardKnee);
     if (!replacement.valid) break;
     overrides[limb] = replacement;
     rig = solveSkeleton(body, abilities, pose, targets, previous, context.mass, panels, overrides, context.preference?.poles, context.preference?.poleWeights);

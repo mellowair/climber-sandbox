@@ -181,8 +181,8 @@ const hallHolds = GYM_ROUTE.holds.map((hold) => {
   return hold;
 });
 
-const hallSpawn = v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(startSlope),
-  GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope));
+const hallSpawn = v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(startSlope) + .22,
+  GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope) + .14);
 const padFront = (hallPanels[0].origin?.z ?? 0) + .08;
 export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   ...GYM_ROUTE,
@@ -193,7 +193,7 @@ export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   holds: hallHolds,
   startSpawnPosition: hallSpawn,
   landingZone: { minX: -hallWidth / 2 - .12, maxX: hallWidth / 2 + .12, minZ: padFront, maxZ: padFront + hallWidth * .41, height: .07 },
-  initialPose: { ...GYM_ROUTE.initialPose, pelvis: hallSpawn },
+  initialPose: { ...GYM_ROUTE.initialPose, pelvis: hallSpawn, pitch: -.27 },
   camera: { ...GYM_ROUTE.camera, adaptToWall: true, subjectFraction: .325, lowerBias: .125, targetRange: 2.0, zoomFactor: 1 },
   startHoldIds: ['F01', 'F02', 'J01', 'J02'],
   routeHoldIds: ['F01', 'F02', 'J01', 'J02', 'V01', 'E01', 'M01', 'P02', 'S02', 'R03'],

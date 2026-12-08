@@ -27,12 +27,6 @@ import { sweptLanding } from '../src/fall-geometry.ts';
 const step = 1 / CLOCK.stepsPerSecond;
 type Move = readonly [limb: Limb, holdId: string, spot?: Vec2];
 const approach: readonly Move[] = [['rightHand', 'C02'], ['leftFoot', 'V01'], ['rightFoot', 'J02']];
-const traverse: readonly Move[] = [
-  ['leftHand', 'H01'], ['rightFoot', 'C02'], ['leftHand', 'M01'], ['leftFoot', 'H01'],
-  ['leftHand', 'P02'], ['rightHand', 'S02'], ['rightFoot', 'E01'], ['leftFoot', 'M01'],
-];
-const steepApproach: readonly Move[] = [...approach, ['rightHand', 'E01'], ...traverse.slice(0, 3)];
-
 function session(route = FOLDED_ROUTE) {
   const sim = new Simulation(route);
   const history = new RouteHistory();
@@ -79,13 +73,19 @@ function staticMove(gameplay: RouteGameplay, [limb, holdId, spot]: Move) {
   assert.equal(sim.limbs[limb].contact?.hold.id, holdId, sim.notice.text);
 }
 
+function aimedMove(sim: Simulation, limb: Limb, holdId: string, charge: number): PlayerIntent {
+  const volume = sim.holdVolumes.find(({ id }) => id === holdId)!;
+  const patch = volume.hold.contactPatches![limb.endsWith('Hand') ? 'hand' : 'foot'][0];
+  const contact = panelContact(volume, wallPoint(volume.hold, patch.center), limb)!;
+  const target = { holdId, point: contact.point };
+  const direction = sim.directionToTarget(limb, target);
+  return { limb, mode: charge === 1 ? 'DynamicMove' : 'ChargedStaticMove', force: .2 + .8 * charge,
+    charge, direction, adjust: false, target };
+}
+
 function edgeDynoIntent(sim: Simulation): PlayerIntent {
-  const volume = sim.holdVolumes.find(({ id }) => id === 'E01')!;
-  const limb = 'rightHand';
-  const contact = panelContact(volume, wallPoint(volume.hold, volume.hold.contactPatches!.hand[0].center), limb)!;
-  const direction = unit(sub(contact.point, sim.rig.limbs[limb].end));
-  return { limb, mode: 'DynamicMove', force: 1, charge: 1, direction, adjust: false,
-    target: { holdId: volume.id, point: contact.point } };
+  const command = aimedMove(sim, 'rightHand', 'E01', 1);
+  return { ...command, direction: unit(sub(command.target!.point, sim.rig.limbs.rightHand.end)) };
 }
 
 function dynoToEdge(gameplay: RouteGameplay) {
@@ -120,13 +120,68 @@ function markedCommand(sim: Simulation, limb: Limb, id: string, charge: number) 
     direction: sim.directionToTarget(limb, target), mode: 'ChargedStaticMove' as const };
 }
 
+function chargeTo(gameplay: RouteGameplay, limb: Limb, holdId: string, charge: number) {
+  const { sim } = gameplay;
+  assert.ok(sim.execute(aimedMove(sim, limb, holdId, charge)), sim.notice.text);
+  for (let i = 0; i < 95 && sim.actionBusy; i++) tick(gameplay);
+  assert.equal(sim.limbs[limb].contact?.hold.id, holdId, sim.notice.text);
+}
+
+function steepApproach(gameplay: RouteGameplay) {
+  for (const entry of approach) staticMove(gameplay, entry);
+  staticMove(gameplay, ['rightHand', 'E01']);
+  chargeTo(gameplay, 'leftHand', 'H01', .60);
+  staticMove(gameplay, ['rightFoot', 'C02']);
+  staticMove(gameplay, ['leftHand', 'M01']);
+}
+
+function establishHighFoot(gameplay: RouteGameplay) {
+  const { sim } = gameplay;
+  for (const entry of approach) staticMove(gameplay, entry);
+  dynoToEdge(gameplay);
+  staticMove(gameplay, ['leftHand', 'H01']);
+  staticMove(gameplay, ['rightFoot', 'C02']);
+  const volume = sim.holdVolumes.find(({ id }) => id === 'M01')!;
+  const { center } = volume.hold.contactPatches!.hand[0];
+  staticMove(gameplay, ['leftHand', 'M01', v(center.x - .08, center.y + .036)]);
+  staticMove(gameplay, ['leftFoot', 'H01']);
+  staticMove(gameplay, ['leftFoot', 'M01']);
+}
+
+function approachRoof(gameplay: RouteGameplay) {
+  establishHighFoot(gameplay);
+  chargeTo(gameplay, 'leftHand', 'P02', .84);
+  chargeTo(gameplay, 'rightHand', 'S02', .62);
+  chargeTo(gameplay, 'rightFoot', 'S02', .88);
+  chargeTo(gameplay, 'rightHand', 'R03', .78);
+}
+
+function matchFinish(gameplay: RouteGameplay) {
+  const { sim } = gameplay;
+  assert.ok(sim.execute(aimedMove(sim, 'leftHand', 'R03', 1)), sim.notice.text);
+  for (let i = 0; i < 95 && sim.actionBusy; i++) {
+    if (i === 12) assert.ok(sim.dynamic!.queueMatch());
+    tick(gameplay);
+  }
+  assert.equal(sim.limbs.leftHand.contact?.hold.id, 'R03');
+  assert.equal(sim.limbs.rightHand.contact?.hold.id, 'R03');
+}
+
 test('a high left-hand drive reaches the visible 45 degree P02 by pushing before release, with the model tracking all limbs', async () => {
-  const { sim, gameplay } = session();
+  // Replay the recorded low-hip stance that requires releasing V01. The
+  // route-wide test exercises the current public start separately.
+  const pelvis = v(0, 2.000114316667763, .1508003613558391);
+  const { sim, gameplay } = session(defineRoute({ ...FOLDED_ROUTE, startSpawnPosition: pelvis,
+    initialPose: { ...FOLDED_ROUTE.initialPose, pelvis, pitch: 0 } }));
   const modelBytes = await readFile(new URL('../public/models/quaternius-adventurer.glb', import.meta.url));
   const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(modelBytes).buffer, '');
   const character = new CharacterRig(scene);
   start(gameplay);
-  for (const entry of steepApproach) staticMove(gameplay, entry);
+  for (const entry of approach) staticMove(gameplay, entry);
+  staticMove(gameplay, ['rightHand', 'E01']);
+  staticMove(gameplay, ['leftHand', 'H01']);
+  staticMove(gameplay, ['rightFoot', 'C02']);
+  staticMove(gameplay, ['leftHand', 'M01']);
   const shallow = markedCommand(sim, 'leftHand', 'P02', .38);
   assert.equal(sim.execute(shallow), false);
   assert.equal(sim.reachDebug?.failure, 'SUPPORT_LIMIT');
@@ -173,16 +228,13 @@ test('a high left-hand drive reaches the visible 45 degree P02 by pushing before
   assert.ok(capture.target?.contactPatches?.hand.length);
 });
 
-test('after a higher foot is established, the 45 degree visible face can be caught without cutting feet', () => {
-  for (const [limb, id] of [['leftHand', 'P02'], ['rightHand', 'S02']] as const) {
-    const { sim, gameplay } = session();
-    start(gameplay);
-    for (const entry of [...steepApproach, ['leftFoot', 'H01'] as const]) staticMove(gameplay, entry);
+test('after a higher foot is established, the 45 degree holds can be caught without cutting feet', () => {
+  const { sim, gameplay } = session();
+  start(gameplay);
+  establishHighFoot(gameplay);
+  for (const [limb, id, charge] of [['leftHand', 'P02', .84], ['rightHand', 'S02', .62]] as const) {
     const pins = sim.anchors(limb);
-    const command = markedCommand(sim, limb, id, .90);
-    assert.ok(sim.execute(command), sim.notice.text);
-    for (let i = 0; i < 95 && sim.actionBusy; i++) tick(gameplay);
-    assert.equal(sim.limbs[limb].contact?.hold.id, id, sim.notice.text);
+    chargeTo(gameplay, limb, id, charge);
     assert.deepEqual(sim.anchors(limb), pins);
     assert.equal(sim.reachLevels?.released, undefined);
   }
@@ -191,7 +243,8 @@ test('after a higher foot is established, the 45 degree visible face can be caug
 test('left P02 auto-grabs from the same stable stance below the old assist score, with the final IK tip as anchor', async () => {
   const { sim, gameplay } = session();
   start(gameplay);
-  for (const entry of [...steepApproach, ['leftFoot', 'H01'] as const]) staticMove(gameplay, entry);
+  steepApproach(gameplay);
+  staticMove(gameplay, ['leftFoot', 'H01']);
   sim.setLimbEnergy('rightHand', 50);
   const hand = 'leftHand';
   const volume = sim.holdVolumes.find(({ id }) => id === 'P02')!;
@@ -262,20 +315,16 @@ test('one published route supplies the same wall, hold and landmark geometry to 
   assert.deepEqual(LIMBS.map((limb) => sim.limbs[limb].contact?.hold.id), LIMBS.map((limb) => FOLDED_ROUTE.initialContacts[limb].holdId));
 });
 
-test('live Folded attempt climbs five facets with static moves and a Dyno, then stores one confirmed TOP', () => {
+test('live Folded attempt climbs five facets and uses an airborne match to store one confirmed TOP', () => {
   const { sim, history, gameplay } = session();
   const events: string[] = [];
   sim.events.subscribe(({ type }) => events.push(type));
   start(gameplay);
   assert.equal(gameplay.progress, 0);
-  for (const move of approach) staticMove(gameplay, move);
-  assert.ok(gameplay.progress > 0);
-  dynoToEdge(gameplay);
-  for (const move of traverse) staticMove(gameplay, move);
-  staticMove(gameplay, ['rightHand', 'R03', v(.075)]);
+  approachRoof(gameplay);
   assert.equal(sim.completed, false);
   assert.ok(gameplay.progress < 1);
-  staticMove(gameplay, ['leftHand', 'R03', v(-.11)]);
+  matchFinish(gameplay);
   assert.ok(distance(sim.limbs.rightHand.point, sim.limbs.leftHand.point) > .12);
   assert.equal(gameplay.state, 'Climbing', 'stable two-hand control still has to accumulate');
   for (let i = 0; i < 55 && gameplay.state === 'Climbing'; i++) tick(gameplay);
@@ -286,8 +335,8 @@ test('live Folded attempt climbs five facets with static moves and a Dyno, then 
   assert.equal(result.result, 'Completed');
   assert.equal(result.completionTime, sim.completedTime);
   assert.equal(result.highestProgress, 1);
-  assert.equal(result.dynoCount, 1);
-  assert.equal(result.fallCount, 0);
+  assert.equal(result.dynoCount, 2);
+  assert.equal(events.filter((type) => type === 'land').length, 0);
   assert.ok(result.energyConsumed > 0 && Object.values(result.remainingEnergy).some((value) => value < ENERGY.max));
   for (let i = 0; i < 65; i++) gameplay.step(step);
   assert.equal(gameplay.state, 'Result');
@@ -302,10 +351,7 @@ test('live Folded attempt climbs five facets with static moves and a Dyno, then 
 test('ordinary footholds remain economical while a hand loads the 90-degree roof of Folded', (t) => {
   const { sim, gameplay } = session();
   start(gameplay);
-  for (const move of approach) staticMove(gameplay, move);
-  dynoToEdge(gameplay);
-  for (const move of traverse) staticMove(gameplay, move);
-  staticMove(gameplay, ['rightHand', 'R03', v(.075)]);
+  approachRoof(gameplay);
   assert.equal(sim.wallPanels.find(({ segment }) => segment.id === 'roof')?.segment.angle, 90);
   const pins = sim.anchors();
   for (let i = 0; i < 30; i++) tick(gameplay);
@@ -417,32 +463,19 @@ test('authored strength and per-hold rules affect real route input and contacts'
   assert.deepEqual(noDynos.sim.anchors(), anchors);
 });
 
-test('a minimum Dyno requirement prevents static-only TOP even after standing two legal grips', () => {
-  const route = defineRoute({ ...FOLDED_ROUTE, rules: { minimumDynos: 1 } });
+test('a minimum Dyno requirement prevents TOP with two legal grips but too few Dynos', () => {
+  const route = defineRoute({ ...FOLDED_ROUTE, rules: { minimumDynos: 3 } });
   const { gameplay, sim } = session(route);
   start(gameplay);
-  const chargedMove = (limb: Limb, hold: string, charge: number) => {
-    assert.ok(sim.execute(markedCommand(sim, limb, hold, charge)), sim.notice.text);
-    for (let i = 0; i < 65 && sim.actionBusy; i++) tick(gameplay);
-    assert.equal(sim.limbs[limb].contact?.hold.id, hold, sim.notice.text);
-  };
-  for (const move of approach) staticMove(gameplay, move);
-  staticMove(gameplay, ['rightHand', 'E01']);
-  for (const move of traverse) {
-    const [limb, hold] = move;
-    if (hold === 'S02') chargedMove(limb, hold, .82);
-    else if (hold === 'M01') chargedMove(limb, hold, limb === 'leftFoot' ? .68 : .58);
-    else staticMove(gameplay, move);
-  }
-  staticMove(gameplay, ['leftHand', 'R03', v(-.11)]);
-  chargedMove('rightHand', 'R03', .85);
+  approachRoof(gameplay);
+  matchFinish(gameplay);
   for (let i = 0; i < 55; i++) tick(gameplay);
   assert.equal(sim.limbs.leftHand.contact?.hold.id, 'R03');
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'R03');
   assert.equal(sim.completed, false);
-  assert.equal(sim.routeDynos, 0);
+  assert.equal(sim.routeDynos, 2);
   assert.equal(gameplay.state, 'Climbing');
-  assert.match(sim.topStatus.reason, /至少 1 次有支撑发力的 Dyno/);
+  assert.match(sim.topStatus.reason, /至少 3 次有支撑发力的 Dyno/);
 });
 
 test('a route time limit stops input, records the fall and returns to the current route start', () => {

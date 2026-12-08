@@ -137,12 +137,35 @@ test('the kneecap and shin face the bend through the Folded start and a hip turn
   const sim = new Simulation(FOLDED_ROUTE);
   const { binding, scene } = await character();
   const checkLegs = legOrientationCheck(scene);
+  const anchors = sim.anchors();
   binding.sync(sim);
   checkLegs(sim);
-  assert.ok(sim.shiftBody(v(), 0, 0, Math.PI / 36));
+  assert.ok(sim.shiftBody(v(0, 0, .015), 0, 0, Math.PI / 36));
   binding.sync(sim);
   checkLegs(sim);
   verifyEndpoints(sim, binding);
+  assert.deepEqual(sim.anchors(), anchors);
+});
+
+test('both planted knees face the slab at the Folded start, with no movement of their contact anchors', async () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const { scene, binding } = await character();
+  const checkLegs = legOrientationCheck(scene);
+  const anchors = sim.anchors();
+  for (let t = 0; t < 15; t++) {
+    sim.stepPose();
+    binding.sync(sim);
+    checkLegs(sim);
+    for (const id of ['leftFoot', 'rightFoot'] as const) {
+      const { root, joint, wrist } = sim.rig.limbs[id];
+      const thigh = worldVector(joint).sub(worldVector(root)), shin = worldVector(wrist).sub(worldVector(joint));
+      const kneeFront = shin.clone().cross(thigh.cross(shin)).normalize();
+      assert.ok(kneeFront.dot(worldVector(sim.inputPanel(id)!.normal)) < -.85, id);
+    }
+    assert.deepEqual(sim.anchors(), anchors);
+    assert.ok(sim.checkCurrentPose().feasible);
+    verifyEndpoints(sim, binding);
+  }
 });
 
 test('both palms track their real contact face without a half turn at the old surface threshold', async () => {
@@ -175,7 +198,7 @@ test('both palms track their real contact face without a half turn at the old su
 });
 
 test('each climbing shoe rolls its sole to a changed support face while the ankle and toe anchors stay exact', async () => {
-  const sim = new Simulation(FOLDED_ROUTE);
+  const sim = new Simulation(trainingLab('vertical')!);
   const { scene, binding } = await character();
   const shoes = (['leftFoot', 'rightFoot'] as const).map((id) => {
     const shoe = scene.getObjectByName(id === 'leftFoot' ? 'FootL' : 'FootR')!;

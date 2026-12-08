@@ -182,6 +182,7 @@ export class Simulation {
   manualPosture: PostureInput | null = null;
   manualPostureReport: ManualPostureReport | null = null;
   private manualPoles: Partial<LimbMap<Vec3>> = {};
+  private manualKneeFacing: Partial<LimbMap<boolean>> = {};
   private manualFreeLegs = new Set<Limb>();
   private manualPoleMiss: { limb: Limb; difference: number } | null = null;
   posturePreferenceFor(limb: Limb): PosePreference | undefined {
@@ -411,9 +412,8 @@ export class Simulation {
       return contact;
     });
     const targets = limbMap((id) => contacts[id].point);
-    const fit = (candidate: Pose) => {
-      if (!legalPose(candidate, body, abilities, targets, this.panels)) return null;
-      let rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass, this.panels);
+    const validateStart = (candidate: Pose, seed: Skeleton) => {
+      let rig = seed;
       if (this.geometryOnly) {
         const check = checkPose({ current: candidate, previous: rig, body, abilities, anchors: targets, free: targets, goals: {},
           mass: this.mass, volumes: this.volumes, bounds: this.wall.bounds, panels: this.panels }, candidate);
@@ -425,6 +425,15 @@ export class Simulation {
       if (pins.some(({ limb, contact }) => decideContact(limb, contact, pins, false, true, body).kind === 'blocked'
         || this.terminalOverlap(limb, contact, rig, pins))) return null;
       return { rig, attached };
+    };
+    const fit = (candidate: Pose) => {
+      if (!legalPose(candidate, body, abilities, targets, this.panels)) return null;
+      const rig = solveSkeleton(body, abilities, candidate, targets, undefined, this.mass, this.panels);
+      const result = validateStart(candidate, rig);
+      if (result || !LIMBS.some((id) => rig.limbs[id].forwardKnee)) return result;
+      // Try the other knee bend at the same pelvis before moving an authored start.
+      return validateStart(candidate, solveSkeleton(body, abilities, candidate, targets, undefined,
+        this.mass, this.panels, {}, undefined, undefined, false));
     };
     const startPose = { ...this.wall.initialPose, pelvis: this.wall.startSpawnPosition ?? this.wall.initialPose.pelvis };
     let pose = boundedPose(startPose, this.wall.bounds, abilities.Flexibility);
@@ -469,6 +478,7 @@ export class Simulation {
     this.lastSupportRelease = null;
     this.manualPosture = this.manualPostureReport = this.manualPoleMiss = null;
     this.manualPoles = {};
+    this.manualKneeFacing = {};
     this.manualFreeLegs.clear();
     this.actionFailure = this.supportFailure = this.chargedResolution = null;
     this.previousBodyVelocity = v();
@@ -1750,9 +1760,15 @@ export class Simulation {
     if (this.dynamic?.moving && this.bodyState !== 'RelaxedHang' && (!selected || anchors[selected])) return;
 
     const flexibility = selected ? this.abilities.jointFlexibility?.[selected] ?? this.abilities.Flexibility : this.abilities.Flexibility;
-    const target = postureTarget(source, input, panel, selected ? {
-      chain: this.rig.limbs[selected], neutral: chainFor(this.body, this.abilities, source, selected).bend,
-      retained: this.manualPoles[selected], anchored: !!anchors[selected],
+    const postureChain = selected ? chainFor(this.body, this.abilities, source, selected) : undefined;
+    const resultChain = selected ? this.rig.limbs[selected] : undefined;
+    const forward = postureChain?.kneeForward;
+    // Keep the selected reference as the knee crosses between the two bend sectors.
+    const facesForward = selected && forward && resultChain
+      ? this.manualKneeFacing[selected] ??= dot(limbPole(resultChain), forward) > .35 : false;
+    const neutral = facesForward ? forward : postureChain?.bend;
+    const target = postureTarget(source, input, panel, selected && resultChain && neutral ? {
+      chain: resultChain, neutral, retained: this.manualPoles[selected], anchored: !!anchors[selected],
       supported: LIMBS.some((id) => id !== selected && anchors[id]),
     } : undefined, flexibility, control, dt);
     report.requested = target.pose;

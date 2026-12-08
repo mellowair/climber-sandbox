@@ -1,5 +1,5 @@
-import { DEFAULT_BODY, MASS, RIG } from './config.ts';
-import { add, angleBetween, clamp, cross, dot, length, rad, rotateAround, rotateZ, scale, sub, unit, v } from './math.ts';
+import { DEFAULT_BODY, MASS, POSE_STAGE, RIG } from './config.ts';
+import { add, angleBetween, clamp, cross, dot, ease, length, rad, rotateAround, rotateZ, scale, sub, unit, v } from './math.ts';
 import { bodyMass } from './center-of-mass.ts';
 import type { MassPoint, MassProfile } from './center-of-mass.ts';
 import type { Vec3 } from './math.ts';
@@ -13,12 +13,14 @@ export type Chain = {
   anchor: Vec3; lengths: readonly [number, number, number]; bend: Vec3; rest: Vec3;
   minFlex: number; maxFlex: number; baseLimit: number;
   terminalRange: { min: number; max: number }; useTerminalBend: boolean;
+  kneeForward?: Vec3; kneeUp?: Vec3;
   explicitPole?: { direction: Vec3; weight: number };
   kneeIntent?: { direction: Vec3; amount: number };
 };
 export type LimbSolution = {
   root: Vec3; joint: Vec3; wrist: Vec3; end: Vec3; reach: number; flex: number; baseAngle: number;
   terminalAngle: number; valid: boolean; error: number; minReach: number; maxReach: number;
+  forwardKnee?: true;
 };
 export type Bone = { parent: string | null; start: Vec3; end: Vec3; imageAnchor: Vec3 };
 export type Skeleton = {
@@ -74,14 +76,17 @@ export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb,
   const limits = limbJointRanges(body, flexibility);
   const hinge = hand ? limits.elbow : limits.knee;
   const outward = scale(right, sign);
+  const hipFront = unit(cross(up, bodyFrame.hipRight), v(0, 0, -1));
+  const front = jointTurn ? rotateAround(hipFront, up, jointTurn * .58) : hipFront;
   const knee = hand ? 0 : pose.kneeBias?.[id] ?? 0;
   const rest = unit(add(scale(outward, 0.56), scale(up, hand ? 0.83 : -0.83)));
   return {
     anchor, lengths,
-    bend: add(scale(outward, hand ? 0.94 : 0.79), add(scale(up, hand ? -0.17 : 0.22), v(0, 0, hand ? 0.44 : 0.66))),
+    bend: add(scale(outward, hand ? .94 : .79), add(scale(up, hand ? -.17 : .22), v(0, 0, hand ? .44 : .66))),
     rest: jointTurn ? rotateAround(rest, up, jointTurn) : rest,
     minFlex: hinge.min, maxFlex: hinge.max, baseLimit: hand ? limits.shoulder : limits.hip,
     terminalRange: hand ? limits.wrist : limits.ankle, useTerminalBend: flexibility > 100,
+    ...(!hand ? { kneeForward: add(front, scale(outward, .18)), kneeUp: up } : {}),
     ...(knee > 0 ? { kneeIntent: { direction: add(scale(outward, -.68), v(0, -.91, .29)), amount: knee } } : {}),
   };
 }
@@ -94,15 +99,15 @@ function perpendicular(axis: Vec3, guide: Vec3): Vec3 {
 }
 
 export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels: readonly SegmentFrame[] = [],
-  penalty?: (limb: LimbSolution) => number): LimbSolution {
-  const straight = solveAtTerminalAngle(chain, requested, 0, fromBend, panels, penalty);
+  penalty?: (limb: LimbSolution) => number, preferForward?: boolean): LimbSolution {
+  const straight = solveAtTerminalAngle(chain, requested, 0, fromBend, panels, penalty, preferForward);
   if (!chain.useTerminalBend || straight.valid && (!penalty || penalty(straight) === 0)) return straight;
   let best = straight;
   let cost = straight.valid ? penalty?.(straight) ?? 0 : Infinity;
   for (const fraction of [.38, .72, 1]) {
     for (const limit of [chain.terminalRange.min, chain.terminalRange.max]) {
       const terminal = limit * fraction;
-      const solution = solveAtTerminalAngle(chain, requested, terminal, fromBend, panels, penalty);
+      const solution = solveAtTerminalAngle(chain, requested, terminal, fromBend, panels, penalty, preferForward);
       if (!solution.valid) continue;
       const next = (penalty?.(solution) ?? 0) + Math.abs(terminal) * .12;
       if (next < cost) {
@@ -116,7 +121,7 @@ export function solveLimb(chain: Chain, requested: Vec3, fromBend?: Vec3, panels
 }
 
 function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: number, fromBend: Vec3 | undefined,
-  panels: readonly SegmentFrame[], penalty?: (limb: LimbSolution) => number): LimbSolution {
+  panels: readonly SegmentFrame[], penalty?: (limb: LimbSolution) => number, preferForward?: boolean): LimbSolution {
   const [first, second, tip] = chain.lengths;
   const horizontal = second + tip * Math.cos(terminalAngle);
   const vertical = tip * Math.sin(terminalAngle);
@@ -165,7 +170,27 @@ function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: numb
   const wallClear = perpendicular(axis, outward);
   const extra = penalty ? [unit(add(preferred, scale(wallClear, 2.5))), unit(add(scale(preferred, 2.5), wallClear)),
     unit(sub(scale(preferred, 2), wallClear))] : [];
-  const guides = [preferred, unit(add(preferred, wallClear)), wallClear, ...extra].filter((guide) => dot(guide, preferred) >= -0.001);
+  const guides = [preferred, unit(add(preferred, wallClear)), wallClear, ...extra].filter((guide) => dot(guide, preferred) >= -.001);
+  const forwardPole = chain.kneeForward && !chain.kneeIntent && !manual ? perpendicular(axis, chain.kneeForward) : undefined;
+  const priorKnee = previousPole && length(previousPole) > .012 ? unit(previousPole) : undefined;
+  const forwardGuides: Vec3[] = [];
+  if (forwardPole && chain.kneeUp) {
+    const angleInPlane = (a: Vec3, b: Vec3) => Math.atan2(dot(axis, cross(a, b)), dot(a, b));
+    const opening = ease(clamp((first * 1.04 + dot(delta, chain.kneeUp)) / (first * .90), 0, 1));
+    const openAngle = angleInPlane(forwardPole, preferred) * opening;
+    const direction = rotateAround(forwardPole, axis, openAngle);
+    const priorAngle = priorKnee ? angleInPlane(forwardPole, priorKnee) : 0;
+    const following = priorKnee && preferForward && (Math.abs(priorAngle) <= rad(72)
+      || Math.sign(priorAngle) === Math.sign(openAngle) && Math.abs(priorAngle - openAngle) <= rad(44));
+    if ((!fromBend || preferForward && !priorKnee) && opening < .25) forwardGuides.push(direction);
+    if (priorKnee && following) {
+      const step = Math.min(rad(9), POSE_STAGE.maxJointStep / POSE_STAGE.pathSubdivisions * .68 / Math.max(.04, first * Math.sin(angle)));
+      const toward = clamp(angleInPlane(priorKnee, direction), -step, step);
+      if (Math.abs(toward) > .0001) forwardGuides.push(rotateAround(priorKnee, axis, toward));
+      forwardGuides.push(priorKnee, rotateAround(priorKnee, axis, step), rotateAround(priorKnee, axis, -step));
+    }
+    guides.unshift(...forwardGuides);
+  }
   let result: LimbSolution | null = null;
   let resultCost = Infinity;
   for (const bend of guides) {
@@ -198,7 +223,15 @@ function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: numb
     const continuity = fromBend ? angleBetween(sub(joint, chain.anchor), fromBend) : 0;
     const candidate = { root: chain.anchor, joint, wrist, end, reach: reach / (first + second + tip), flex: actualFlex,
       terminalAngle, baseAngle: legalBase, valid, error, minReach, maxReach };
-    const cost = (valid ? penalty?.(candidate) ?? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * 0.75 + (1 - dot(bend, preferred)) * 0.2;
+    if (forwardGuides.includes(bend)) {
+      // A forward knee needs enough room for the bones as well as the leg centerline.
+      const room = Math.min(.056, first * .115);
+      if (valid && (!penalty || penalty(candidate) === 0)
+        && !(panels.length ? tracePanels(panels, chain.anchor, joint, room) : joint.z < room)
+        && dot(tipAxis, outward) <= .16) return { ...candidate, forwardKnee: true };
+      continue;
+    }
+    const cost = (valid ? penalty?.(candidate) ?? 0 : 100 + Math.min(error, 100) * 120 + clearance * 120) + continuity * .75 + (1 - dot(bend, preferred)) * .2;
     if (manual?.weight === 1 && bend === preferred && valid && (!penalty || penalty(candidate) === 0)) return candidate;
     if (cost < resultCost) {
       result = candidate;
@@ -229,13 +262,16 @@ export function withBendHint(chain: Chain, pole?: Vec3, weight?: number): Chain 
 }
 
 export function solveSkeleton(body: Body, abilities: Abilities, pose: Pose, targets: LimbMap<Vec3>, previous?: Skeleton, mass: MassProfile = MASS,
-  panels: readonly SegmentFrame[] = [], overrides: Partial<LimbMap<LimbSolution>> = {}, poles?: Partial<LimbMap<Vec3>>, poleWeights?: Partial<LimbMap<number>>): Skeleton {
+  panels: readonly SegmentFrame[] = [], overrides: Partial<LimbMap<LimbSolution>> = {}, poles?: Partial<LimbMap<Vec3>>,
+  poleWeights?: Partial<LimbMap<number>>, seedKneesForward = true): Skeleton {
   const current = frame(pose, body);
   const { pelvis, chest, head } = current;
   const limbs = limbMap((id) => {
     const old = previous?.limbs[id];
-    return overrides[id] ?? solveLimb(withBendHint(chainFor(body, abilities, pose, id, current), poles?.[id], poleWeights?.[id]), targets[id],
-      old ? sub(old.joint, old.root) : undefined, panels);
+    const chain = chainFor(body, abilities, pose, id, current);
+    if (!seedKneesForward && !old) delete chain.kneeForward;
+    return overrides[id] ?? solveLimb(withBendHint(chain, poles?.[id], poleWeights?.[id]), targets[id],
+      old && sub(old.joint, old.root), panels, undefined, old?.forwardKnee);
   });
   const bones: Record<string, Bone> = {};
   const bone = (name: string, parent: string | null, start: Vec3, end: Vec3) => { bones[name] = { parent, start, end, imageAnchor: v() }; };

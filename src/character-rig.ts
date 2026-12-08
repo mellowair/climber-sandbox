@@ -266,7 +266,8 @@ export class CharacterRig {
       const hingeAxis = wrist.clone().sub(root).normalize();
       const hingeGuide = this.bendGuides.get(limb);
       const retained = hingeGuide?.dorsal.clone().applyQuaternion(new Quaternion().setFromUnitVectors(hingeGuide.axis, hingeAxis));
-      const reference = arm ? z : new Vector3().crossVectors(point(chainFor(body, sim.abilities, sim.pose, limb, bodyFrame).bend), upper);
+      const kneeForward = !arm && chainFor(body, sim.abilities, sim.pose, limb, bodyFrame).kneeForward;
+      const reference = kneeForward ? new Vector3().crossVectors(point(kneeForward), upper) : z;
       const bent = bend.length() / Math.max(distanceFloor, upper.length() * lower.length());
       const base = projectedGuide(retained ?? reference, hingeAxis, x);
       bend.copy(bent < .13 ? rollToward(base, projectedGuide(bend, hingeAxis, base), hingeAxis,

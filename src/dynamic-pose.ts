@@ -74,8 +74,8 @@ export function stepDynamicPose(sim: Simulation, advance: Vec3, pitch: number, l
     if (prune && fraction) for (const id of LIMBS) {
       const point = anchors[id];
       if (!point || id === preserve) continue;
-      const { root, joint } = sim.rig.limbs[id];
-      const next = solveLimb(chainFor(sim.body, sim.abilities, pose, id), point, sub(joint, root), sim.wallPanels);
+      const { root, joint, forwardKnee } = sim.rig.limbs[id];
+      const next = solveLimb(chainFor(sim.body, sim.abilities, pose, id), point, sub(joint, root), sim.wallPanels, undefined, forwardKnee);
       const obstruction = barrier(sim, next.root, next.joint) ?? barrier(sim, next.joint, next.wrist) ?? barrier(sim, next.wrist, next.end);
       // A lateral traverse can roll the elbow around the grip before yielding the pin.
       if (next.valid && obstruction && isHand(id) && obstruction === sim.limbs[id].contact?.hold.id
