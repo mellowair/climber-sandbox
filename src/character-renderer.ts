@@ -130,7 +130,7 @@ export class CharacterRenderer {
 
   static async load(refresh: () => void): Promise<CharacterRenderer> {
     const started = performance.now();
-    const url = import.meta.env.BASE_URL + 'models/quaternius-adventurer.glb';
+    const url = import.meta.env.BASE_URL + 'models/quaternius-adventurer.glb?v=0.5.5';
     const { scene } = await new GLTFLoader().loadAsync(url);
     const renderer = new CharacterRenderer(scene, refresh);
     renderer.loadMs = performance.now() - started;
