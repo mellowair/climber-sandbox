@@ -27,9 +27,9 @@ export function bodyInstability(value: number, load: SupportSnapshot, dt: number
 
 export function contactFailure(item: SupportLimb, contact: Support['contact'], endpoint: Vec3, valid: boolean,
   strain: number, hardLoad: boolean, exhausted = false): ContactFailure | null {
-  if (exhausted) return 'exhausted';
   if (!valid || distance(endpoint, contact.point) > STABILITY.directionTolerance) return 'geometry';
   if (!item.cone?.rays.some((ray) => forceQuality(contact, ray) > STABILITY.directionTolerance)) return 'direction';
+  if (exhausted && item.ratio > STABILITY.loadThreshold) return 'exhausted';
   if (strain >= STABILITY.max || hardLoad && item.ratio >= STABILITY.hardLimit - .025) {
     return item.gripRatio >= item.muscleRatio ? 'grip-overload' : 'muscle-overload';
   }

@@ -363,11 +363,12 @@ export class Simulation {
 
   forceRouteFall(reason: string): void {
     const inherited = this.dynamic?.moving && !this.motion ? this.dynamic.velocity : this.velocity;
+    const angular = this.angularVelocity, yaw = this.yawVelocity;
     this.lastMotionFailure = reason;
     this.ceaseRouteInput();
     if (!this.dynamic) { this.drop(); return; }
     for (const id of LIMBS) this.detach(id);
-    this.dynamic.stopForRouteFall(inherited);
+    this.dynamic.stopForRouteFall(inherited, angular, yaw);
     this.reconcileSupport();
     this.say(reason, 'warn');
   }
@@ -1368,7 +1369,7 @@ export class Simulation {
       if (state.phase !== 'Attached' && state.phase !== 'Adjusting') continue;
       const risk = Math.max(0, this.loads.limbs[id].ratio - 1);
       state.strain = clamp(state.strain + (risk > 0 ? risk * LOAD.instabilityMax : -LOAD.limbRecovery) * dt, 0, LOAD.instabilityMax);
-      if (state.strain >= LOAD.instabilityMax || exhausted || isHand(id) && state.stamina <= 0) {
+      if (state.strain >= LOAD.instabilityMax || (exhausted || isHand(id) && state.stamina <= 0) && risk > 0) {
         if (this.motion?.trajectories.some((path) => path.id === id)) {
           for (const trajectory of this.motion.trajectories) {
             const moving = this.limbs[trajectory.id];
@@ -1749,17 +1750,25 @@ export class Simulation {
     if (this.dynamic?.moving && this.bodyState !== 'RelaxedHang' && (!selected || anchors[selected])) return;
 
     const flexibility = selected ? this.abilities.jointFlexibility?.[selected] ?? this.abilities.Flexibility : this.abilities.Flexibility;
-    const target = postureTarget(source, input, panel, selected ? this.rig.limbs[selected] : undefined, flexibility, control, dt);
+    const target = postureTarget(source, input, panel, selected ? {
+      chain: this.rig.limbs[selected], neutral: chainFor(this.body, this.abilities, source, selected).bend,
+      retained: this.manualPoles[selected], anchored: !!anchors[selected],
+      supported: LIMBS.some((id) => id !== selected && anchors[id]),
+    } : undefined, flexibility, control, dt);
     report.requested = target.pose;
     report.requestedPole = target.pole;
     report.outcome = 'limited';
+    if (target.limited) { report.actualPole = target.pole; return; }
     const currentPoles = limbMap((id) => limbPole(this.rig.limbs[id]));
     const goals: Targets = {};
     for (const id of LIMBS) if (!anchors[id]) goals[id] = ends[id];
-    for (const fraction of [1, .50, .24]) {
+    const candidates = selected ? [[1, true], [.50, true], [.24, true], [.50, false], [.24, false]] as const
+      : [[1, true], [.50, true], [.24, true]] as const;
+    for (const [fraction, follow] of candidates) {
       const rate = selected && target.pole ? unit(blend(currentPoles[selected], target.pole, fraction), currentPoles[selected]) : undefined;
       const poles = rate && selected ? { ...currentPoles, [selected]: rate } : currentPoles;
-      const requested = blendPose(source, target.pose, fraction);
+      const goal = follow ? target.pose : { ...source, jointTurn: target.pose.jointTurn };
+      const requested = blendPose(source, goal, fraction);
       const result = solvePoseTick({ ...this.poseContext(anchors, goals), requested,
         preference: { poles, poleWeights: limbMap(() => 1) }, candidateLimit: 6, manual: true });
       report.trials += result.candidates;
@@ -3307,7 +3316,8 @@ export class Simulation {
     this.reconcileSupport(velocity);
     const contacts = this.supports();
     if (!contacts.length) {
-      this.dynamic!.loseSupport(velocity);
+      this.dynamic!.loseSupport(velocity, motion.elapsed > 0 ? this.angularVelocity : recovery.angular,
+        motion.elapsed > 0 ? this.yawVelocity : recovery.yaw);
       resolution.state = 'Falling';
       return;
     }
@@ -3410,7 +3420,11 @@ export class Simulation {
       if (prior < STABILITY.response && state.instability >= STABILITY.response) this.events.emit({ type: 'LimbOverload', limb: id, point, intensity: item.ratio });
     }
 
-    this.unstable = contacts.length ? bodyInstability(this.unstable, load, dt, moving) : 0;
+    // Use the post-spend capacity in the same physics tick when a hand reaches exhaustion.
+    if (contacts.some(({ limb }) => isHand(limb) && (exhausted[limb] || this.limbs[limb].stamina <= 0))) {
+      this.loads = this.computeLoads(undefined, acceleration, angularAcceleration, yawAcceleration);
+    }
+    this.unstable = contacts.length ? bodyInstability(this.unstable, this.support!, dt, moving) : 0;
     for (let count = 0; count < LIMBS.length; count++) {
       const current = this.support!;
       const hard = !moving && Math.max(current.normalizedForce, current.normalizedMoment) >= STABILITY.unstable;
@@ -3428,6 +3442,7 @@ export class Simulation {
       if (!released) break;
     }
 
+    this.reconcileSupport(undefined, true);
     const remaining = this.supports(), current = this.support!;
     const tensionFoot = [...current.bodyTension.feet].sort((a, b) => current.limbs[b].ratio - current.limbs[a].ratio)[0];
     let tension = 0;
@@ -3463,6 +3478,7 @@ export class Simulation {
       upstream: cause, ...(load && this.support ? { load: { grip: load.gripRatio, muscle: load.muscleRatio,
         core: this.support.core.ratio, force: this.support.normalizedForce, torque: this.support.normalizedMoment } } : {}) };
     this.dynamic!.releaseFromLoad(limb, cause);
+    if (this.motion?.recovery) delete this.motion.recovery.pins[limb];
     if (this.motion?.trajectories.some(({ id }) => id === limb)) {
       this.finishMotionEnergy(this.motion);
       for (const { id } of this.motion.trajectories) {
@@ -3473,6 +3489,7 @@ export class Simulation {
     }
     this.say(`${LIMB_LABELS[limb]} · ${reason}，接触已解除。`, 'warn');
     this.loads = this.computeLoads({});
+    if (!isHand(limb)) this.dynamic!.feetReleased();
   }
 
   recordRelease(limb: Limb, cause: Simulation['supportCascade'][number]['cause'], sample = this.limbs[limb].contact): void {
@@ -3484,23 +3501,29 @@ export class Simulation {
     this.trackContact(limb, 'cleared', cause, sample ?? undefined);
   }
 
-  reconcileSupport(inherited?: Vec3): void {
-    if (!this.supportDirty || !this.numericSupport || !this.dynamic) return;
+  reconcileSupport(inherited?: Vec3, recheckFeet = false): void {
+    if (!this.numericSupport || !this.dynamic) return;
+    const contactsChanged = this.supportDirty;
+    if (!contactsChanged) {
+      if (!recheckFeet || !this.supports().length || this.supports().some(({ limb }) => isHand(limb))) return;
+    } else this.loads = this.computeLoads({});
     this.supportDirty = false;
-    this.loads = this.computeLoads({});
     for (let i = 0; i < 2; i++) {
       const feet = this.supports();
-      const check = independentFootSupport(this.support!, feet, this.rig.centerOfMass);
+      // Recheck standing under gravity as posture changes, without overwriting the live inertial load.
+      const check = independentFootSupport(recheckFeet && i === 0 ? this.supportReading(feet) : this.support!, feet, this.rig.centerOfMass);
       if (check) this.footSupportCheck = check;
-      if (!check || check.feasible) break;
+      if (!check || check.feasible || !contactsChanged && i === 0 && check.hasStandingPressure) break;
       const lift = ({ limb }: Support) => this.support!.limbs[limb].force.y;
       this.releaseSupport(feet.reduce((a, b) => lift(a) <= lift(b) ? a : b).limb, 'foot-only');
     }
     this.supportDirty = false;
-    if (!this.supports().length && !this.dynamic.busy) {
-      const momentum = inherited ?? (this.dynamic.moving && !this.motion ? this.dynamic.velocity : this.velocity);
+    if (!this.supports().length && !this.dynamic.busy && !['Falling', 'Airborne', 'Landed', 'Failed'].includes(this.bodyState)) {
+      // With no pins, DynamicMove.moving is true by definition. Use the motion owner before the loss.
+      const momentum = inherited ?? (this.bodyState !== 'Supported' && !this.motion ? this.dynamic.velocity : this.velocity);
+      const angular = this.angularVelocity, yaw = this.yawVelocity;
       this.ceaseRouteInput();
-      this.dynamic.loseSupport(momentum);
+      this.dynamic.loseSupport(momentum, angular, yaw);
     }
   }
 

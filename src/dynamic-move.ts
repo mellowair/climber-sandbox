@@ -227,9 +227,12 @@ export class DynamicMove {
     this.release(id, 'load', reason);
   }
 
-  loseSupport(velocity = this.velocity): void {
+  loseSupport(velocity = this.velocity, angular = this.angularVelocity, yaw = this.yawSpeed): void {
     if (this.active || this.contacts().length || this.state === 'Landed' || this.state === 'Failed') return;
     this.velocity = velocity;
+    this.angularVelocity = angular;
+    this.yawSpeed = yaw;
+    this.hanging = false;
     this.state = velocity.y <= 0 ? 'Falling' : 'Airborne';
     this.supportAcceleration = null;
     this.updateState(0);
@@ -242,13 +245,13 @@ export class DynamicMove {
     this.updateState(0);
   }
 
-  stopForRouteFall(velocity = this.velocity): void {
+  stopForRouteFall(velocity = this.velocity, angular = this.angularVelocity, yaw = this.yawSpeed): void {
     this.active = null;
     this.slipping.clear();
     this.hanging = false;
     this.brakingEffort = limbMap(() => 0);
     this.cancelMatch('已进入掉落');
-    this.loseSupport(velocity);
+    this.loseSupport(velocity, angular, yaw);
   }
 
   reactToSupport(load: SupportSnapshot, dt: number, balance: number, core: number, tension = 0): void {

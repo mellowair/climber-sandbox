@@ -50,7 +50,10 @@ test('the shipped skin follows four exact render anchors without mutating the Fo
       assert.ok([world.x, world.y, world.z].every(Number.isFinite), part.name);
     }
   });
-  assert.equal(triangles, 6796);
+  assert.equal(triangles, 4872);
+  const materials: string[] = [];
+  scene.getObjectByName('Adventurer_Body')!.traverse((part) => { if (part instanceof SkinnedMesh && !Array.isArray(part.material)) materials.push(part.material.name); });
+  assert.ok(!materials.includes('Gold'));
 });
 
 test('the same bind mapping holds through live Dyno, catch, swing and settled hang poses', async () => {
@@ -161,6 +164,12 @@ test('the shipped mesh retains finite skinning and exact anchors in superhuman h
         const vertex = part.getVertexPosition(i, new Vector3()).applyMatrix4(part.matrixWorld);
         assert.ok([vertex.x, vertex.y, vertex.z].every(Number.isFinite));
         assert.ok(vertex.distanceTo(worldVector(pose.pelvis)) < 1.6, part.name);
+      }
+      if (!part.name.includes('_Legs') || Array.isArray(part.material) || part.material.name !== 'Brown_02') return;
+      const triangles = part.geometry.index!;
+      for (let i = 0; i < triangles.count; i += 3) {
+        const [a, b, c] = [0, 1, 2].map((offset) => part.getVertexPosition(triangles.getX(i + offset), new Vector3()).applyMatrix4(part.matrixWorld));
+        assert.ok(Math.max(a.distanceTo(b), a.distanceTo(c), b.distanceTo(c)) < .24, 'hip skin triangle stretches beyond its garment');
       }
     });
   }

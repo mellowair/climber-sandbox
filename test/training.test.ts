@@ -19,7 +19,7 @@ import { avoidancePaths, pathLength } from '../src/static-avoidance.ts';
 const make = () => new Simulation(trainingLab('technique')!);
 
 test('losing both hands cascades ordinary overhang feet immediately and leaves sound standing stances pinned', () => {
-  for (const route of ['vertical', 'overhang', 'reach-45']) {
+  for (const route of ['vertical', 'overhang', 'reach-30', 'reach-45']) {
     const sim = new Simulation(trainingLab(route)!);
     const before = sim.time;
     assert.ok(sim.release('leftHand'));
@@ -35,6 +35,49 @@ test('losing both hands cascades ordinary overhang feet immediately and leaves s
       sim.stepPose();
       assert.ok(sim.dynamic!.velocity.y < 0);
     }
+  }
+});
+
+test('side-facing pressure on a 45° route cannot pin feet when the last hand slips', () => {
+  const sim = new Simulation(trainingLab('reach-45')!);
+  const normal = unit(v(-1, .20, .26));
+  for (const id of ['leftFoot', 'rightFoot'] as const) {
+    const contact = sim.limbs[id].contact!;
+    sim.limbs[id].contact = { ...contact, normal, supportNormal: normal, volumeSurface: { id: 'side-bearing', outline: [], mode: 'friction', friction: .28, quality: .8 } };
+  }
+  assert.ok(sim.release('leftHand'));
+  assert.ok(sim.release('rightHand'));
+  assert.deepEqual(sim.anchors(), {});
+  assert.equal(sim.bodyState, 'Falling');
+  assert.ok(sim.footSupportCheck!.lift < .25 && sim.footSupportCheck!.force > .75);
+  assert.deepEqual(sim.supportCascade.map(({ cause }) => cause), ['manual', 'manual', 'foot-only', 'foot-only']);
+  for (let step = 0; step < 14; step++) {
+    sim.stepPose();
+    assert.deepEqual(sim.anchors(), {});
+  }
+});
+
+test('ordinary feet whose surfaces face down on a roof cannot produce a hanging anchor', () => {
+  const sim = new Simulation(trainingLab('reach-45')!);
+  for (const id of ['leftFoot', 'rightFoot'] as const) {
+    const contact = sim.limbs[id].contact!;
+    const normal = v(0, -1);
+    sim.limbs[id].contact = { ...contact, normal, wallNormal: normal, supportNormal: normal };
+  }
+  for (const id of ['leftHand', 'rightHand'] as const) assert.ok(sim.release(id));
+  assert.deepEqual(sim.anchors(), {});
+  assert.equal(sim.bodyState, 'Falling');
+  assert.equal(sim.support!.externalMagnitude, 0);
+});
+
+test('a zero-stamina hand remains attached when current fatigued capacity still carries its load', () => {
+  const sim = new Simulation(GYM_ROUTE);
+  sim.setLimbEnergy('leftHand', 0, 70);
+  sim.setLimbEnergy('rightHand', 0, 70);
+  sim.stepPose();
+  for (const id of ['leftHand', 'rightHand'] as const) {
+    assert.ok(sim.limbs[id].contact);
+    assert.ok(sim.support!.limbs[id].ratio < 1);
   }
 });
 
@@ -63,17 +106,20 @@ test('exhausted hands peel in one tick, clear occupancy, and leave only real foo
 test('one-hand release redistributes support and last contact preserves actual velocity before gravity', () => {
   const sim = new Simulation(trainingLab('vertical')!);
   const other = sim.anchors().rightHand;
-  sim.setLimbEnergy('leftHand', 0, 65);
+  assert.ok(sim.release('leftHand'));
   sim.stepPose();
   assert.equal(sim.anchors().leftHand, undefined);
   assert.deepEqual(sim.anchors().rightHand, other);
   assert.equal(length(sim.support!.forces.leftHand), 0);
   assert.ok(sim.release('leftFoot') && sim.release('rightFoot'));
   const velocity = v(.27, -.18, .11);
-  sim.dynamic!.velocity = velocity;
   sim.velocity = velocity;
+  sim.angularVelocity = .48;
+  sim.yawVelocity = -.37;
   assert.ok(sim.release('rightHand'));
   assert.deepEqual(sim.dynamic!.velocity, velocity);
+  assert.equal(sim.dynamic!.angularVelocity, .48);
+  assert.equal(sim.dynamic!.swingYaw, -.37);
   sim.stepPose();
   assert.ok(sim.dynamic!.velocity.y < velocity.y);
 });

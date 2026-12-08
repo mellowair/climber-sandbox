@@ -47,7 +47,7 @@ test('character voice events resolve to separate replaceable files', () => {
   assert.equal(voiceCue({ type: 'cooperative-drive', intensity: .7, point: v() }), 'effort_heavy');
   assert.equal(voiceCue({ type: 'burst', intensity: 3, point: v() }), 'dyno_effort');
   assert.equal(voiceCue({ type: 'impact', intensity: 70, point: v() }), 'catch_effort');
-  assert.equal(voiceCue({ type: 'recovery', point: v() }), 'recovery');
+  assert.equal(voiceCue({ type: 'recovery', point: v() }), undefined);
   assert.equal(voiceCue({ type: 'grip', point: v() }), undefined);
 });
 function intent(sim: Simulation, holdId: string, limb: 'leftHand' | 'rightHand' = 'rightHand') {

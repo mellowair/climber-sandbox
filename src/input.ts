@@ -56,12 +56,8 @@ export class InputController {
   get charging(): boolean { return this.controls.isCharging(performance.now()); }
   get mode() { return this.controls.mode(performance.now()); }
   get poseMode() { return this.controls.poseMode; }
-  get postureSubject() { return this.controls.postureSubject; }
   togglePose(): void {
     if (this.hooks.enabled() && this.controls.togglePose()) this.clearTarget();
-  }
-  togglePostureSubject(): void {
-    if (this.hooks.enabled()) this.controls.togglePostureSubject();
   }
   get waitNeutral(): boolean { return this.controls.waitNeutral; }
   get lastSwap() { return this.controls.lastSwap; }
@@ -102,9 +98,7 @@ export class InputController {
 
   prepare(now: number): void {
     const magnitude = Math.hypot(this.direction.x, this.direction.y);
-    const wall = this.poseMode && this.postureSubject === 'body' ?
-      this.renderer.toWallDirection(this.direction, this.sim.pose.pelvis, this.sim.panelAt(this.sim.pose.pelvis))
-      : this.directionFor(this.selected, this.direction);
+    const wall = this.directionFor(this.selected, this.direction);
     const screenDirection = unit(v(this.direction.x, this.direction.y), v());
     this.controls.prepare(now, scale(v(wall.x, wall.y), magnitude), this.aimDirection(this.controls.press?.limb ?? this.selected), (from, to) => {
       const difference = sub(this.renderer.projection.project(to), this.renderer.projection.project(from));
@@ -260,10 +254,9 @@ export class InputController {
     if (!this.hooks.enabled() || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target instanceof HTMLElement && target.isContentEditable) return;
-    if (!event.repeat && (event.code === 'KeyP' || event.code === 'KeyB')) {
+    if (!event.repeat && event.code === 'KeyP') {
       event.preventDefault();
-      if (event.code === 'KeyP') this.togglePose();
-      else this.togglePostureSubject();
+      this.togglePose();
       return;
     }
     if (keys[event.key]) {

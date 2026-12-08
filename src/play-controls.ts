@@ -16,7 +16,6 @@ export class PlayControls {
   selected: Limb = 'rightHand';
   waitNeutral = false;
   poseMode = false;
-  poseSubject: 'limb' | 'body' = 'limb';
   lastSwap: { from: Limb; to: Limb; time: number; waited: boolean } | null = null;
   press: Press | null = null;
   private direct: Limb | null = null;
@@ -41,26 +40,15 @@ export class PlayControls {
     });
   }
 
-  get postureSubject() { return this.poseSubject === 'body' ? 'body' : this.selected; }
-
   togglePose(): boolean {
     if (this.press || this.queued || this.sim.actionBusy || !this.sim.canOperate) return false;
     this.stopDirect(false);
     this.sim.cancelDirectDock();
     this.sim.aimManualPosture(null);
     this.poseMode = !this.poseMode;
-    if (this.poseMode) this.poseSubject = 'limb';
     this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
     this.changed();
     return true;
-  }
-
-  togglePostureSubject(): void {
-    if (!this.poseMode || this.press) return;
-    this.sim.aimManualPosture(null);
-    this.poseSubject = this.poseSubject === 'body' ? 'limb' : 'body';
-    this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
-    this.changed();
   }
 
   get pendingLimb(): Limb | null { return this.queued?.intent.limb ?? null; }
@@ -88,8 +76,7 @@ export class PlayControls {
   }
 
   select(limb: Limb): void {
-    if (this.selected === limb && (!this.poseMode || this.poseSubject === 'limb')) return;
-    if (this.poseMode) this.poseSubject = 'limb';
+    if (this.selected === limb) return;
     this.sim.aimManualPosture(null);
     this.stopDirect(false);
     this.selected = limb;
@@ -158,7 +145,7 @@ export class PlayControls {
       return;
     }
     if (this.poseMode) {
-      this.sim.aimManualPosture({ subject: this.postureSubject, screen, wall: direction });
+      this.sim.aimManualPosture({ subject: this.selected, screen, wall: direction });
       return;
     }
     if (!this.direct && this.sim.beginDirect(this.selected)) this.direct = this.selected;
@@ -196,7 +183,6 @@ export class PlayControls {
     this.clear();
     this.selected = 'rightHand';
     this.poseMode = false;
-    this.poseSubject = 'limb';
     this.lastSwap = null;
     this.changed();
   }

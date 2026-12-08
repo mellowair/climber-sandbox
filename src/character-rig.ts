@@ -1,4 +1,4 @@
-import { Bone, Matrix4, Quaternion, SkinnedMesh, Vector3 } from 'three';
+import { Bone, Matrix4, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three';
 import type { Object3D } from 'three';
 import { chainFor, frame } from './rig.ts';
 import { LIMBS, side } from './model.ts';
@@ -16,6 +16,7 @@ const RIGHT = new Vector3(1, 0, 0);
 const point = ({ x, y, z }: Vec3) => new Vector3(x, y, z);
 const distanceFloor = .00001;
 const rollLimits = { hand: 138, foot: 123, degreesPerSecond: 320 };
+const legs = ['leftFoot', 'rightFoot'] as const;
 
 function projectedGuide(guide: Vector3, axis: Vector3, fallback = UP): Vector3 {
   const tangent = guide.clone().addScaledVector(axis, -guide.dot(axis));
@@ -65,11 +66,14 @@ export class CharacterRig {
   private readonly transforms = new Map<string, Matrix4>();
   private readonly chains = new Map<Limb, LimbBinding>();
   private readonly guides = new Map<Limb, { axis: Vector3; dorsal: Vector3 }>();
+  private readonly bendGuides = new Map<Limb, { axis: Vector3; dorsal: Vector3 }>();
+  private readonly hipBlend = [new Bone(), new Bone()] as const;
   private lastTime?: number;
   private readonly torso: { name: string; fraction: number }[];
   private readonly pelvis: Vector3;
   private readonly shoulders: Vector3;
   private readonly restTorsoLength: number;
+  private readonly restHipWidth: number;
   private readonly headCenter = new Vector3(0, 1.676, .063);
   readonly endpoints = new Map<Limb, Vector3>();
   readonly palms = new Map<Limb, Vector3>();
@@ -77,11 +81,13 @@ export class CharacterRig {
   constructor(root: Object3D) {
     root.updateMatrixWorld(true);
     const checked = new Set<Bone>();
+    let pants: SkinnedMesh | undefined;
     root.traverse((object) => {
       if (!(object instanceof SkinnedMesh)) return;
       for (const bone of object.skeleton.bones) checked.add(bone);
       object.frustumCulled = false;
       this.repairMissingWeights(object);
+      if (object.name.includes('_Legs') && !Array.isArray(object.material) && object.material.name === 'Brown_02') pants = object;
     });
     this.bones = [...checked];
     for (const bone of this.bones) {
@@ -89,6 +95,8 @@ export class CharacterRig {
       bone.matrixWorldAutoUpdate = false;
     }
     this.pelvis = this.position('Hips');
+    this.restHipWidth = this.position('UpperLegL').distanceTo(this.position('UpperLegR'));
+    if (pants) this.refitHipWeights(pants);
     this.shoulders = this.position('UpperArmL').lerp(this.position('UpperArmR'), .5);
     this.restTorsoLength = this.shoulders.y - this.pelvis.y;
     this.torso = ['Hips', 'Abdomen', 'Torso', 'Chest', 'Neck', 'ShoulderL', 'ShoulderR']
@@ -121,7 +129,7 @@ export class CharacterRig {
 
   private repairMissingWeights(mesh: SkinnedMesh): void {
     const ids = mesh.geometry.getAttribute('skinIndex'), weights = mesh.geometry.getAttribute('skinWeight');
-    // Adventurer has unweighted skirt/strap vertices. Anchor these to the pelvis.
+    // Small unweighted details need a valid transform even outside the hip transition.
     const hips = mesh.skeleton.bones.findIndex((bone) => bone.name === 'Hips');
     if (hips < 0) throw new Error('缺少模型骨盆骨骼');
     for (let i = 0; i < weights.count; i++) {
@@ -130,6 +138,51 @@ export class CharacterRig {
       ids.setXYZW(i, hips, 0, 0, 0);
       weights.setXYZW(i, 1, 0, 0, 0);
     }
+  }
+
+  private refitHipWeights(pants: SkinnedMesh): void {
+    const skeleton = pants.skeleton;
+    const indexOf = (name: string) => skeleton.bones.findIndex((bone) => bone.name === name);
+    const hips = indexOf('Hips'), abdomen = indexOf('Abdomen');
+    const thigh = [indexOf('UpperLegL'), indexOf('UpperLegR')];
+    const bindHip = this.position('UpperLegL');
+    const { position, skinWeight, skinIndex } = pants.geometry.attributes;
+    this.hipBlend.forEach((bone) => { bone.matrixWorldAutoUpdate = false; });
+    for (const i of new Set(pants.geometry.index!.array)) {
+      const p = new Vector3().fromBufferAttribute(position, i).applyMatrix4(pants.matrixWorld);
+      if (p.y < bindHip.y - .077 || p.y > bindHip.y + .17) continue;
+      const side = p.x >= 0 ? 0 : 1;
+      const influence = new Map<number, number>();
+      for (let slot = 0; slot < 4; slot++) {
+        const joint = skinIndex.getComponent(i, slot), weight = skinWeight.getComponent(i, slot);
+        if (weight > 0) influence.set(joint, (influence.get(joint) ?? 0) + weight);
+      }
+      const get = (joint: number) => influence.get(joint) ?? 0;
+      const lateral = clamp((Math.abs(p.x) - .025) / .067, 0, 1);
+      const opposite = thigh[1 - side];
+      const shifted = get(opposite) * lateral;
+      influence.set(opposite, get(opposite) - shifted);
+      influence.set(hips, get(hips) + shifted);
+      const waist = get(hips) + get(abdomen), leg = get(thigh[side]);
+      const local = clamp((p.y - bindHip.y + .077) / .037, 0, 1);
+      const transfer = Math.min(waist, leg) * local * .88;
+      if (transfer > 0) {
+        influence.set(hips, get(hips) * (1 - transfer / waist));
+        influence.set(abdomen, get(abdomen) * (1 - transfer / waist));
+        influence.set(thigh[side], leg - transfer);
+        influence.set(skeleton.bones.length + side, 2 * transfer);
+      }
+      const strongest = [...influence.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const sum = strongest.reduce((total, [, weight]) => total + weight, 0);
+      const joints = Array.from({ length: 4 }, (_, slot) => strongest[slot]?.[0] ?? hips);
+      const weights = Array.from({ length: 4 }, (_, slot) => (strongest[slot]?.[1] ?? 0) / sum);
+      skinIndex.setXYZW(i, joints[0], joints[1], joints[2], joints[3]);
+      skinWeight.setXYZW(i, weights[0], weights[1], weights[2], weights[3]);
+    }
+    // The asset's joint inverses already contain the mesh-to-bind units and axis conversion.
+    const meshToBind = new Matrix4().multiplyMatrices(this.rest.get('Hips')!, skeleton.boneInverses[hips]);
+    pants.skeleton = new Skeleton([...skeleton.bones, ...this.hipBlend], [...skeleton.boneInverses, meshToBind, meshToBind.clone()]);
+    skinIndex.needsUpdate = skinWeight.needsUpdate = true;
   }
 
   private position(name: string): Vector3 {
@@ -146,7 +199,10 @@ export class CharacterRig {
 
   sync(sim: Pick<Simulation, 'rig' | 'body' | 'abilities' | 'pose' | 'limbs' | 'time' | 'profile'>, effort?: CharacterEffort): void {
     const { rig, body } = sim;
-    if (this.lastTime !== undefined && sim.time < this.lastTime) this.guides.clear();
+    if (this.lastTime !== undefined && sim.time < this.lastTime) {
+      this.guides.clear();
+      this.bendGuides.clear();
+    }
     const dt = this.lastTime === undefined ? 0 : clamp(sim.time - this.lastTime, 0, .10);
     this.lastTime = sim.time;
     const bodyFrame = frame(sim.pose, body);
@@ -159,13 +215,14 @@ export class CharacterRig {
     const bodyMatrix = new Matrix4().makeBasis(x.clone().multiplyScalar(body.shoulderWidthCm / 36.6),
       y.clone().multiplyScalar(pelvis.distanceTo(chest) / this.restTorsoLength), z.clone().multiplyScalar(bodyScale * (1 + inhale)));
     bodyMatrix.setPosition(pelvis.clone().sub(this.pelvis.clone().applyMatrix4(bodyMatrix)));
-    const ribTurn = sim.pose.torsoTurn ?? 0;
     const hipRight = point(bodyFrame.hipRight).negate();
+    const hipWidth = body.hipWidthCm / (100 * this.restHipWidth);
     const torsoMatrix = (fraction: number): Matrix4 => {
-      if (!ribTurn || fraction >= 1) return bodyMatrix;
+      if (fraction >= 1) return bodyMatrix;
       const right = projectedGuide(hipRight.clone().lerp(x, clamp(fraction, 0, 1)), y, x);
       const front = new Vector3().crossVectors(right, y);
-      const matrix = new Matrix4().makeBasis(right.multiplyScalar(body.shoulderWidthCm / 36.6),
+      const width = hipWidth + (body.shoulderWidthCm / 36.6 - hipWidth) * clamp(fraction * 2.4, 0, 1);
+      const matrix = new Matrix4().makeBasis(right.multiplyScalar(width),
         y.clone().multiplyScalar(pelvis.distanceTo(chest) / this.restTorsoLength), front.multiplyScalar(bodyScale * (1 + inhale)));
       return matrix.setPosition(pelvis.clone().sub(this.pelvis.clone().applyMatrix4(matrix)));
     };
@@ -197,11 +254,15 @@ export class CharacterRig {
       const root = point(solution.root), joint = point(solution.joint), wrist = point(solution.wrist), end = point(solution.end);
       const upper = joint.clone().sub(root), lower = wrist.clone().sub(joint);
       const bend = new Vector3().crossVectors(upper, lower);
-      if (bend.lengthSq() < distanceFloor ** 2) {
-        if (arm) bend.copy(z);
-        else bend.crossVectors(point(chainFor(body, sim.abilities, sim.pose, limb, bodyFrame).bend), upper);
-      }
-      bend.normalize();
+      const hingeAxis = wrist.clone().sub(root).normalize();
+      const hingeGuide = this.bendGuides.get(limb);
+      const retained = hingeGuide?.dorsal.clone().applyQuaternion(new Quaternion().setFromUnitVectors(hingeGuide.axis, hingeAxis));
+      const reference = arm ? z : new Vector3().crossVectors(point(chainFor(body, sim.abilities, sim.pose, limb, bodyFrame).bend), upper);
+      const bent = bend.length() / Math.max(distanceFloor, upper.length() * lower.length());
+      const base = projectedGuide(retained ?? reference, hingeAxis, x);
+      bend.copy(bent < .13 ? rollToward(base, projectedGuide(bend, hingeAxis, base), hingeAxis,
+        rad(24), clamp((bent - .015) / .115, 0, 1)) : bend.normalize());
+      this.bendGuides.set(limb, { axis: hingeAxis, dorsal: bend.clone() });
       const terminal = end.clone().sub(wrist);
       // The knee and shin face into the flexion plane. Its normal points out to the side.
       const shiver = arm && effort ? Math.sin(effort.now * .055 + (limb === 'leftHand' ? 0 : 1.9)) * effort.feedback.tremor[limb] * effort.gain * .085 : 0;
@@ -229,6 +290,18 @@ export class CharacterRig {
       const matrix = this.transforms.get(binding.terminal.name)!;
       this.endpoints.set(limb, binding.terminal.marker.clone().applyMatrix4(matrix));
       if (binding.palm) this.palms.set(limb, binding.palm.clone().applyMatrix4(matrix));
+    }
+    for (const [i, id] of legs.entries()) {
+      const name = this.chains.get(id)!.upper.name;
+      const at = this.position(name);
+      const pelvisSkin = this.transforms.get('Hips')!, thighSkin = this.transforms.get(name)!;
+      const p = new Vector3(), q = new Quaternion(), scale = new Vector3();
+      const otherQ = new Quaternion(), otherScale = new Vector3();
+      pelvisSkin.decompose(p, q, scale);
+      thighSkin.decompose(p, otherQ, otherScale);
+      const blend = this.hipBlend[i].matrixWorld.compose(new Vector3(), q.slerp(otherQ, .5), scale.lerp(otherScale, .5));
+      const anchor = at.clone().applyMatrix4(pelvisSkin).lerp(point(rig.limbs[id].root), .5);
+      blend.setPosition(anchor.sub(at.applyMatrix4(blend)));
     }
     for (const bone of this.bones) {
       const parent = bone.parent?.name ?? '';

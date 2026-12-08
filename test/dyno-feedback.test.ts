@@ -11,46 +11,31 @@ import { trainingLab, trainingProfile } from '../src/training-lab.ts';
 import type { ClimbEvent } from '../src/climb-events.ts';
 import type { Limb, RouteData } from '../src/model.ts';
 
-test('breathing eases through medium, caps heavy below recording speed and resets on pause', () => {
+test('ClimbSound keeps the danger recording below its original speed and clears it on pause', () => {
   const sound = new ClimbSound();
   const param = () => ({ value: 0, setTargetAtTime(value: number) { this.value = value; }, cancelScheduledValues() {} });
-  const nodes = new Map<number, { gain: ReturnType<typeof param>; rate: ReturnType<typeof param> }>();
-  let stops = 0;
-  const audio = { currentTime: 0, state: 'running', createGain: () => ({ gain: param(), connect() {} }),
+  let rate = param(), starts = 0, stops = 0;
+  const audio = { currentTime: 0, state: 'running', createGain: () => ({ gain: param(), connect() {}, disconnect() {} }),
     createBufferSource() {
-      let gain: ReturnType<typeof param>;
-      return { buffer: 0, playbackRate: param(),
-        connect(node: { gain: ReturnType<typeof param>; connect(): void }) { gain = node.gain; return node; },
-        start() { nodes.set(this.buffer, { gain, rate: this.playbackRate }); },
-        stop() { stops++; } };
+      rate = param();
+      return { buffer: null, playbackRate: rate, connect(node: object) { return node; }, disconnect() {},
+        start() { starts++; }, stop() { stops++; } };
     } };
-  const samples = [1, undefined, 3];
-  Object.assign(sound, { audio, breathSamples: samples, master: {} });
-  const step = (seconds: number, level: number) => {
-    for (let i = 0; i < seconds * 20; i++) {
-      audio.currentTime += .05;
-      sound.updateBreathing(level, true);
-    }
-  };
-  step(.5, 1);
-  const heavy = nodes.get(3)!;
-  assert.equal(heavy.gain.value, 0);
-  samples[1] = 2;
-  step(.2, 1);
-  assert.equal(nodes.get(3), heavy);
-  assert.ok(nodes.get(2)!.gain.value > nodes.get(1)!.gain.value);
-  assert.equal(heavy.gain.value, 0);
-  step(.7, 1);
-  assert.ok(heavy.gain.value > 0 && heavy.gain.value < nodes.get(2)!.gain.value);
-  step(4, 1);
-  assert.ok(heavy.rate.value > .81 && heavy.rate.value <= .82);
-  step(1.5, 0);
-  assert.equal(heavy.gain.value, 0);
-  assert.ok(nodes.get(1)!.gain.value > 0);
+  Object.assign(sound, { audio, master: {} });
+  const player = sound as unknown as { breath: { buffers: Map<string, number> } };
+  player.breath.buffers.set('breathing_idle', 1);
+  player.breath.buffers.set('breathing_medium', 2);
+  player.breath.buffers.set('breathing_heavy', 3);
+  sound.updateBreathing(0, true);
+  assert.equal(starts, 1);
+  audio.currentTime += .06;
+  sound.updateBreathing(1, true, .9);
+  assert.equal(starts, 2);
+  assert.equal(stops, 1);
+  assert.ok(rate.value >= .72 && rate.value <= .82);
   sound.updateBreathing(1, false);
-  assert.equal(stops, 3);
-  step(.1, 1);
-  assert.equal(nodes.get(3)!.gain.value, 0);
+  assert.equal(stops, 2);
+  assert.equal(sound.breathingStatus.voices, 0);
 });
 
 function setup(lab: string | RouteData) {

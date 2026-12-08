@@ -109,7 +109,6 @@ let portraitBlocked = false;
 const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !settingsPanel.open && !pauseMenu.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
 const poseToggle = get<HTMLButtonElement>('pose-toggle');
-const poseSubjectButton = get<HTMLButtonElement>('pose-subject');
 const poseLabel = get('pose-subject-label');
 const poseLimit = get('pose-limit');
 const poseStatus = get('pose-status');
@@ -143,16 +142,13 @@ const input = new InputController(sim, renderer, { stick, canvas, buttons: limbB
   changed: () => { previewDirty = true; },
 });
 poseToggle.addEventListener('click', () => input.togglePose());
-poseSubjectButton.addEventListener('click', () => input.togglePostureSubject());
 function reflectPosture() {
   const active = input.poseMode;
-  const subject = input.postureSubject;
-  const body = subject === 'body';
+  const subject = input.selected;
   const report = sim.manualPosture && sim.manualPostureReport?.input.subject === subject ? sim.manualPostureReport : null;
   if (poseToggle.getAttribute('aria-pressed') !== String(active)) poseToggle.setAttribute('aria-pressed', String(active));
-  if (poseSubjectButton.getAttribute('aria-pressed') !== String(body)) poseSubjectButton.setAttribute('aria-pressed', String(body));
-  poseSubjectButton.hidden = poseStatus.hidden = !active;
-  text(poseLabel, body ? '骨盆 · 躯干' : LIMB_LABELS[subject] + (isHand(subject) ? ' · 肩肘' : ' · 髋膝'));
+  poseStatus.hidden = !active;
+  text(poseLabel, LIMB_LABELS[subject] + (isHand(subject) ? ' · 肩肘' : ' · 髋膝'));
   const reason = report?.result?.reason;
   const limit = report?.outcome === 'busy' ? '摆荡中可调整自由肢体'
     : reason === 'hold-obstacle' || reason === 'wall-clearance' ? '空间受限'
@@ -189,7 +185,7 @@ const topPanel = get('top-control');
 const topBar = get<HTMLProgressElement>('top-progress');
 const sessionTitle = get('session-title');
 const sessionSummary = get('overview-summary');
-const refreshPoseDebug = mountPoseDebug(sim, () => ({ enabled: input.poseMode, subject: input.postureSubject }));
+const refreshPoseDebug = mountPoseDebug(sim, () => ({ enabled: input.poseMode, subject: input.selected }));
 const refreshAssistDebug = mountAssistDebug(sim, input, () => renderer.transparentParts, () => sound.latest,
   (limb) => renderer.contactMarkers(sim.rig, limb));
 const refreshSupportDebug = mountSupportDebug(sim);
@@ -932,7 +928,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
       `摆角 ${deg(swing?.angle ?? 0).toFixed(1)}° · 抓前/后角速度 ${capture?.angularBefore.toFixed(2) ?? '—'} / ${capture?.angularAfter.toFixed(2) ?? '—'} · 当前 ${sim.angularVelocity.toFixed(2)} / 侧转 ${swing?.yawSpeed.toFixed(2) ?? '—'} rad/s`,
       `支撑 ${swing?.supports.map((id) => LIMB_LABELS[id]).join('、') || '—'} · 自然悬挂 ${swing?.relaxing ? '执行中' : '—'} · 累计负荷目标变化 ${swing?.loadDelta?.toFixed(3) ?? '—'}`,
       `MATCH ${match?.pending ? '已缓存' : match?.available ? '可用' : '关闭'} · 剩余 ${(match?.remaining ?? 0).toFixed(2)} s · 候选 ${coords(match?.candidate)} m · ${match?.reason || '—'}`,
-      `核心 ${pct(strain.core)} · 暗角 ${pct(strain.vignette)} · 呼吸 ${sound.breathingEnabled && !sound.muted ? strain.breathing : '关闭'}`,
+      `核心 ${pct(strain.core)} · 暗角 ${pct(strain.vignette)} · 呼吸 ${sound.breathingStatus.state} / ${sound.breathingStatus.file ?? '—'} ×${sound.breathingStatus.voices}`,
+      `呼吸切换 ${sound.breathingStatus.reason} · 请求 ${pct(sound.breathingStatus.request?.level ?? 0)} / 危险 ${pct(sound.breathingStatus.request?.danger ?? 0)} · 停 ${sound.breathingStatus.stop?.toFixed(2) ?? '—'}s / 启 ${sound.breathingStatus.start?.toFixed(2) ?? '—'}s`,
     ].join('\n'));
     refreshAssistDebug(aim);
     refreshHoldOccupancy();
@@ -951,7 +948,7 @@ function suspendTiming(): void {
   clock.clear();
   input.clearGestures();
   matchTouch = null;
-  sound.updateBreathing(0, false);
+  sound.stopBreathing();
   matchButton.hidden = true;
   preview = null;
   previewDirty = true;
@@ -959,6 +956,8 @@ function suspendTiming(): void {
   updateInterface(preview, fps);
 }
 document.addEventListener('visibilitychange', suspendTiming);
+window.addEventListener('blur', suspendTiming);
+window.addEventListener('pagehide', suspendTiming);
 let restorePauseMenu = false;
 new ViewportManager(game, get('rotate-prompt'), (blocked) => {
   portraitBlocked = blocked;
@@ -992,7 +991,7 @@ function frame(now: number): void {
   const playing = gameplayAllowed() && sim.canOperate && sim.phase !== 'Ground' && sim.bodyState !== 'Landed';
   reflectMatch(now);
   strain.step(sim, elapsed, playing || dialog.open && sim.phase === 'Climbing');
-  if (strain.takeRecovery() && playing) sim.events.emit({ type: 'recovery', point: sim.rig.centerOfMass });
+  const recoveredBreath = strain.takeRecovery() && playing;
   const visual = settings.visual.valueAsNumber / 100;
   const darkness = settings.vignette.valueAsNumber / 100;
   vignette.hidden = (!playing && strain.vignette < .01) || darkness === 0;
@@ -1003,7 +1002,7 @@ function frame(now: number): void {
   renderer.feedbackVisual = visual;
   previewTime += elapsed;
   uiTime += elapsed;
-  if (uiTime > .055) sound.updateBreathing(strain.breath, playing);
+  if (uiTime > .055 || recoveredBreath) sound.updateBreathing(strain.breath, playing && sim.phase === 'Climbing' && document.hasFocus(), strain.breathDanger, recoveredBreath);
   if (!input.activeLimb) preview = null;
   else if (!input.charging || previewDirty || previewTime > 0.036) {
     preview = input.preview(now);
@@ -1015,7 +1014,7 @@ function frame(now: number): void {
   const showStage = gameplay.state !== 'RouteSelection' && gameplay.state !== 'Result';
   if (showStage && !canvas.hidden) {
     renderer.track(sim, elapsed, false, input.selectedTarget, preview);
-    renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget, input.poseMode ? input.postureSubject : undefined);
+    renderer.draw(sim, input.selected, preview, view, overviewMode, input.selectedTarget, input.poseMode ? input.selected : undefined);
   }
   else if (overviewMode && !portraitBlocked && !dialog.open) routePreview?.render();
   hud.input(input, now);

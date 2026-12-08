@@ -16,6 +16,7 @@ import { performanceRating } from './growth.ts';
 export const SUPPORT = {
   hardLimit: STABILITY.hardLimit, vectors: { residualForce: .20, residualMoment: .29 }, iterations: 74, capacityPenalty: .16,
   stableRatio: 1.06,
+  standing: { minimumLift: .72, minimumPressure: .005, forceResidual: .24, momentResidual: .34, belowContact: .045 },
   coreLever: .34, coreClearance: .12, coreFree: .27, balanceAcceleration: .56,
   launchContact: { acting: .44, leverage: .42, lateral: .52 }, impactOverload: 1.18, impactReject: 1.93,
   impactGripAllowance: 4.2, impactMuscleAllowance: 3.9, catchResidual: .91,
@@ -227,19 +228,20 @@ export function evaluateSupportReserve(frame: Pick<Frame, 'rig' | 'body' | 'prof
 
 export function independentFootSupport(load: SupportSnapshot, contacts: readonly Support[], center: Vec3) {
   if (!contacts.length || contacts.some(({ limb }) => isHand(limb))) return null;
-  // Hooks and other authored retention techniques have their own support contract.
-  const compressive = contacts.every(({ limb }) => ['pressure', 'friction'].includes(load.limbs[limb].cone?.mode ?? ''));
   const upward = unit(scale(load.gravity, -1));
   const weight = Math.max(1, length(load.gravity));
   const lift = contacts.reduce((sum, { limb }) => sum + dot(load.forces[limb], upward), 0) / weight;
-  const opposing = contacts.map(({ limb }) => load.limbs[limb].cone!.wall).find((normal) =>
-    dot(upward, normal) < -1e-6 && contacts.every(({ limb }) =>
-      load.limbs[limb].cone!.rays.every((ray) => dot(ray, normal) >= -1e-6)));
-  const belowFeet = contacts.every(({ contact }) => dot(sub(center, contact.point), upward) < -.045);
-  const cannotBalance = load.normalizedForce > .24 || load.normalizedMoment > .34;
-  const feasible = !compressive || !(lift < .72 && (belowFeet || !!opposing) || cannotBalance && (belowFeet || !!opposing)
-    || !!opposing && -dot(upward, opposing) > SUPPORT.vectors.residualForce);
-  return { feasible, lift, force: load.normalizedForce, moment: load.normalizedMoment,
+  const cones = contacts.flatMap(({ limb }) => load.limbs[limb].cone ?? []);
+  const opposing = cones.flatMap(({ normal, wall, surface }) => [normal, wall, surface]).find((axis) =>
+    -dot(upward, axis) > SUPPORT.vectors.residualForce && cones.every(({ rays }) => rays.every((ray) => dot(ray, axis) >= -1e-6)));
+  const limits = SUPPORT.standing;
+  const belowFeet = contacts.every(({ contact }) => dot(sub(center, contact.point), upward) < -limits.belowContact);
+  const pressure = contacts.reduce((sum, { limb }) => sum + load.limbs[limb].pressure, 0) / weight;
+  const compressiveSupport = !opposing && pressure > limits.minimumPressure;
+  const feasible = compressiveSupport && lift >= limits.minimumLift && load.normalizedForce <= limits.forceResidual
+    && load.normalizedMoment <= (belowFeet ? SUPPORT.vectors.residualMoment : limits.momentResidual);
+  return { feasible, lift, pressure, hasStandingPressure: compressiveSupport && !belowFeet,
+    force: load.normalizedForce, moment: load.normalizedMoment,
     reason: feasible ? '' : opposing ? '压缩脚点无法提供所需的朝墙合力' : '剩余脚点无法抵消重力或力矩' };
 }
 

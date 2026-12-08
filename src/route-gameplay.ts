@@ -120,9 +120,9 @@ export class RouteGameplay {
   private observe(): void {
     const sim = this.sim;
     this.attempt?.observe(LIMBS.flatMap((limb) => {
-      const { contact, phase, stamina } = sim.limbs[limb];
+      const { contact, phase } = sim.limbs[limb];
       const chain = sim.rig.limbs[limb];
-      return contact && !contact.auxiliary && phase === 'Attached' && stamina > 0 && contact.quality > 0 && chain.valid
+      return contact && !contact.auxiliary && phase === 'Attached' && contact.quality > 0 && chain.valid
         && distance(contact.point, chain.end) <= POSE_STAGE.contactTolerance ? [{ limb, holdId: contact.hold.id }] : [];
     }));
   }

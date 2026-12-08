@@ -7,7 +7,6 @@ export const STRAIN_FEEDBACK = {
   coreLight: .60, coreMedium: .80, coreHeavy: 1.00, coreMax: 1.36,
   attack: .16, recovery: .46, maxVignette: .75,
 };
-export const BREATH_FILES = ['breathing_idle', 'breathing_medium', 'breathing_heavy'] as const;
 
 const ramp = (value: number, low: number, high: number) => clamp01((Number.isFinite(value) ? value - low : 0) / Math.max(.001, high - low));
 
@@ -17,6 +16,7 @@ export class StrainFeedback {
   tension = 0;
   vignette = 0;
   breath = 0;
+  breathDanger = 0;
   tremor = limbMap(() => 0);
   torso = 0;
   private tense = false;
@@ -24,7 +24,7 @@ export class StrainFeedback {
   get breathing() { return this.breath > .72 ? '喘息' : this.breath > .32 ? '持续发力' : this.breath > .07 ? '平稳' : '休息'; }
 
   reset(): void {
-    this.core = this.fatigue = this.tension = this.vignette = this.breath = this.torso = 0;
+    this.core = this.fatigue = this.tension = this.vignette = this.breath = this.breathDanger = this.torso = 0;
     this.tremor = limbMap(() => 0);
     this.tense = this.recovered = false;
   }
@@ -54,6 +54,8 @@ export class StrainFeedback {
       : core < C.coreHeavy ? mix(.24, .58, ramp(core, C.coreMedium, C.coreHeavy))
       : mix(.58, 1, ramp(core, C.coreHeavy, C.coreMax));
     const peak = Math.max(0, ...LIMBS.map((id) => Math.max(support?.limbs[id].muscleRatio ?? 0, support?.limbs[id].gripRatio ?? 0)));
+    this.breathDanger = Math.max(ramp(active ? sim.unstable : 0, STABILITY.response, STABILITY.max),
+      ...held.map((id) => ramp(sim.limbs[id].instability, STABILITY.response, STABILITY.max)));
     this.core = core;
     this.fatigue = fatigue;
     this.tension = tension;

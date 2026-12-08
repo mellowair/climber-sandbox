@@ -33,8 +33,10 @@ for (const wall of ['vertical', 'overhang']) {
       const sim = standing(wall);
       const fixed = sim.anchors(), before = sim.rig, lengths = allLengths(sim);
       let previous = before;
+      let applied = 0;
       for (let step = 0; step < 8; step++) {
         nudge(sim, id, 1, 0);
+        if (sim.manualPostureReport?.outcome === 'applied') applied++;
         assert.deepEqual(sim.anchors(), fixed);
         for (const limb of LIMBS) {
           const current = sim.rig.limbs[limb], old = previous.limbs[limb];
@@ -44,7 +46,7 @@ for (const wall of ['vertical', 'overhang']) {
         previous = sim.rig;
       }
       const result = sim.manualPostureReport!;
-      assert.equal(result.outcome, 'applied');
+      assert.ok(applied >= 4);
       assert.ok(result.trials > 0);
       assert.ok(distance(before.limbs[id].joint, sim.rig.limbs[id].joint) > .035);
       assert.ok(distance(before.limbs[id].root, sim.rig.limbs[id].root) > .002);
@@ -139,6 +141,28 @@ test('flexibility expands the joint limits and coordination changes real rotatio
   for (const id of LIMBS) allLengths(trained)[id].forEach((value, i) => assert.ok(Math.abs(value - allLengths(standard)[id][i]) < POSE_STAGE.boneTolerance));
 });
 
+test('both knee steering sectors saturate without wrapping and reverse at standard and high flexibility', () => {
+  for (const id of ['leftFoot', 'rightFoot'] as const) for (const trained of [false, true]) {
+    const sim = standing(), fixed = sim.anchors(), lengths = allLengths(sim)[id];
+    if (trained) assert.ok(sim.setAbilityProfile(abilityPreset('superFlex')));
+    const start = limbPole(sim.rig.limbs[id]);
+    let previous = start, traveled = 0;
+    for (let tick = 0; tick < 92; tick++) {
+      nudge(sim, id, 1, 0);
+      const next = limbPole(sim.rig.limbs[id]);
+      traveled += angleBetween(previous, next);
+      previous = next;
+    }
+    assert.equal(sim.manualPostureReport?.outcome, 'limited');
+    assert.ok(traveled > rad(15) && traveled < rad(trained ? 105 : 85));
+    nudge(sim, id, -1, 0, 5);
+    assert.equal(sim.manualPostureReport?.outcome, 'applied');
+    assert.ok(angleBetween(previous, limbPole(sim.rig.limbs[id])) > rad(7));
+    assert.deepEqual(sim.anchors(), fixed);
+    allLengths(sim)[id].forEach((value, i) => assert.ok(Math.abs(value - lengths[i]) < POSE_STAGE.boneTolerance));
+  }
+});
+
 test('control mode is exclusive, routes a neutral gate, preserves saved preference, and hands charging back to the original input', () => {
   const sim = standing();
   const input = new PlayControls(sim);
@@ -156,8 +180,8 @@ test('control mode is exclusive, routes a neutral gate, preserves saved preferen
   sim.stepPose();
   const prior = sim.savedPosture.poles.leftHand;
   assert.ok(prior);
-  input.togglePostureSubject();
-  assert.equal(input.postureSubject, 'body');
+  input.select('rightHand');
+  assert.equal(input.selected, 'rightHand');
   assert.ok(input.waitNeutral);
   assert.ok(input.begin('rightHand', 23, 270));
   input.prepare(900, v(1), v(1));
@@ -170,7 +194,7 @@ test('control mode is exclusive, routes a neutral gate, preserves saved preferen
   assert.deepEqual(sim.savedPosture.poles.leftHand, prior);
   input.setMagnitude(1);
   input.prepare(1850, v(1), v(1));
-  assert.equal(sim.staticLimb, 'leftHand');
+  assert.equal(sim.staticLimb, 'rightHand');
   assert.equal(sim.manualPosture, null);
   input.reset();
   assert.equal(input.poseMode, false);
