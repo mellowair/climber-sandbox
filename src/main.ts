@@ -17,7 +17,7 @@ import { FullscreenManager } from './fullscreen-manager.ts';
 import { ViewportManager } from './viewport-manager.ts';
 import { protectGameGestures } from './game-gestures.ts';
 import { mountAppInstallation, standaloneApp } from './install-app.ts';
-import { deg, rad, v } from './math.ts';
+import { deg, length, rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, LIMBS, limbMap } from './model.ts';
 import type { Limb, LimbPhase } from './model.ts';
@@ -25,6 +25,7 @@ import { abilityPreset, ABILITY_PRESETS, BODY_ABILITIES, BODY_GROWTH, readAbilit
 import type { AbilityProfile } from './support-profile.ts';
 import type { GrowthAttribute } from './growth.ts';
 import { mountSupportDebug } from './support-debug.ts';
+import { currentSupports, describeSupportReserve } from './support-loads.ts';
 import { failureHint } from './action-failure.ts';
 import { Renderer } from './renderer.ts';
 import type { Overlays } from './renderer.ts';
@@ -108,25 +109,52 @@ let overviewMode = false;
 let portraitBlocked = false;
 const gameplayAllowed = () => gameplay.canInput && !portraitBlocked && !dialog.open && !settingsPanel.open && !pauseMenu.open && !sim.paused;
 const matchButton = get<HTMLButtonElement>('air-match');
+const matchSeed = query.get('dev') === '1' && /^\d{1,10}$/.test(query.get('matchSeed') ?? '') ? Number(query.get('matchSeed')) : undefined;
 const poseToggle = get<HTMLButtonElement>('pose-toggle');
 const poseLabel = get('pose-subject-label');
 const poseLimit = get('pose-limit');
 const poseStatus = get('pose-status');
-const hud = new GameplayHUD(limbButtons, { stick, dyno: get('dyno-ready'), charge: get('charge-readout'), match: matchButton, matchLabel: get('match-label') });
-const reflectMatch = (now = performance.now()) => hud.match(sim.dynamic?.matchStatus, gameplayAllowed() && sim.canOperate, now);
+const hud = new GameplayHUD(limbButtons, { stick, dyno: get('dyno-ready'), charge: get('charge-readout'), match: matchButton,
+  matchLayer: get('match-layer'), matchCue: get('match-cue'), stamina: get('overall-stamina'), matchSeed,
+  matchExclusions: () => {
+    const controls = [stick, ...limbButtons, poseToggle, get('play-pause'), get('play-retry'), get('settings-open'),
+      get('debug-open'), get('top-control'), stabilityOverlay, get('play-route-name').closest('.hud-stats')!];
+    const exclude = controls.filter((node) => node.getClientRects().length).map((node) => node.getBoundingClientRect());
+    const body = [sim.rig.pelvis, sim.rig.head, sim.rig.chest, ...LIMBS.map((id) => sim.rig.limbs[id].end)].map((p) => renderer.clientPoint(p));
+    if (body.length) {
+      const x = body.map((p) => p.x), y = body.map((p) => p.y);
+      exclude.push(new DOMRect(Math.min(...x) - 12, Math.min(...y) - 12, Math.max(...x) - Math.min(...x) + 24,
+        Math.max(...y) - Math.min(...y) + 24));
+    }
+    const target = sim.dynamic?.goal ?? sim.dynamic?.matchStatus.candidate;
+    if (target) {
+      const p = renderer.clientPoint(target);
+      exclude.push(new DOMRect(p.x - 30, p.y - 30, 60, 60));
+    }
+    return exclude;
+  },
+});
+const reflectMatch = (now = performance.now()) => {
+  const status = sim.dynamic?.matchStatus;
+  hud.match(status, gameplayAllowed() && sim.canOperate, now);
+  if (status?.available && !matchButton.hidden && hud.placedMatch) {
+    sim.dynamic!.recordMatchScreen(status.id, hud.placedMatch, matchSeed);
+  }
+};
 const useMatch = () => { if (gameplayAllowed() && sim.dynamic?.queueMatch()) reflectMatch(); };
 matchButton.addEventListener('click', useMatch);
-let matchTouch: number | null = null;
+let matchTouch: { pointer: number; match?: number } | null = null;
 matchButton.addEventListener('pointerdown', (event) => {
-  if (event.pointerType === 'touch' && matchTouch === null) matchTouch = event.pointerId;
+  if (event.pointerType === 'touch' && matchTouch === null) matchTouch = { pointer: event.pointerId, match: sim.dynamic?.matchStatus.id };
 });
 matchButton.addEventListener('pointerup', (event) => {
-  if (matchTouch !== event.pointerId) return;
+  if (matchTouch?.pointer !== event.pointerId) return;
+  const current = matchTouch.match === sim.dynamic?.matchStatus.id;
   matchTouch = null;
-  if (matchButton.contains(document.elementFromPoint(event.clientX, event.clientY))) useMatch();
+  if (current && matchButton.contains(document.elementFromPoint(event.clientX, event.clientY))) useMatch();
 });
 for (const type of ['pointercancel', 'lostpointercapture'] as const) {
-  matchButton.addEventListener(type, (event) => { if (matchTouch === event.pointerId) matchTouch = null; });
+  matchButton.addEventListener(type, (event) => { if (matchTouch?.pointer === event.pointerId) matchTouch = null; });
 }
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !dialog.open) sim.dynamic?.cancelMatch();
@@ -197,7 +225,8 @@ const reachLevels = get('reach-levels');
 get('reach-export').addEventListener('click', () => {
   const data = reachSnapshot(sim, input.selected, input.selectedTarget, input.heading, input.direction, renderer.view);
   const visualByLimb = limbMap((limb) => renderer.contactMarkers(sim.rig, limb));
-  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, visual: visualByLimb[input.selected], visualByLimb }, null, 2)], { type: 'application/json' }));
+  const dyno = { reading: sim.dynamic?.diagnostic, previous: sim.dynamic?.previousDynos, gesture: input.lastGesture, matchSeed };
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, dyno, visual: visualByLimb[input.selected], visualByLimb }, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = `climber-${data.route}-reach-${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -669,7 +698,7 @@ get('camera-defaults').addEventListener('click', () => {
   });
   previewDirty = true;
 });
-text(get('action-reference'), `动态蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。直接移动使用摇杆，手部未满为静态，满蓄后松手才爆发。脚部蓄力保持静态。改动墙段角度从起步重置本次测试。`);
+text(get('action-reference'), `蓄力分界 ${pct(CHARGE_ACTIONS.precision)} / ${pct(CHARGE_ACTIONS.normal)} / ${pct(CHARGE_ACTIONS.wide)}。手键长按松手发力，向上划触发 Dyno。脚部蓄力保持静态。改动墙段角度从起步重置本次测试。`);
 text(get('load-reference'), `参考重力 ${LOAD.baseGravity} U / ${LOAD.baseWeight} kg。墙上体力随综合负荷更新，地面休息以真实时间计算。`);
 
 const abilityField = (parent: HTMLElement, name: string, attribute: GrowthAttribute, limb?: Limb) =>
@@ -821,7 +850,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   releaseAll.disabled = changing || !LIMBS.some((id) => sim.limbs[id].contact);
   stick.setAttribute('aria-disabled', String(!ready));
   text(gestureHint, input.waitNeutral ? '摇杆回中后再移动' : input.pendingLimb ? `${LIMB_LABELS[input.pendingLimb]}已缓冲`
-    : input.dynamicReady ? '松手爆发' : input.charging ? aim?.cooperation ? '松手协同发力' : '松手移动' : '点选肢体后推摇杆');
+    : input.dynamicReady ? '上划爆发 · 松手发力' : input.charging ? aim?.cooperation ? '松手协同发力' : '松手移动' : '点选肢体后推摇杆');
   depth.disabled = changing;
   autoDepth.disabled = sim.manualDepth === null;
   poseButtons.forEach((button) => { button.disabled = changing; });
@@ -831,7 +860,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
   text(holdValue, aim?.obstacle?.holdId ?? input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
   const action = sim.actionState;
-  const modeLabel = input.charging ? (input.dynamicReady ? '爆发就绪' : aim?.cooperation ? '协同发力' : '静态蓄力')
+  const modeLabel = input.charging ? (input.dynamicReady ? '可上划爆发' : aim?.cooperation ? '协同发力' : '静态蓄力')
     : action === 'ChargedStaticExecuting' && sim.reachLevels?.cooperation ? '协同发力' : actionNames[action];
   game.dataset.chargeState = input.dynamicReady ? 'DynamicReady' : input.charging ? 'Charging' : 'Idle';
   text(statusValue, overviewMode ? '预览' : aim?.obstacle ? '路径受阻' : modeLabel);
@@ -881,15 +910,32 @@ function updateInterface(aim: Preview | null, fps: number): void {
     text(panel.phase, state.contact ? state.contact.hold.id + (state.phase === 'Adjusting' ? ' · 微调' : '') : meterHeading[state.phase]);
     hud.energy(id, state);
   }
+  hud.teamEnergy(sim.limbs);
   stabilityOverlay.hidden = !devMode || !drawStability.checked || overviewMode;
-  if (!stabilityOverlay.hidden) text(stabilityOverlay,
-    `接触 ${count} · 核心 ${pct(sim.support?.core.ratio ?? 0)} · ` + LIMBS.map((id) =>
-      `${LIMB_LABELS[id]} ${sim.limbs[id].contact?.hold.id ?? '自由'} / 失稳 ${Math.round(sim.limbs[id].instability)}`).join(' · '));
+  if (!stabilityOverlay.hidden) {
+    const contacts = currentSupports(sim.limbs);
+    const moving = ['Airborne', 'Falling', 'DynamicExecuting', 'Swinging'].includes(sim.bodyState);
+    const reserve = !moving && sim.support && contacts.length ? describeSupportReserve(sim.support, contacts) : null;
+    const pins = contacts.map(({ limb, contact }) => `${LIMB_LABELS[limb]} ${contact.hold.id}`).join(' · ');
+    const state = sim.dynamic?.stage === 'Preparing' ? '爆发准备'
+      : sim.dynamic?.busy && !contacts.length ? '动态飞行'
+      : sim.dynamic?.swingStatus.capture && sim.bodyState === 'Unstable' ? '抓点冲击 / 失稳'
+      : sim.chargedResolution?.state === 'Returning' ? '回位' : movement[sim.bodyState];
+    const peak = sim.support ? Math.max(...contacts.map(({ limb }) => sim.support!.limbs[limb].ratio), 0) : 0;
+    const release = sim.lastSupportRelease;
+    text(stabilityOverlay, [
+      `${state} · ${pins || '无有效接触'}`,
+      `静态平衡 ${moving ? '动态阶段' : reserve?.staticEquilibriumFeasible ? '可行' : '不可用'} · 支撑余量 ${reserve?.supportReserve == null ? '—' : reserve.supportReserve.toFixed(0) + '%'}`,
+      `峰值负荷 ${pct(peak)} · 核心 ${pct(sim.support?.core.ratio ?? 0)} · 失稳 ${sim.unstable.toFixed(1)}`,
+      `速度 ${length(sim.velocity).toFixed(2)} m/s · 角速度 ${sim.angularVelocity.toFixed(2)} / ${(sim.dynamic?.swingYaw ?? 0).toFixed(2)} rad/s`,
+      release ? `最近脱落 ${LIMB_LABELS[release.limb]} · ${release.reason}` : sim.lastMotionFailure || '',
+    ].filter(Boolean).join('\n'));
+  }
   livePointers.hidden = !devMode || !drawPointers.checked || overviewMode;
   if (!livePointers.hidden || dialog.open) {
     const pointers = input.pointerState;
     const active = LIMBS.filter((id) => pointers.limbs[id] !== null).map((id) => `${LIMB_LABELS[id]} ${pointers.limbs[id]}`);
-    const state = `摇杆 ${pointers.stick ?? '—'} · 画布 ${pointers.canvas ?? '—'} · ${active.join(' / ') || '无肢体指针'} · ${input.dynamicReady ? '爆发就绪' : input.mode}`;
+    const state = `摇杆 ${pointers.stick ?? '—'} · 画布 ${pointers.canvas ?? '—'} · ${active.join(' / ') || '无肢体指针'} · ${input.dynamicReady ? '可上划爆发' : input.mode}`;
     text(livePointers, state);
     if (dialog.open) text(browserMetrics, `全屏 ${fullscreen.active ? '已进入' : fullscreen.supported ? '可用' : '不可用'} · ${standaloneApp() ? '主屏幕应用' : '浏览器页面'} · ${state}`);
   }
@@ -900,6 +946,8 @@ function updateInterface(aim: Preview | null, fps: number): void {
     const swing = sim.dynamic?.swingStatus;
     const match = sim.dynamic?.matchStatus;
     const capture = swing?.capture;
+    const dyno = sim.dynamic?.diagnostic;
+    const spot = hud.placedMatch;
     const coords = (p?: Vec3) => p ? [p.x, p.y, p.z].map((value) => value.toFixed(2)).join(', ') : '—';
     const reach = sim.reachDebug;
     const levels = sim.reachLevels;
@@ -924,10 +972,12 @@ function updateInterface(aim: Preview | null, fps: number): void {
       `${time.toFixed(2)} s · ${LIMB_LABELS[limb]} · ${stageNames[stage]} · ${data.target?.holdId ?? '—'} · ${reason}${data.tipError === undefined ? '' : ` · 锚点差 ${(data.tipError * 1000).toFixed(3)} mm`}`).join('\n'));
     text(dynoMetrics, [
       `重心速度 抓前 ${coords(capture?.before)} · 抓后 ${coords(capture?.after)} m/s · 末端 ${coords(capture?.endpointVelocity)} m/s`,
+      `实际蓄力 ${dyno?.trigger?.heldMs.toFixed(0) ?? '—'} ms / ${pct(dyno?.charge ?? 0)} · 上划 ${dyno?.trigger?.rise?.toFixed(0) ?? '—'} px · 冲量 ${coords(dyno?.impulse)} N·s · 腾空 ${dyno?.elapsedAir.toFixed(2) ?? '—'} s`,
       `抓点 ${coords(capture?.point)} m · 力臂 ${coords(capture?.lever)} m · 冲击 ${capture?.impact.toFixed(1) ?? '—'} / 缓冲能力 ${capture?.capacity.toFixed(1) ?? '—'} N`,
       `摆角 ${deg(swing?.angle ?? 0).toFixed(1)}° · 抓前/后角速度 ${capture?.angularBefore.toFixed(2) ?? '—'} / ${capture?.angularAfter.toFixed(2) ?? '—'} · 当前 ${sim.angularVelocity.toFixed(2)} / 侧转 ${swing?.yawSpeed.toFixed(2) ?? '—'} rad/s`,
       `支撑 ${swing?.supports.map((id) => LIMB_LABELS[id]).join('、') || '—'} · 自然悬挂 ${swing?.relaxing ? '执行中' : '—'} · 累计负荷目标变化 ${swing?.loadDelta?.toFixed(3) ?? '—'}`,
       `MATCH ${match?.pending ? '已缓存' : match?.available ? '可用' : '关闭'} · 剩余 ${(match?.remaining ?? 0).toFixed(2)} s · 候选 ${coords(match?.candidate)} m · ${match?.reason || '—'}`,
+      `并手区域 ${spot ? `${spot.x.toFixed(0)}, ${spot.y.toFixed(0)} px` : '—'} · 反应 ${match?.reaction?.toFixed(2) ?? '—'} s · 最大摆角 ${deg(dyno?.maximumSwing ?? 0).toFixed(1)}°`,
       `核心 ${pct(strain.core)} · 暗角 ${pct(strain.vignette)} · 呼吸 ${sound.breathingStatus.state} / ${sound.breathingStatus.file ?? '—'} ×${sound.breathingStatus.voices}`,
       `呼吸切换 ${sound.breathingStatus.reason} · 请求 ${pct(sound.breathingStatus.request?.level ?? 0)} / 危险 ${pct(sound.breathingStatus.request?.danger ?? 0)} · 停 ${sound.breathingStatus.stop?.toFixed(2) ?? '—'}s / 启 ${sound.breathingStatus.start?.toFixed(2) ?? '—'}s`,
     ].join('\n'));

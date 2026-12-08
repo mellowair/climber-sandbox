@@ -1,4 +1,4 @@
-import { POSE_STAGE } from './config.ts';
+import { ENERGY, POSE_STAGE } from './config.ts';
 import { distance } from './math.ts';
 import { LIMBS, limbMap } from './model.ts';
 import { routeRules } from './route-data.ts';
@@ -28,8 +28,8 @@ export class RouteGameplay {
     this.sim = sim;
     this.route = route;
     this.history = history;
-    sim.events.subscribe(({ type }) => {
-      if (type === 'burst') this.attempt?.dyno();
+    sim.events.subscribe(({ type, intensity }) => {
+      if (type === 'burst' && (intensity ?? 0) > ENERGY.action.motionThreshold) this.attempt?.dyno();
       if (type === 'fall') this.attempt?.fall();
     });
   }

@@ -12,7 +12,7 @@ const keys: Record<string, Vec2> = { ArrowUp: v(0, 1), ArrowDown: v(0, -1), Arro
 type Nodes = { stick: HTMLDivElement; canvas: HTMLCanvasElement; buttons: readonly HTMLButtonElement[] };
 type Hooks = { enabled: () => boolean; changed: () => void };
 type Source = string | number;
-type LimbPress = { limb: Limb; source: Source; node?: HTMLButtonElement };
+type LimbPress = { limb: Limb; source: Source; node?: HTMLButtonElement; start?: Vec2 };
 
 export class InputController {
   private readonly controls: PlayControls;
@@ -61,6 +61,7 @@ export class InputController {
   }
   get waitNeutral(): boolean { return this.controls.waitNeutral; }
   get lastSwap() { return this.controls.lastSwap; }
+  get lastGesture() { return this.controls.lastGesture; }
   get selectedTarget(): WorldTarget | null { return this.target; }
   get pointerState() {
     return { stick: this.aiming, canvas: this.dragging?.id ?? null,
@@ -194,9 +195,17 @@ export class InputController {
   private mountLimb(node: HTMLButtonElement): void {
     const limb = node.dataset.limb as Limb;
     node.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !this.beginLimb(limb, event.pointerId, node, event.timeStamp)) return;
+      if (event.button !== 0 || !this.beginLimb(limb, event.pointerId, node, event.timeStamp, v(event.clientX, event.clientY))) return;
       event.preventDefault();
       node.setPointerCapture(event.pointerId);
+    });
+    node.addEventListener('pointermove', (event) => {
+      const press = this.limbPress;
+      if (!press?.start || press.source !== event.pointerId || !this.hooks.enabled()) return;
+      const target = this.target && this.supportsTarget(limb, this.target) ? this.target : undefined;
+      const canvas = this.nodes.canvas;
+      this.controls.swipe(event.pointerId, event.timeStamp, press.start, v(event.clientX, event.clientY),
+        Math.min(canvas.clientWidth, canvas.clientHeight), this.aimDirection(limb), target);
     });
     node.addEventListener('pointerup', (event) => this.endLimb(event.pointerId, true, event.timeStamp));
     for (const name of ['pointercancel', 'lostpointercapture'] as const) node.addEventListener(name, (event) => {
@@ -212,10 +221,10 @@ export class InputController {
     if (this.target && !this.supportsTarget(limb, this.target)) this.clearTarget();
   }
 
-  private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement, now = performance.now()): boolean {
+  private beginLimb(limb: Limb, source: Source, node?: HTMLButtonElement, now = performance.now(), start?: Vec2): boolean {
     if (!this.hooks.enabled() || this.limbPress) return false;
     if (!this.controls.begin(limb, source, now)) return false;
-    this.limbPress = { limb, source, node };
+    this.limbPress = { limb, source, node, start };
     return true;
   }
 
@@ -268,6 +277,12 @@ export class InputController {
     if (event.code === 'Escape' && this.limbPress) {
       event.preventDefault();
       this.endLimb(this.limbPress.source, false, event.timeStamp);
+      return;
+    }
+    if (!event.repeat && (event.code === 'ShiftLeft' || event.code === 'ShiftRight') && typeof this.limbPress?.source === 'string') {
+      const { source, limb } = this.limbPress;
+      const target = this.target && this.supportsTarget(limb, this.target) ? this.target : undefined;
+      if (this.controls.launch(source, event.timeStamp, this.aimDirection(limb), target)) event.preventDefault();
       return;
     }
     const limb = /^[1-4]$/.test(event.key) ? LIMBS[Number(event.key) - 1]

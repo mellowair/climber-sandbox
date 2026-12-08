@@ -2,8 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ClimbSound } from '../src/climb-sound.ts';
 import { POSE_STAGE } from '../src/config.ts';
+import { captureProbes } from '../src/dynamic-plan.ts';
+import { predictMatch } from '../src/dynamic-match.ts';
+import { dynamicLab } from '../src/dynamic-lab.ts';
+import { overallStamina } from '../src/gameplay-hud.ts';
 import { panelContact } from '../src/holds.ts';
 import { distance, length, v } from '../src/math.ts';
+import { MATCH_DIAMETER, matchRandom, placeMatch } from '../src/match-layout.ts';
+import { limbMap } from '../src/model.ts';
 import { Simulation } from '../src/simulation.ts';
 import { STRAIN_FEEDBACK, StrainFeedback } from '../src/strain-feedback.ts';
 import { abilityPreset } from '../src/support-profile.ts';
@@ -58,6 +64,122 @@ function checkedStep(sim: Simulation) {
   assert.ok(Math.max(0, ...Object.values(report.contactErrors)) <= POSE_STAGE.contactTolerance);
 }
 
+test('vertical dyno records an impulse consistent with body mass and the launch velocity', () => {
+  const sample = (weightKg: number, charge: number, trained = false) => {
+    const sim = new Simulation(dynamicLab('reach')!);
+    assert.ok(sim.reset({ weightKg }, abilityPreset(trained ? 'power' : 'normal')));
+    const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
+    const point = panelContact(volume, volume.hold.position, 'rightHand')!.point;
+    assert.ok(sim.execute({ mode: 'DynamicMove', limb: 'rightHand', direction: v(0, 1), charge, force: charge, adjust: false,
+      target: { holdId: volume.id, point } }));
+    for (let i = 0; i < 8 && !sim.dynamic!.stats!.driveSeconds; i++) checkedStep(sim);
+    const reading = sim.dynamic!.diagnostic!;
+    assert.equal(volume.panel!.segment.angle, 0);
+    assert.ok(length(reading.impulse) > 0);
+    assert.ok(Math.abs(length(reading.impulse) - weightKg * length(reading.launch)) < 1e-6);
+    assert.ok(reading.supportBefore.some(({ limb }) => limb === 'leftFoot'));
+    return length(reading.launch);
+  };
+  const normal = sample(70, 1);
+  assert.ok(sample(60, 1) > normal && sample(90, 1) < normal);
+  assert.ok(sample(70, .65) < normal);
+  assert.ok(sample(70, 1, true) > normal);
+});
+
+test('an accepted endpoint sweep samples a contact interval missed by both outer endpoints', () => {
+  const probes = [...captureProbes(v(-.06), v(.06))];
+  assert.equal(probes[0].earlier, false);
+  assert.ok(Math.abs(probes[0].point.x) > .018);
+  assert.ok(Math.abs(probes[1].point.x) > .018);
+  assert.ok(probes.some(({ point, earlier }) => earlier && Math.abs(point.x) <= .018));
+  assert.equal(probes.length, 6);
+});
+
+test('steering a free leg in flight changes the foot and body orientation without adding linear impulse', () => {
+  const next = (steer: boolean) => {
+    const { sim, dynamic } = setup('dyno-match');
+    for (let i = 0; i < 24 && sim.posture.contacts.length; i++) checkedStep(sim);
+    assert.equal(sim.bodyState, 'Airborne');
+    assert.equal(sim.posture.contacts.length, 0);
+    if (steer) dynamic.aimAir('rightFoot', v(.65, .24));
+    checkedStep(sim);
+    return { velocity: dynamic.velocity, foot: sim.rig.limbs.rightFoot.end, turn: sim.pose.turn ?? 0 };
+  };
+  const passive = next(false), controlled = next(true);
+  assert.deepEqual(controlled.velocity, passive.velocity);
+  assert.ok(distance(controlled.foot, passive.foot) > .01);
+  assert.ok(controlled.turn > passive.turn);
+});
+
+test('a wide hold is no MATCH when the forecast cannot bring the second hand into reach', () => {
+  const { sim } = setup('dyno-match');
+  const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
+  const target = panelContact(volume, volume.hold.position, 'rightHand')!;
+  const prediction = predictMatch(sim, 'rightHand', 'leftHand', target, v(0, -6, 0), .20, false);
+  assert.equal(prediction.candidate, undefined);
+  assert.match(prediction.reason, /暂无可达/);
+});
+
+test('an unconfirmed marked goal is never replaced by a different hold during the sweep', () => {
+  const sim = new Simulation(dynamicLab('reach')!);
+  const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
+  const point = panelContact(volume, volume.hold.position, 'rightHand')!.point;
+  assert.ok(sim.execute({ mode: 'DynamicMove', limb: 'rightHand', direction: v(0, 1), force: 1, charge: 1, adjust: false,
+    target: { holdId: 'unreachable-mark', point } }));
+  for (let i = 0; i < 50 && sim.dynamic!.busy; i++) checkedStep(sim);
+  assert.notEqual(sim.limbs.rightHand.contact?.hold.id, 'D01');
+  assert.equal(sim.dynamic!.diagnostic?.primaryCatch, undefined);
+});
+
+test('MATCH layout is reproducible by seed and fits landscape safe areas, controls and target exclusions', () => {
+  for (const [width, height] of [[667, 375], [844, 390], [932, 430]]) {
+    const area = { left: 54, top: 20, right: width - 54, bottom: height - 23 };
+    const exclusions = [{ left: 54, top: height - 135, right: 190, bottom: height - 23 },
+      { left: width - 238, top: height - 172, right: width - 54, bottom: height - 23 },
+      { left: width - 222, top: 20, right: width - 54, bottom: 75 },
+      { left: width / 2 - 100, top: 70, right: width / 2 + 100, bottom: height - 75 }];
+    const pick = (seed: number) => placeMatch(area, exclusions, matchRandom(seed));
+    const positions = Array.from({ length: 14 }, (_, index) => pick(625 + index));
+    assert.deepEqual(pick(625), positions[0]);
+    assert.ok(new Set(positions.map((position) => JSON.stringify(position))).size > 3);
+    const radius = MATCH_DIAMETER / 2;
+    for (const position of positions) {
+      assert.ok(position);
+      const { x, y } = position;
+      assert.ok(x - radius > area.left && x + radius < area.right && y - radius > area.top && y + radius < area.bottom);
+      assert.ok(exclusions.every((e) => x + radius < e.left || x - radius > e.right || y + radius < e.top || y - radius > e.bottom));
+    }
+    assert.equal(placeMatch(area, [area], matchRandom(5)), undefined);
+  }
+});
+
+test('overall stamina weights hand depletion more than foot depletion and never spends energy', () => {
+  const full = limbMap(() => ({ stamina: 100, maxStamina: 100 }));
+  const hand = { ...full, leftHand: { stamina: 20, maxStamina: 80 } };
+  const foot = { ...full, leftFoot: { stamina: 20, maxStamina: 80 } };
+  const { sim } = setup('dyno-match');
+  assert.deepEqual(overallStamina(hand), { value: 72, maximum: 93 });
+  assert.deepEqual(overallStamina(foot), { value: 88, maximum: 97 });
+  const before = sim.energyConsumed;
+  for (let i = 0; i < 200; i++) overallStamina(sim.limbs);
+  assert.equal(sim.energyConsumed, before);
+});
+
+test('stopping input clears the offered match, and retry archives diagnostics without reviving it', () => {
+  const { sim, dynamic } = setup('dyno-match');
+  for (let i = 0; i < 50 && !dynamic.matchStatus.available; i++) checkedStep(sim);
+  assert.equal(dynamic.matchStatus.available, true);
+  assert.ok(dynamic.queueMatch());
+  sim.paused = true;
+  sim.ceaseRouteInput();
+  assert.equal(dynamic.matchStatus.pending, false);
+  assert.equal(dynamic.queueMatch(), false);
+  assert.ok(sim.resetAttempt());
+  assert.equal(dynamic.matchStatus.visible, false);
+  assert.equal(dynamic.stats, null);
+  assert.ok(dynamic.previousDynos.at(-1)!.staminaSpent.leftFoot > 0);
+});
+
 test('45 degree Dyno keeps measured tangential speed and reaches a lower-load, pinned hang', () => {
   const { sim, dynamic } = setup('dyno-hang');
   assert.equal(sim.wallPanels.find(({ segment }) => segment.id === 'vertical')?.segment.angle, 45);
@@ -104,14 +226,15 @@ test('a reachable foot can be planted after a real swing and keeps the captured 
 
 test('one airborne MATCH press adds a separate legal contact and retains post-match inertia', () => {
   const { sim, dynamic, events } = setup('dyno-match');
-  assert.equal(dynamic.matchStatus.presentation, 'open');
+  assert.equal(dynamic.matchStatus.presentation, 'idle');
   let pressed = false;
   let moved = false;
   for (let i = 0; i < 85; i++) {
     checkedStep(sim);
     if (!pressed && dynamic.matchStatus.available && ['Airborne', 'Falling'].includes(sim.bodyState)) {
       assert.ok(dynamic.queueMatch());
-      assert.equal(dynamic.matchStatus.presentation, 'queued');
+      assert.equal(dynamic.matchStatus.pending, true);
+      assert.equal(dynamic.matchStatus.visible, false);
       assert.equal(dynamic.queueMatch(), false);
       pressed = true;
     }
@@ -136,52 +259,55 @@ test('one airborne MATCH press adds a separate legal contact and retains post-ma
   assert.equal(dynamic.matchStatus.presentation, 'success');
 });
 
-test('MATCH can be queued at release with no target and retries remain locked to one request', () => {
+test('no MATCH is offered without a viable target', () => {
   const sim = new Simulation(trainingLab('dyno-match')!);
   const dynamic = sim.dynamic!;
   assert.ok(sim.execute({ mode: 'DynamicMove', limb: 'rightHand', direction: v(0, -1), force: 1, charge: 1, adjust: false }));
-  assert.equal(dynamic.matchStatus.available, true);
+  assert.equal(dynamic.matchStatus.available, false);
   assert.equal(dynamic.matchStatus.candidate, undefined);
-  assert.ok(dynamic.queueMatch());
-  assert.equal(dynamic.matchStatus.visible, true);
   assert.equal(dynamic.queueMatch(), false);
   for (let i = 0; i < 105; i++) checkedStep(sim);
   assert.equal(dynamic.matchStatus.visible, false);
-  assert.equal(dynamic.matchStatus.presentation, 'expired');
+  assert.equal(dynamic.matchStatus.presentation, 'idle');
 });
 
-test('a primary catch opens a fresh MATCH window and accepts input after the old timeout', () => {
+test('a primary catch retains the same MATCH opportunity for a short swing', () => {
   const { sim, dynamic } = setup('dyno-match');
-  assert.ok(dynamic.matchStatus.available);
+  let opened: number | undefined;
   for (let i = 0; i < 60 && sim.limbs.rightHand.contact?.hold.id !== 'D01'; i++) checkedStep(sim);
   const primary = sim.limbs.rightHand.contact;
   assert.equal(primary?.hold.id, 'D01');
-  assert.ok(dynamic.matchStatus.remaining >= .8 && dynamic.matchStatus.remaining <= 1);
-  for (let i = 0; i < 19; i++) checkedStep(sim);
+  opened = dynamic.matchStatus.openedAt;
+  assert.ok(opened !== undefined && dynamic.matchStatus.remaining > .30);
+  for (let i = 0; i < 5; i++) checkedStep(sim);
   assert.ok(dynamic.matchStatus.available);
   assert.ok(dynamic.queueMatch());
+  assert.equal(dynamic.matchStatus.openedAt, opened);
   for (let i = 0; i < 25; i++) checkedStep(sim);
   assert.equal(sim.limbs.rightHand.contact, primary);
 });
 
-test('single-hand target and cancelled air MATCH preserve the primary catch', () => {
-  for (const mode of ['single', 'cancel'] as const) {
+test('single-hand targets, cancelled requests and timeouts preserve the primary catch', () => {
+  for (const mode of ['single', 'cancel', 'timeout'] as const) {
     const { sim, dynamic, events } = setup(mode === 'single' ? 'dyno-single' : 'dyno-match');
-    let pressed = false;
+    let offered = false;
     for (let i = 0; i < 95; i++) {
       checkedStep(sim);
-      if (!pressed && dynamic.matchStatus.available) {
-        assert.ok(dynamic.queueMatch());
-        pressed = true;
-        if (mode === 'cancel') dynamic.cancelMatch();
+      if (!offered && dynamic.matchStatus.available) {
+        offered = true;
+        if (mode === 'cancel') {
+          assert.ok(dynamic.queueMatch());
+          dynamic.cancelMatch();
+        }
       }
     }
-    assert.ok(pressed);
+    assert.equal(offered, mode !== 'single');
     assert.equal(sim.limbs.rightHand.contact?.hold.id, 'D01');
     assert.notEqual(sim.limbs.leftHand.contact?.hold.id, 'D01');
     assert.equal(events.some(({ type }) => type === 'HandMatch' || type === 'HandSwap'), false);
     assert.equal(dynamic.matchStatus.remaining, 0);
     assert.equal(dynamic.matchStatus.pending, false);
+    assert.equal(events.some(({ type }) => type === 'land'), false);
   }
 });
 

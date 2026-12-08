@@ -188,6 +188,12 @@ export class Renderer {
     return this.projectDepth(point);
   }
 
+  clientPoint(point: Vec3): Vec2 {
+    const { x, y } = this.project(point);
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: rect.left + x * rect.width / this.canvas.width, y: rect.top + y * rect.height / this.canvas.height };
+  }
+
   private projectDepth(point: Vec2 | Vec3): Vec3 {
     const at = this.projection.project(point);
     return { x: this.origin.x + at.x * this.scale, y: this.origin.y - at.y * this.scale, z: at.z };

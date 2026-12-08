@@ -1,11 +1,12 @@
 import { actionProfile, coilPose } from './climb-motion.ts';
 import type { ActionProfile } from './climb-motion.ts';
 import { DYNAMIC as C, DYNO, IMPACT_TOLERANCE } from './dynamic-config.ts';
-import { dynamicPoint, planDynamic } from './dynamic-plan.ts';
+import { matchHandSpeed, matchWindow, predictMatch } from './dynamic-match.ts';
+import { captureProbes, dynamicPoint, planDynamic } from './dynamic-plan.ts';
 import type { DynamicPlan } from './dynamic-plan.ts';
 import { barrier, dynamicPose, stepDynamicPose } from './dynamic-pose.ts';
 import { add, angleBetween, blend, clamp, clamp01, cross, distance, dot, finitePoint, length, mix, rad, scale, sub, unit, v } from './math.ts';
-import type { Vec3 } from './math.ts';
+import type { Vec2, Vec3 } from './math.ts';
 import { isHand, limbMap, LIMBS } from './model.ts';
 import type { Contact, Limb, PlayerIntent, Pose } from './model.ts';
 import { routePad } from './route-geometry.ts';
@@ -18,17 +19,17 @@ import type { SupportSnapshot } from './support-loads.ts';
 import { contactConflictText } from './contact-management.ts';
 import type { ContactFailure } from './stability.ts';
 import { FAILURE_LABELS } from './stability.ts';
-import { sharingSamples } from './contact-assist.ts';
-import { contactCapacity } from './contact-management.ts';
-import { dynamicMatchWindow, growthFraction, performanceRating } from './growth.ts';
+import { growthFraction, performanceRating } from './growth.ts';
 import { readAbility } from './support-profile.ts';
 
 export type BodyMotionState = 'Supported' | 'DynamicExecuting' | 'Airborne' | 'Swinging' | 'RelaxedHang' | 'Unstable' | 'Falling' | 'Landed' | 'Failed';
-type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; blockedBy?: string };
+type Active = { plan: DynamicPlan; age: number; prepare: number; base: Pose; launched: boolean; airOffset: Vec3; blockedBy?: string };
 type Hand = Extract<Limb, 'leftHand' | 'rightHand'>;
 type MatchAttempt = {
-  primary: Limb; hand: Hand; target: Contact | null; remaining: number; queued: boolean; finished: boolean;
-  window: number; initial: number; nextSearch: number; candidate?: Contact; reason: string; succeeded?: boolean;
+  id: number; primary: Hand; hand: Hand; target: Contact | null; remaining: number; queued: boolean; finished: boolean;
+  initial: number; checkIn: number; lost: number; elapsed: number; execution: number; openedAt?: number; clickedAt?: number;
+  candidate?: Contact; reason: string; succeeded?: boolean;
+  screen?: { x: number; y: number; seed?: number };
 };
 type CatchReading = {
   limb: Limb; before: Vec3; after: Vec3; endpointVelocity: Vec3; angularBefore: number; angularAfter: number;
@@ -67,17 +68,26 @@ export class DynamicMove {
   private fallStall = 0;
   private fallReported = false;
   private match: MatchAttempt | null = null;
+  private matchSequence = 0;
   private catchReading: CatchReading | null = null;
   private hanging = false;
+  private settleSupport = 0;
   private nextRelax = 0;
   private relaxDelta: number | null = null;
   private yawSpeed = 0;
   private measuredVelocity = v();
+  private airControl: { limb: Limb; direction: Vec2 } | null = null;
+  private recent: NonNullable<DynamicMove['diagnostic']>[] = [];
   brakingEffort = limbMap(() => 0);
   private sim: Simulation;
   private hooks: Hooks;
-  private metrics: { limb: Limb; profile: ActionProfile; startCenter: Vec3; launch: Vec3; peakSpeed: number; contactVelocity: Vec3;
-    landingVelocity: Vec3; impactSpeed: number; force: number; charge: number; trace: { center: Vec3; endpoint: Vec3 }[] } | null = null;
+  private metrics: { limb: Limb; profile: ActionProfile; startCenter: Vec3; launch: Vec3; impulse: Vec3; driveSeconds: number; elapsedAir: number;
+    peakSpeed: number; maximumSwing: number; contactVelocity: Vec3; landingVelocity: Vec3; impactSpeed: number; force: number; charge: number;
+    trigger?: PlayerIntent['trigger']; direction: Vec3; target: Contact | null; supportBefore: ReturnType<typeof currentSupports>; failure?: string;
+    driveShares: ReturnType<typeof supportDrive>['shares']; spentBefore: ReturnType<typeof limbMap<number>>;
+    primaryCatch?: CatchReading & { time: number }; secondaryCatch?: CatchReading & { time: number };
+    trace: { time: number; state: BodyMotionState; center: Vec3; endpoint: Vec3; pose: Pose }[];
+    result?: { state: BodyMotionState; failure: string; spent: ReturnType<typeof limbMap<number>> } } | null = null;
 
   constructor(sim: Simulation, hooks: Hooks) { this.sim = sim; this.hooks = hooks; }
   get busy(): boolean { return this.active !== null; }
@@ -85,21 +95,33 @@ export class DynamicMove {
   get goal(): Vec3 | undefined { return this.active?.plan.goal; }
   get moving(): boolean {
     const supports = this.contacts();
-    return this.busy || this.state !== 'Supported' || !supports.length || this.matchStatus.visible
+    return this.busy || this.state !== 'Supported' || !supports.length || this.settleSupport > 0
+      || this.matchStatus.visible || this.matchStatus.pending
       || this.hanging && supports.every(isHand);
   }
   get stage(): 'Moving' | 'Preparing' | null { return this.active ? this.active.launched ? 'Moving' : 'Preparing' : null; }
   get stats() { return this.metrics; }
+  get previousDynos() { return this.recent; }
+  get diagnostic() {
+    if (!this.metrics) return null;
+    return { ...this.metrics, match: this.matchStatus, state: this.metrics.result?.state ?? this.state,
+      failure: this.metrics.result?.failure ?? this.metrics.failure ?? this.sim.lastMotionFailure,
+      staminaSpent: this.metrics.result?.spent ?? this.dynoSpending() };
+  }
   get matchStatus() {
     const match = this.match;
-    const visible = !!match && !match.finished && match.remaining > 0;
-    const presentation = match?.succeeded ? 'success' : visible ? !match.queued ? 'open' : match.candidate ? 'moving' : 'queued'
-      : match?.finished && match.reason !== '并手输入取消' ? 'expired' : 'idle';
+    const visible = !!match && !match.finished && !match.queued && match.remaining > 0;
+    const pending = !!match && !match.finished && match.queued;
+    const presentation = match?.succeeded ? 'success' : pending ? match.candidate ? 'moving' : 'queued' : visible ? 'open'
+      : match?.finished && match.openedAt !== undefined && match.reason !== '并手输入取消' ? 'expired' : 'idle';
     return {
-      visible, available: visible && !match.queued, pending: visible && match.queued,
+      id: match?.id, visible, available: visible, pending,
       presentation,
       remaining: match?.remaining ?? 0, duration: match?.initial ?? 0,
       candidate: match?.candidate?.point, reason: match?.reason ?? '',
+      openedAt: match?.openedAt, clickedAt: match?.clickedAt, target: match?.target?.hold.id,
+      screen: match?.screen,
+      reaction: match?.clickedAt !== undefined && match.openedAt !== undefined ? match.clickedAt - match.openedAt : undefined,
     };
   }
   get swingStatus() {
@@ -125,6 +147,9 @@ export class DynamicMove {
   queueMatch(): boolean {
     if (!this.matchStatus.available || this.sim.paused || !this.sim.canOperate || !this.match) return false;
     this.match.queued = true;
+    this.match.clickedAt = this.match.elapsed;
+    this.match.execution = Math.max(this.match.remaining, DYNO.matchExecution);
+    this.match.remaining = 0;
     this.match.reason = '已缓存并手';
     return true;
   }
@@ -136,14 +161,24 @@ export class DynamicMove {
     }
   }
   get actionTime(): number { return this.active?.age ?? 0; }
+  recordMatchScreen(id: number | undefined, position: Vec2, seed?: number): void {
+    if (this.match && id === this.match.id
+      && (this.match.screen?.x !== position.x || this.match.screen?.y !== position.y)) this.match.screen = { x: position.x, y: position.y, seed };
+  }
+  aimAir(limb: Limb | null, direction: Vec2 = v()): void {
+    this.airControl = limb ? { limb, direction } : null;
+  }
 
   reset(): void {
+    this.archiveDyno();
     this.state = 'Supported';
     this.active = null;
     this.metrics = null;
     this.match = null;
+    this.airControl = null;
     this.catchReading = null;
     this.hanging = false;
+    this.settleSupport = 0;
     this.nextRelax = 0;
     this.relaxDelta = null;
     this.yawSpeed = 0;
@@ -171,6 +206,24 @@ export class DynamicMove {
     }
   }
 
+  private dynoSpending() {
+    return limbMap((id) => Math.max(0, this.sim.energySpentBy(id) - (this.metrics?.spentBefore[id] ?? 0)));
+  }
+
+  settleDiagnostic(): void {
+    if (!this.metrics || this.metrics.result || this.busy || this.matchStatus.pending || this.matchStatus.available) return;
+    if (this.state !== 'RelaxedHang' && this.state !== 'Landed' && this.state !== 'Failed'
+      && (this.state !== 'Supported' || this.settleSupport > 0)) return;
+    this.metrics.result = { state: this.state, failure: this.metrics.failure ?? this.sim.lastMotionFailure, spent: this.dynoSpending() };
+  }
+
+  private archiveDyno(): void {
+    const diagnostic = this.diagnostic;
+    if (!diagnostic) return;
+    this.recent.push(diagnostic);
+    if (this.recent.length > 6) this.recent.shift();
+  }
+
   start(intent: PlayerIntent): boolean {
     const sim = this.sim;
     if (!isHand(intent.limb) || this.busy || this.state === 'Landed' || this.state === 'Failed'
@@ -184,18 +237,20 @@ export class DynamicMove {
     sim.lastContactConflict = plan.conflict ?? null;
     if (plan.conflict) { sim.say(contactConflictText[plan.conflict] + '。', 'warn'); return false; }
     const profile = actionProfile(plan.limb, plan.direction, plan.charge);
+    this.archiveDyno();
+    sim.lastMotionFailure = '';
     this.catchReading = null;
     this.hanging = false;
+    this.settleSupport = 0;
     this.relaxDelta = null;
-    this.active = { plan, age: 0, prepare: this.contacts().length && plan.charge > .50 ? .067 : 0, base: sim.pose, launched: false };
-    const coordination = readAbility(sim.profile, 'Coordination', { limb: plan.limb, action: 'dynamic-match', holdType: plan.target?.hold.type });
-    const rules = sim.rulesAt(plan.target?.hold.id ?? sim.limbs[plan.limb].contact?.hold.id);
-    const window = dynamicMatchWindow(DYNO.matchWindowMin, DYNO.matchWindowMax, coordination) * DYNO.matchWindowScale * rules.matchWindowMultiplier;
-    const initial = plan.duration + .17;
-    this.match = { primary: plan.limb, hand: plan.limb === 'leftHand' ? 'rightHand' : 'leftHand',
-      target: plan.target, queued: false, finished: false, remaining: initial, initial, window, nextSearch: 0, reason: '' };
+    this.active = { plan, age: 0, prepare: this.contacts().length && plan.charge > .50 ? .067 : 0, base: sim.pose, launched: false, airOffset: v() };
+    this.match = { id: ++this.matchSequence, primary: intent.limb, hand: intent.limb === 'leftHand' ? 'rightHand' : 'leftHand',
+      target: plan.target, queued: false, finished: false, remaining: 0, initial: 0, checkIn: 0, lost: 0, elapsed: 0,
+      execution: 0, reason: plan.target ? '等待动态抓点范围' : '尚无合法动态目标' };
     this.metrics = { limb: plan.limb, profile, startCenter: sim.rig.centerOfMass, launch: v(), peakSpeed: 0, contactVelocity: v(),
-      landingVelocity: v(), impactSpeed: 0, force: plan.force, charge: plan.charge, trace: [] };
+      landingVelocity: v(), impactSpeed: 0, force: plan.force, charge: plan.charge, trace: [],
+      trigger: intent.trigger, direction: plan.direction, target: plan.target, impulse: v(), driveSeconds: 0, elapsedAir: 0, maximumSwing: 0,
+      supportBefore: currentSupports(sim.limbs), driveShares: limbMap(() => 0), spentBefore: limbMap((id) => sim.energySpentBy(id)) };
     sim.lastReach = null;
     this.state = 'DynamicExecuting';
     sim.say(plan.target ? `爆发出手 · 尝试抓取 ${plan.target.hold.id}。` : '爆发出手 · 空向移动。');
@@ -271,7 +326,7 @@ export class DynamicMove {
     this.state = 'Unstable';
   }
 
-  private launch(action: Active): void {
+  private launch(action: Active, dt: number): void {
     const sim = this.sim;
     const { plan } = action;
     const hadSupport = this.contacts().length > 0;
@@ -285,12 +340,16 @@ export class DynamicMove {
       const output = .45 * plan.charge + .55 * clamp01(length(takeoff) / ENERGY.action.launchReference);
       sim.actionEnergy.add('dynamic', mix(min, max, output), drive.shares, rules.staminaCostMultiplier);
     }
-    this.velocity = limitSpeed(add(this.velocity, takeoff), C.maxSpeed);
-    this.angularVelocity += -takeoff.x * .31;
-    const start = sim.limbs[plan.limb].contact;
+    const before = this.velocity;
+    this.velocity = limitSpeed(add(before, takeoff), C.maxSpeed);
+    const deltaV = sub(this.velocity, before);
+    this.metrics!.impulse = scale(deltaV, sim.body.weightKg);
+    this.metrics!.driveSeconds = dt;
+    this.metrics!.supportBefore = currentSupports(sim.limbs);
+    if (drive) this.metrics!.driveShares = drive.shares;
+    this.angularVelocity += -deltaV.x * .31;
     this.slipping.delete(plan.limb);
     this.hooks.detach(plan.limb);
-    if (start && !isHand(plan.limb)) sim.events.emit({ type: 'push', point: start.point, limb: plan.limb, holdId: start.hold.id });
     sim.limbs[plan.limb].phase = 'Moving';
     this.metrics!.launch = this.velocity;
     action.launched = true;
@@ -324,20 +383,22 @@ export class DynamicMove {
         return;
       }
       action.age = 0;
-      this.launch(action);
+      this.launch(action, dt);
     }
     for (let i = 0; i < C.substeps; i++) {
       this.integrate(dt / C.substeps, controlled);
       if (['Landed', 'Failed'].includes(this.state)) break;
     }
     this.supportAcceleration = null;
-    if (this.metrics && action?.launched && this.metrics.trace.length < 120) {
-      this.metrics.trace.push({ center: this.sim.rig.centerOfMass, endpoint: this.sim.rig.limbs[action.plan.limb].end });
+    if (this.metrics && (action?.launched || this.hanging) && this.metrics.trace.length < 180) {
+      this.metrics.trace.push({ time: this.sim.time, state: this.state, center: this.sim.rig.centerOfMass,
+        endpoint: this.sim.rig.limbs[this.metrics.limb].end, pose: this.sim.pose });
     }
   }
 
   private integrate(dt: number, controlled?: Limb): void {
     const sim = this.sim;
+    this.settleSupport = Math.max(0, this.settleSupport - dt);
     for (const [id, remaining] of this.slipping) {
       if (remaining <= dt) this.release(id, 'impact');
       else this.slipping.set(id, remaining - dt);
@@ -351,10 +412,7 @@ export class DynamicMove {
     }
     const action = this.active;
     const swing = !action && supports.length > 0;
-    if (this.match && !this.match.finished && !action) {
-      this.match.remaining = Math.max(0, this.match.remaining - dt);
-      if (!this.match.remaining) this.cancelMatch(this.match.reason === '已缓存并手' ? '并手窗口已结束' : this.match.reason || '并手窗口已结束');
-    }
+    this.updateMatch(dt);
     const matchAim = this.matchAim(controlled);
     const rest = swing && this.hanging && !controlled && !sim.playerAdjusting && !this.matchStatus.pending
       && supports.every(isHand) && length(this.velocity) < DYNO.settleSpeed && Math.abs(this.angularVelocity) < DYNO.settleTurn;
@@ -386,8 +444,10 @@ export class DynamicMove {
     const effort = this.hanging && swing && !rest ? Math.min(12, sim.body.weightKg / 70 * speed * activeBrake * 4.8) : 0;
     this.brakingEffort = limbMap((id) => isHand(id) && hands.includes(id) ? effort / hands.length : 0);
     const massDrag = Math.sqrt(70 / Math.max(25, sim.body.weightKg));
+    const balance = performanceRating(readAbility(sim.profile, 'Balance', { action: 'dyno' }), 'Balance');
+    const controlDrag = .88 + balance * .002;
     const damping = supports.length ? action ? .35 : hands.length && supports.every(isHand)
-      ? C.swingDrag * DYNO.swingDamping * clamp(brakeAbility * massDrag, .43, 1.55) : C.supportBrake : C.airborneDrag;
+      ? C.swingDrag * DYNO.swingDamping * clamp(brakeAbility * massDrag * controlDrag, .43, 1.55) : C.supportBrake : C.airborneDrag;
     this.velocity = limitSpeed(scale(add(this.velocity, scale(acceleration, dt)), Math.exp(-damping * dt)), C.maxSpeed);
     if (swing && hands.length && !rest && this.hanging) {
       const pin = this.handPivot(hands);
@@ -395,7 +455,8 @@ export class DynamicMove {
       const torque = cross(lever, gravity);
       const radius = Math.max(.25, length(lever));
       this.angularVelocity += clamp(torque.z / (radius ** 2), -10, 10) * dt * .44;
-      this.yawSpeed += clamp(cross(lever, this.velocity).y / (radius ** 2), -5, 5) * dt * .82;
+      const yawResponse = supports.every(isHand) ? hands.length > 1 ? .58 : .94 : .82;
+      this.yawSpeed += clamp(cross(lever, this.velocity).y / (radius ** 2), -5, 5) * dt * yawResponse;
     }
     this.angularVelocity *= Math.exp(-(this.hanging ? damping + .45 : 2.7) * dt);
     this.yawSpeed *= Math.exp(-(damping + .64) * dt);
@@ -410,7 +471,14 @@ export class DynamicMove {
       followTurn += Math.sign(toGoal.x) * extension * dt * .51;
     }
     const limb = action?.plan.limb;
-    const aimed = action ? dynamicPoint(action.plan, (action.age + dt) / action.plan.duration) : null;
+    const air = !supports.length ? this.airControl : null;
+    const airRate = C.airLimbSpeed * (.65 + coordination * .005) * (.75 + core / 240);
+    const airVector = air ? scale(sim.inputPanel(air.limb)?.vector(v(air.direction.x, air.direction.y))
+      ?? v(air.direction.x, air.direction.y), airRate * dt) : v();
+    if (air && action && air.limb === limb) action.airOffset = limitSpeed(add(action.airOffset, airVector), C.airAimRange);
+    const aimed = action ? add(dynamicPoint(action.plan, (action.age + dt) / action.plan.duration), action.airOffset) : null;
+    const airPose = .36 * (.70 + core * .005) * (.70 + balance * .005) * dt;
+    if (air) followTurn += air.direction.x * airPose;
     const balanceLeg = !action && !rest && supports.length > 0 ? sim.balanceLeg(controlled, matchAim, this.yawSpeed) : undefined;
     const free = limbMap((id) => {
       const point = before.limbs[id].end;
@@ -421,18 +489,22 @@ export class DynamicMove {
         return next;
       }
       if (this.match?.hand === id && matchAim) {
-        const next = add(point, limitSpeed(sub(matchAim, point), DYNO.matchReach * dt));
+        const speed = matchHandSpeed(sim, this.match.hand, this.match.target!);
+        const next = add(point, limitSpeed(sub(matchAim, point), speed * dt));
         if (!barrier(sim, point, next)) return next;
-        const lift = scale(sim.inputPanel(id)?.normal ?? v(0, 0, 1), DYNO.matchReach * dt * .7);
+        const lift = scale(sim.inputPanel(id)?.normal ?? v(0, 0, 1), speed * dt * .7);
         return barrier(sim, point, add(point, lift)) ? point : add(point, lift);
       }
       if (id === controlled) return point;
-      const momentum = scale(this.limbVelocity[id], C.idleCarry * dt);
+      const follow = this.hanging && supports.every(isHand) && !isHand(id) && !sim.limbs[id].contact ? C.swingLegCarry : 0;
+      const momentum = scale(this.limbVelocity[id], (C.idleCarry + follow) * dt);
       if (balanceLeg?.limb === id) return add(balanceLeg.point, scale(advance, .48));
+      if (air?.limb === id) return add(point, add(advance, airVector));
       return add(point, add(scale(advance, .84), add(momentum, v(0, -dt * (isHand(id) ? .14 : .26)))));
     });
     let { solution: solved, collision } = rest ? this.relax(dt, hands) : stepDynamicPose(sim, advance,
-      this.velocity.z * dt * .21, this.angularVelocity * dt, free, !!action && !controlled, controlled, followTurn);
+      this.velocity.z * dt * .21 + (air?.direction.y ?? 0) * airPose,
+      this.angularVelocity * dt, free, !!action && !controlled, controlled, followTurn);
     if (!supports.length && !action && advance.y < -.0001 && (!solved || solved.fraction === 0) && this.fallStall > .07) {
       const outward = collision?.normal ?? sim.panelAt(before.pelvis)?.normal ?? v(0, 0, 1);
       const down = v(0, Math.min(-.004, advance.y), 0);
@@ -498,20 +570,25 @@ export class DynamicMove {
     if (this.metrics) this.metrics.peakSpeed = Math.max(this.metrics.peakSpeed, distance(sim.rig.centerOfMass, before.centerOfMass) / dt);
     if (action) {
       action.age += dt;
-      if (limb && action.plan.target && action.age > action.plan.duration * C.captureFloor) this.catch(action);
+      if (limb && action.age > action.plan.duration * C.captureFloor) this.catch(action, before.limbs[limb].end);
       if (this.active && action.age + 1e-9 >= action.plan.duration + .17) {
         sim.limbs[action.plan.limb].phase = 'Free';
         const blocked = action.plan.obstacle?.holdId ?? action.blockedBy;
         sim.lastReach = blocked ? 'limited' : action.plan.target ? 'miss' : 'free';
-        sim.say(blocked ? `爆发受 ${blocked} 阻挡。` : '没有建立新接触，可继续补抓。', 'warn');
+        const failure = blocked ? `爆发受 ${blocked} 阻挡` : '没有建立新接触';
+        if (this.metrics) this.metrics.failure = failure;
+        if (!this.contacts().length) sim.lastMotionFailure = failure;
+        sim.say(blocked ? failure + '。' : '没有建立新接触，可继续补抓。', 'warn');
         this.active = null;
         this.cancelMatch(this.match?.reason || '本次爆发已结束');
-      } else if (this.active && this.match && !this.match.finished) {
-        this.match.remaining = Math.max(0, this.match.initial - action.age);
       }
     }
-    if (matchAim) this.tryMatch();
+    if (matchAim && this.match) this.tryMatch(before.limbs[this.match.hand].end);
     this.updateState(dt);
+    if (this.metrics) {
+      if (!this.contacts().length && this.active) this.metrics.elapsedAir += dt;
+      if (this.hanging && hands.length) this.metrics.maximumSwing = Math.max(this.metrics.maximumSwing, this.swingStatus.angle);
+    }
     if (rest && this.state === 'Supported') this.state = 'RelaxedHang';
   }
 
@@ -571,114 +648,127 @@ export class DynamicMove {
     return { solution, collision: undefined };
   }
 
-  private matchAim(controlled?: Limb): Vec3 | undefined {
+  private updateMatch(dt: number): void {
     const match = this.match;
-    if (!match?.queued || match.finished || controlled === match.hand || this.sim.playerAdjusting) return;
-    const sim = this.sim;
-    if (!match.target) {
-      const action = this.active;
-      if (!action || action.age < action.plan.duration * C.captureFloor) return;
-      match.target = sim.findContact(match.primary, sim.rig.limbs[match.primary].end, false, undefined, C.captureGap, undefined, true);
-      if (!match.target) return;
-      action.plan.target = match.target;
+    if (!match || match.finished) return;
+    match.elapsed += dt;
+    if (match.queued) {
+      match.execution -= dt;
+      if (match.execution <= 0) { this.cancelMatch('补抓机会已结束'); return; }
+    } else if (match.openedAt !== undefined) {
+      match.remaining = Math.max(0, match.remaining - dt);
+      if (!match.remaining) { this.cancelMatch('并手窗口已结束'); return; }
     }
-    const { hand, target } = match;
-    const attached = sim.limbs[hand].contact;
-    const primaryContact = sim.limbs[match.primary].contact;
-    if (attached?.hold.id === target.hold.id && primaryContact?.hold.id === target.hold.id) {
+    const sim = this.sim, action = this.active;
+    const pinned = !!match.target && sim.limbs[match.primary].contact?.hold.id === match.target.hold.id;
+    if (!action && !pinned) {
+      // A queued second hand can still finish a nearby catch when the first hand just missed.
+      if (!match.queued || !match.target || !match.candidate) this.cancelMatch('已失去动态抓点机会');
+      return;
+    }
+    if (!action && !match.queued && this.state === 'RelaxedHang') {
+      this.cancelMatch('已进入稳定悬挂');
+      return;
+    }
+    if (!match.target || action && !action.launched) return;
+    match.checkIn -= dt;
+    if (match.checkIn > 0) return;
+    match.checkIn = DYNO.matchCheck;
+    if (sim.limbs[match.hand].contact?.hold.id === match.target.hold.id && pinned) {
       this.cancelMatch('双手已经连接目标点');
       return;
     }
-    if (attached && primaryContact?.hold.id !== target.hold.id) return;
-    const volume = sim.holdVolumes.find(({ hold }) => hold.id === target.hold.id);
-    if (!volume) return;
-    const limit = contactCapacity(target.hold);
-    if (!limit.allowMatch || limit.maxHandContacts < 2 || limit.maxTotalContacts < 2) {
-      this.cancelMatch('目标点不支持双手');
+    const horizon = pinned ? DYNO.matchForecast : Math.min(DYNO.matchForecast, action!.plan.duration + .17 - action!.age);
+    const forecast = predictMatch(sim, match.primary, match.hand, match.target, this.velocity, horizon, pinned, match.candidate);
+    if (!forecast.candidate) {
+      match.reason = forecast.reason;
+      match.lost += DYNO.matchCheck;
+      if (match.lost < DYNO.matchGrace) return;
+      match.candidate = undefined;
+      if (match.openedAt !== undefined) this.cancelMatch(forecast.reason);
       return;
     }
-    if (match.nextSearch > sim.time && match.candidate) return match.candidate.point;
-    if (match.nextSearch > sim.time) return;
-    match.nextSearch = sim.time + DYNO.matchCheck;
-    const chain = sim.rig.limbs[hand];
-    const pin = sim.limbs[match.primary].contact;
-    const reserve = pin?.hold.id === target.hold.id ? pin.point : target.point;
-    const near = sim.findContact(hand, chain.end, false, undefined, DYNO.matchSearch, target.hold.id, true);
-    const radius = clamp(Math.max(target.hold.size.x, target.hold.size.y) * 1.3, DYNO.matchSearch, .38);
-    const samples = [...(near ? [near] : []), target, ...sharingSamples(volume, hand, target.point, radius)];
-    const travelAllowance = Math.min(.42, (length(this.velocity) + (pin ? .85 : 0)) * match.remaining);
-    const rated = samples.filter((sample) => distance(chain.root, sample.point) <= chain.maxReach + travelAllowance)
-      .filter((sample) => distance(sample.point, reserve) > (pin ? .018 : .046))
-      .map((sample) => ({ sample, score: distance(chain.end, sample.point) + (match.candidate ? .14 * distance(match.candidate.point, sample.point) : 0) + (pin ? 0 : Math.max(0, .09 - distance(sample.point, reserve))) }))
-      .sort((a,b) => a.score - b.score);
-    let candidate: Contact | undefined;
-    for (const { sample } of rated.slice(0, 14)) {
-      const decision = sim.contactDecision(hand, sample, false);
-      if (decision.kind !== 'attach' && decision.kind !== 'match') continue;
-      if (distance(chain.end, sample.point) <= DYNO.matchGap) {
-        if (barrier(sim, chain.end, sample.point)) continue;
-        const fit = sim.fitContact(hand, sample, undefined, false);
-        if (!fit) continue;
-        if (fit.contact.placement?.coverage === undefined || fit.contact.placement.coverage >= .95) {
-          candidate = sample;
-          break;
-        }
-      }
-      candidate ??= sample;
+    match.candidate = forecast.candidate;
+    match.reason = match.queued ? '正在尝试补抓' : '预测存在合法双手抓点';
+    match.lost = 0;
+    if (match.openedAt === undefined) {
+      match.openedAt = match.elapsed;
+      match.initial = match.remaining = Math.min(matchWindow(sim, match.hand, match.target),
+        pinned ? horizon : horizon + DYNO.matchLandingAllowance);
     }
-    if (candidate && attached) {
-      const start = chain.end;
+  }
+
+  private matchAim(controlled?: Limb): Vec3 | undefined {
+    const match = this.match;
+    if (!match?.candidate || !match.target || !match.queued || match.finished || controlled === match.hand || this.sim.playerAdjusting) return;
+    const sim = this.sim;
+    const { hand, target, candidate } = match;
+    const attached = sim.limbs[hand].contact;
+    if (attached) {
+      if (sim.limbs[match.primary].contact?.hold.id !== target.hold.id) return;
+      const chain = sim.rig.limbs[hand];
       const normal = attached.normal ?? attached.wallNormal ?? v(0, 0, 1);
-      const direct = unit(sub(candidate.point, start));
-      const shift = unit(add(normal, scale(direct, .6)));
-      const releasePoint = add(start, scale(shift, .048));
-      const before = sim.rig;
-      if (distance(chain.root, candidate.point) > chain.maxReach + .015 || barrier(sim, start, releasePoint)
-        || !dynamicPose(sim, sim.pose, sim.anchors(hand), limbMap((id) => before.limbs[id].end), { [hand]: releasePoint })) {
+      const shift = unit(add(normal, scale(unit(sub(candidate.point, chain.end)), .6)));
+      const releasePoint = add(chain.end, scale(shift, .048));
+      if (distance(chain.root, candidate.point) > chain.maxReach + .015 || barrier(sim, chain.end, releasePoint)
+        || !dynamicPose(sim, sim.pose, sim.anchors(hand), limbMap((id) => sim.rig.limbs[id].end), { [hand]: releasePoint })) {
         match.reason = '另一只手无法安全离开原抓点';
         return;
       }
       this.hooks.detach(hand);
       this.limbVelocity[hand] = add(this.velocity, scale(shift, .44));
     }
-    match.candidate = candidate;
-    match.reason = candidate ? '' : '另一只手没有可用的抓握区域';
-    return candidate?.point;
+    return candidate.point;
   }
 
-  private tryMatch(): void {
+  private *sweepContact(limb: Limb, from: Vec3, gap: number, target?: Contact, reserved = false, markedHold?: string) {
+    const sim = this.sim, tip = sim.rig.limbs[limb].end;
+    if (reserved && target && distance(tip, target.point) <= gap && !barrier(sim, tip, target.point)) yield target;
+    for (const { point: probe, earlier } of captureProbes(from, tip)) {
+      const sample = sim.findContact(limb, probe, false, undefined, gap, target?.hold.id ?? markedHold, true);
+      if (!sample || distance(probe, sample.point) > gap || (target && distance(sample.point, target.point) > .14)
+        || (earlier && barrier(sim, from, probe)) || barrier(sim, probe, sample.point)) continue;
+      yield sample;
+    }
+  }
+
+  private tryMatch(from: Vec3): void {
     const match = this.match;
     if (!match?.candidate || match.finished || !match.queued) return;
     const { candidate, hand } = match;
     const sim = this.sim;
-    const tip = sim.rig.limbs[hand].end;
-    if (distance(tip, candidate.point) > DYNO.matchGap || barrier(sim, tip, candidate.point)) return;
-    const fit = sim.fitContact(hand, candidate, undefined, false);
-    if (!fit) { match.candidate = undefined; match.nextSearch = 0; match.reason = '另一只手暂时无法合法接触'; return; }
-    match.finished = true;
-    match.remaining = 0;
-    match.succeeded = this.grasp(hand, fit, true);
-    match.reason = match.succeeded ? '空中并手抓点成功' : '另一只手未能承受冲击';
+    // Use the reserved patch first; a swept sample must still use an unoccupied surface.
+    for (const sample of this.sweepContact(hand, from, DYNO.matchGap, candidate, true)) {
+      const fit = sim.fitContact(hand, sample, undefined, false);
+      if (!fit) { match.checkIn = 0; match.reason = '另一只手暂时无法合法接触'; continue; }
+      match.finished = true;
+      match.remaining = 0;
+      match.succeeded = this.grasp(hand, fit, true);
+      match.reason = match.succeeded ? '空中并手抓点成功' : '另一只手未能承受冲击';
+      return;
+    }
   }
 
-  private catch(action: Active): boolean {
+  private catch(action: Active, from: Vec3): boolean {
     const sim = this.sim;
     const { limb, target } = action.plan;
-    if (!target) return false;
-    const end = sim.rig.limbs[limb].end;
-    const context = { limb, action: 'dyno' as const, holdType: target.hold.type, gripMode: target.placement?.gripMode };
+    const context = { limb, action: 'dyno' as const, holdType: target?.hold.type, gripMode: target?.placement?.gripMode };
     const gap = C.captureGap + C.trainedCapture.coordination * growthFraction(readAbility(sim.profile, 'Coordination', context), 'Coordination');
-    const sample = sim.findContact(limb, end, false, undefined, gap, target.hold.id, true);
-    if (!sample || distance(end, sample.point) > gap || distance(sample.point, target.point) > .14
-      || barrier(sim, end, sample.point)) return false;
-    const matched = this.match;
-    const otherCaught = matched?.reason === '空中并手抓点成功' && sim.limbs[matched.hand].contact?.hold.id === target.hold.id;
-    const fit = sim.fitContact(limb, sample, undefined, !otherCaught);
-    if (!fit) return false;
-    this.grasp(limb, fit, false);
-    return true;
+    for (const sample of this.sweepContact(limb, from, gap, target ?? undefined, false, action.plan.markedHold)) {
+      if (!target && dot(sub(sample.point, action.plan.origin), action.plan.direction) < .09) continue;
+      const matched = this.match;
+      const otherCaught = matched?.succeeded && sim.limbs[matched.hand].contact?.hold.id === sample.hold.id;
+      const fit = sim.fitContact(limb, sample, undefined, !otherCaught);
+      if (!fit) continue;
+      if (!target) {
+        action.plan.target = sample;
+        if (this.metrics) this.metrics.target = sample;
+      }
+      this.grasp(limb, fit, false);
+      return true;
+    }
+    return false;
   }
-
   private grasp(limb: Limb, fit: NonNullable<ReturnType<Simulation['fitContact']>>, secondary: boolean): boolean {
     const sim = this.sim;
     const { result, exit, contact } = fit;
@@ -756,6 +846,7 @@ export class DynamicMove {
       if (secondary) return false;
       this.active = null;
       if (!this.match?.queued) this.cancelMatch('首手未能抓住岩点');
+      else this.match.execution = Math.min(this.match.execution, .13);
       sim.limbs[limb].phase = 'Free';
       sim.lastReach = 'miss';
       sim.lastMotionFailure = contact.hold.id + (reject || overloaded ? ' · 动态冲击超载' : ' · 动态接触未成立');
@@ -775,21 +866,27 @@ export class DynamicMove {
     const incoming = length(preCatch) > .04 ? preCatch : this.velocity;
     const angular = cross(lever, incoming);
     const radial = Math.max(0, dot(incoming, tether));
-    this.velocity = scale(sub(incoming, scale(tether, radial * .93)), clamp(.88 - Math.max(0, ratio - 1) * .16, .48, .88));
+    const hanging = supports.every(isHand);
+    const retention = hanging ? .90 : .88;
+    this.velocity = scale(sub(incoming, scale(tether, radial * .93)), clamp(retention - Math.max(0, ratio - 1) * .16, .48, retention));
     const inertia = Math.max(.14, dot(lever, lever));
-    this.angularVelocity = clamp(.50 * this.angularVelocity + .56 * angular.z / inertia, -5, 5);
-    this.yawSpeed = clamp(.54 * this.yawSpeed + .64 * angular.y / inertia, -3.5, 3.5);
+    const twoHands = supports.filter(isHand).length > 1;
+    this.angularVelocity = clamp(.50 * this.angularVelocity + (hanging ? .60 : .56) * angular.z / inertia, -5, 5);
+    const yawResponse = twoHands ? .55 : hanging ? .72 : .64;
+    this.yawSpeed = clamp(.54 * this.yawSpeed + yawResponse * angular.y / inertia, -3.5, 3.5);
     this.hanging = true;
+    if (!hanging) this.settleSupport = DYNO.supportedSettleSeconds;
     this.nextRelax = sim.time + DYNO.hangStep;
     this.catchReading = { limb, before: preCatch, after: this.velocity, endpointVelocity: moving,
       angularBefore, angularAfter: this.angularVelocity, point: contact.point,
       lever: sub(sim.rig.centerOfMass, contact.point), supports, impact: demand, capacity };
+    if (this.metrics) this.metrics[secondary ? 'secondaryCatch' : 'primaryCatch'] = { ...this.catchReading, time: sim.time };
     if (!secondary && this.match && !this.match.finished) {
       if (sim.limbs[this.match.hand].contact?.hold.id === contact.hold.id) this.cancelMatch('双手已经连接目标点');
       else {
         this.match.target = contact;
-        this.match.remaining = this.match.initial = this.match.window;
-        this.match.nextSearch = 0;
+        this.match.checkIn = 0;
+        this.match.lost = 0;
       }
     }
     if (overloaded) {
@@ -807,7 +904,7 @@ export class DynamicMove {
       this.airTime += dt;
       this.state = this.velocity.y < -C.fallSpeed || this.state === 'Falling' && this.velocity.y <= 0 ? 'Falling' : 'Airborne';
       this.sim.phase = this.state === 'Falling' ? 'Falling' : 'Climbing';
-      if (!this.active && this.state === 'Falling') this.cancelMatch('已进入掉落');
+      if (!this.active && this.state === 'Falling' && !this.matchStatus.pending) this.cancelMatch('已进入掉落');
       if (this.state === 'Falling') this.reportFall();
       return;
     }
@@ -854,6 +951,7 @@ export class DynamicMove {
     this.cancelMatch('掉落动作已结束');
     this.slipping.clear();
     this.hanging = false;
+    this.settleSupport = 0;
     this.yawSpeed = 0;
     this.brakingEffort = limbMap(() => 0);
     if (this.active) sim.lastReach = 'miss';

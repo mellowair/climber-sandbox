@@ -154,6 +154,7 @@ test('native Volume pad contributes to the jump, is pushed off and yields a one-
   sim.events.subscribe((event) => { if (event.type === 'push') push = event.holdId ?? ''; });
   const controls = new PlayControls(sim);
   assert.ok(controls.begin('rightHand', 'touch', 0));
+  assert.ok(controls.swipe('touch', 1220, v(200, 200), v(200, 160), 430, command.direction, command.target));
   controls.finish('touch', true, 1230, command.direction, command.target);
   ticks(sim, 48);
   assert.equal(push, foot.hold.id);
@@ -177,7 +178,7 @@ test('independent feet share a native Volume face using their actual footprints'
   assert.ok(distance(sim.limbs.leftFoot.point, sim.limbs.rightFoot.point) > .12);
 });
 
-test('charging can be cancelled after ready; just under full sends only a static action', () => {
+test('charging can be cancelled after ready; a full charge without a swipe sends a supported action', () => {
   const sim = new Simulation(trainingLab('reach-0')!);
   const control = new PlayControls(sim);
   const command = intent(sim, 'A01');
@@ -187,7 +188,7 @@ test('charging can be cancelled after ready; just under full sends only a static
   control.finish('touch', true, 1255, command.direction, command.target);
   assert.equal(sim.actionBusy, false);
   assert.ok(control.begin('rightHand', 'touch', 1500));
-  control.finish('touch', true, 2699, command.direction, command.target);
+  control.finish('touch', true, 2900, command.direction, command.target);
   assert.equal(sim.moveMode, 'ChargedStaticMove');
   assert.equal(sim.dynamic!.busy, false);
 });

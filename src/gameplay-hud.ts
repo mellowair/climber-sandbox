@@ -3,6 +3,7 @@ import { actionTier } from './climb-motion.ts';
 import type { DynamicMove } from './dynamic-move.ts';
 import { fatigueLevel } from './energy.ts';
 import type { InputController } from './input.ts';
+import { matchRandom, placeMatch } from './match-layout.ts';
 import { LIMBS, limbMap } from './model.ts';
 import type { Limb, LimbMap, LimbState } from './model.ts';
 import { LIMB_LABELS } from './simulation.ts';
@@ -17,15 +18,27 @@ export function hudStyle(node: HTMLElement, key: string, value: string): void {
 
 const contactEffects = { attachMs: 180, detachMs: 170, warnAt: STABILITY.response, recoverAt: STABILITY.response / 2 };
 type ContactDisplay = { hold: string | null; warning: boolean; changedUntil: number; effect: 'attach' | 'detach' | '' };
+export const STAMINA_WEIGHTS = { leftHand: .35, rightHand: .35, leftFoot: .15, rightFoot: .15 };
+export function overallStamina(states: LimbMap<Pick<LimbState, 'stamina' | 'maxStamina'>>) {
+  return LIMBS.reduce((total, id) => ({
+    value: total.value + states[id].stamina * STAMINA_WEIGHTS[id],
+    maximum: total.maximum + states[id].maxStamina * STAMINA_WEIGHTS[id],
+  }), { value: 0, maximum: 0 });
+}
 
 export class GameplayHUD {
   readonly limbs;
   private matchEnd = 0;
   private matchPhase = '';
+  private matchId: number | undefined;
+  private matchPosition?: ReturnType<typeof placeMatch>;
+  private matchBounds = '';
+  get placedMatch() { return this.matchPosition; }
   private contacts = limbMap<ContactDisplay>(() => ({ hold: null, warning: false, changedUntil: 0, effect: '' }));
 
   constructor(buttons: HTMLButtonElement[], privateNodes: {
-    stick: HTMLElement; dyno: HTMLElement; charge: HTMLElement; match: HTMLButtonElement; matchLabel: HTMLElement;
+    stick: HTMLElement; dyno: HTMLElement; charge: HTMLElement; match: HTMLButtonElement; matchLayer: HTMLElement;
+    matchCue: HTMLOutputElement; stamina: HTMLElement; matchSeed?: number; matchExclusions: () => DOMRectReadOnly[];
   }) {
     this.nodes = privateNodes;
     this.limbs = limbMap((id) => {
@@ -80,6 +93,19 @@ export class GameplayHUD {
     hudStyle(bar, '--recoverable', `${Math.round(state.maxStamina / ENERGY.max * 100)}%`);
   }
 
+  teamEnergy(states: LimbMap<LimbState>): void {
+    const { stamina } = this.nodes;
+    const { value, maximum } = overallStamina(states);
+    const valuePct = Math.round(value / ENERGY.max * 100);
+    const capPct = Math.round(maximum / ENERGY.max * 100);
+    hudStyle(stamina, '--stamina', `${valuePct}%`);
+    hudStyle(stamina, '--recoverable', `${capPct}%`);
+    flag(stamina, 'fatigue', fatigueLevel(value));
+    if (stamina.getAttribute('aria-valuenow') !== String(valuePct)) stamina.setAttribute('aria-valuenow', String(valuePct));
+    const accessible = `体力 ${valuePct}%，当前可恢复上限 ${capPct}%`;
+    if (stamina.getAttribute('aria-valuetext') !== accessible) stamina.setAttribute('aria-valuetext', accessible);
+  }
+
   input(input: InputController, now: number): void {
     const { stick, charge, dyno } = this.nodes;
     const active = input.activeLimb;
@@ -103,25 +129,45 @@ export class GameplayHUD {
     hudStyle(stick, '--dy', `${Math.round(-input.direction.y * 1020) / 10}%`);
     dyno.hidden = !ready;
     flag(dyno, 'limb', ready ? active ?? '' : '');
-    const label = ready ? '爆发就绪' : charging ? Math.floor(progress * 100) + '%' : '—';
+    const label = charging ? Math.floor(progress * 100) + '%' : '—';
     if (charge.textContent !== label) charge.textContent = label;
   }
 
   match(status: DynamicMove['matchStatus'] | undefined, available: boolean, now: number): void {
-    const { match, matchLabel } = this.nodes;
+    const { match, matchLayer, matchCue, matchSeed, matchExclusions } = this.nodes;
     const phase = status?.presentation ?? '';
-    if (phase !== this.matchPhase && (phase === 'success' || phase === 'expired')) this.matchEnd = now + 480;
+    if (available && phase !== this.matchPhase && (phase === 'success' || phase === 'queued' || phase === 'moving')) this.matchEnd = now + 320;
     this.matchPhase = phase;
-    const visible = available && (!!status?.visible || (now < this.matchEnd && (phase === 'success' || phase === 'expired')));
-    match.hidden = !visible;
-    match.disabled = !available || !status?.available;
-    if (!visible || !status) return;
-    flag(match, 'match', phase);
-    const label = phase === 'queued' ? '等待并手' : phase === 'moving' ? '并手中'
-      : phase === 'success' ? '并手成功' : phase === 'expired' ? '窗口结束' : 'MATCH';
-    if (matchLabel.textContent !== label) matchLabel.textContent = label;
-    const accessible = phase === 'open' ? 'MATCH 空中并手' : label;
-    if (match.getAttribute('aria-label') !== accessible) match.setAttribute('aria-label', accessible);
-    hudStyle(match, '--match-progress', `${Math.round(status.remaining / Math.max(.01, status.duration) * 100) / 100}`);
+    if (!available || status?.id !== this.matchId) {
+      this.matchId = status?.id;
+      this.matchPosition = undefined;
+      this.matchBounds = '';
+      this.matchEnd = 0;
+    }
+    let show = false;
+    if (available && status?.available) {
+      const rect = matchLayer.getBoundingClientRect();
+      const key = `${rect.left}/${rect.top}/${rect.width}/${rect.height}`;
+      if (this.matchBounds !== key) {
+        this.matchBounds = key;
+        const random = matchSeed === undefined ? Math.random : matchRandom(matchSeed ^ (status.id ?? 0));
+        this.matchPosition = placeMatch(rect, matchExclusions(), random);
+        if (this.matchPosition) {
+          hudStyle(matchLayer, '--match-x', `${this.matchPosition.x - rect.left}px`);
+          hudStyle(matchLayer, '--match-y', `${this.matchPosition.y - rect.top}px`);
+        }
+      }
+      show = !!this.matchPosition;
+      flag(match, 'urgent', String(status.remaining < .18));
+      hudStyle(match, '--match-progress', `${Math.round(status.remaining / Math.max(.01, status.duration) * 360)}deg`);
+    }
+    if (match.hidden === show) match.hidden = !show;
+    if (match.disabled === show) match.disabled = !show;
+    const feedback = !!(available && status && this.matchPosition && now < this.matchEnd && (status.pending || phase === 'success'));
+    if (matchCue.hidden === feedback) matchCue.hidden = !feedback;
+    if (feedback) {
+      const label = phase === 'success' ? '并手成功' : '已输入';
+      if (matchCue.textContent !== label) matchCue.textContent = label;
+    }
   }
 }

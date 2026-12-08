@@ -19,7 +19,7 @@ import { volumeContacts, volumeFaces } from './volume-contact.ts';
 export type DynamicPlan = {
   limb: Limb; origin: Vec3; goal: Vec3; direction: Vec3; launch: Vec3; charge: number; force: number;
   duration: number; target: Contact | null; lift: Vec3; obstacle?: PathObstacle; conflict?: ContactConflict;
-  launchAvailability: number;
+  launchAvailability: number; markedHold?: string;
 };
 
 export function dynamicPoint(plan: DynamicPlan, progress: number): Vec3 {
@@ -28,6 +28,14 @@ export function dynamicPoint(plan: DynamicPlan, progress: number): Vec3 {
   const earlyLift = clamp01((t - .075) / .88);
   const travel = earlyLift * earlyLift * (3 - 2 * earlyLift);
   return add(blend(plan.origin, plan.goal, travel), scale(plan.lift, Math.sin(Math.PI * t)));
+}
+
+export function* captureProbes(from: Vec3, tip: Vec3) {
+  yield { point: tip, earlier: false };
+  const travel = distance(from, tip);
+  if (travel <= 1e-6) return;
+  const steps = clamp(Math.ceil(travel / C.captureSampleStep), 1, C.maxCaptureSamples);
+  for (let part = 0; part < steps; part++) yield { point: blend(from, tip, part / steps), earlier: true };
 }
 
 function obstruction(sim: Simulation, plan: DynamicPlan): PathObstacle | undefined {
@@ -66,7 +74,12 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
       * support.leverage * kDirection
     : supports.length ? C.launchSpeed * (.58 + performanceRating(power, 'Power') * .007) * charge * kSupport * kDirection : 0;
   const fatigue = support?.fatigue ?? 1;
-  const speed = potential * fatigue;
+  const massScale = support ? C.referenceMass / Math.max(1, sim.body.weightKg) : 1;
+  const core = performanceRating(readAbility(sim.profile, 'Core', { limb, action: 'dyno' }), 'Core');
+  const precision = performanceRating(readAbility(sim.profile, 'Precision', { limb, action: 'dyno' }), 'Precision');
+  const headingWeight = .52 * (.85 + precision / 400);
+  const control = support ? .88 + core * .002 : 1;
+  const speed = potential * fatigue * massScale * control;
   const drive = unit(add(direction, scale(normal, C.outwardSpeed * (.32 + charge * .68))));
   let launch = scale(drive, speed);
   const duration = mix(C.minDuration, C.maxDuration, charge);
@@ -105,15 +118,16 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
         return distance(contact.point, add(root, add(scale(predict, dt), v(0, -.5 * C.gravity * dt ** 2))));
       });
       if (Math.min(...window) > limbReach + .25) continue;
-      const score = distance(contact.point, expected) + (1 - dot(unit(delta), direction)) * .52;
+      const score = distance(contact.point, expected) + (1 - dot(unit(delta), direction)) * headingWeight;
       if (score < bestScore) { bestScore = score; chosen = contact; }
     }
   }
 
   const goal = chosen?.point ?? expected;
   if (chosen) {
-    const limit = (1.8 + distance(origin, goal) * 2.75) * (1 + C.trainedLaunchHeadroom * growthFraction(power, 'Power'));
-    launch = scale(drive, Math.min(potential, limit) * fatigue);
+    const limit = (1.8 + distance(origin, goal) * 2.75) * mix(C.launchChargeCapFloor, 1, charge)
+      * (1 + C.trainedLaunchHeadroom * growthFraction(power, 'Power'));
+    launch = scale(drive, Math.min(potential, limit) * fatigue * massScale * control);
   }
   const arrival = chosen ? sim.panelAt(chosen.point, chosen.hold.wallRegion)?.normal : undefined;
   const averageNormal = unit(add(normal, arrival ?? normal), normal);
@@ -122,7 +136,7 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   const side = panel?.right ?? v(1);
   const travelTime = chosen ? Math.min(duration, .31 + distance(origin, goal) * .14) : duration;
   const plan: DynamicPlan = { limb, origin, goal, direction, launch, charge, force, duration: travelTime / sim.actionSpeed,
-    target: chosen, lift: scale(averageNormal, lip),
+    target: chosen, markedHold: intent.target?.holdId, lift: scale(averageNormal, lip),
     launchAvailability: support ? support.leverage * support.fatigue : 1, conflict: chosen ? undefined : conflict };
   const variants = [v(), plan.lift, scale(averageNormal, allowance), add(scale(averageNormal, allowance * .75), scale(side, allowance * .58)),
     add(scale(averageNormal, allowance * .75), scale(side, -allowance * .58))];

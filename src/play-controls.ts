@@ -1,5 +1,5 @@
 import { CLIMB_INPUT } from './config.ts';
-import { clamp01, length, mix, unit, v } from './math.ts';
+import { clamp, clamp01, length, mix, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
 import { isHand } from './model.ts';
 import type { Limb, PlayerIntent, WorldTarget } from './model.ts';
@@ -9,7 +9,16 @@ import { LIMB_LABELS } from './simulation.ts';
 
 export type ActionMode = 'DirectMove' | 'ChargedStaticMove' | 'DynamicMove';
 export type InputSource = string | number;
-type Press = { limb: Limb; source: InputSource; since: number; ready: boolean };
+type Press = { limb: Limb; source: InputSource; since: number; ready: boolean; consumed?: boolean };
+
+export function dynoSwipe(start: Vec2, end: Vec2, viewport: number, heldMs: number) {
+  const { holdMs, minSwipe, maxSwipe, viewportScale, minUpwardRatio } = CLIMB_INPUT.dyno;
+  const threshold = clamp(viewport * viewportScale, minSwipe, maxSwipe);
+  const rise = start.y - end.y, drift = end.x - start.x;
+  const valid = [rise, drift, threshold, heldMs].every(Number.isFinite) && heldMs >= holdMs && rise >= threshold
+    && rise >= Math.hypot(rise, drift) * minUpwardRatio;
+  return { kind: 'swipe' as const, heldMs, rise, drift, threshold, valid };
+}
 
 
 export class PlayControls {
@@ -17,6 +26,7 @@ export class PlayControls {
   waitNeutral = false;
   poseMode = false;
   lastSwap: { from: Limb; to: Limb; time: number; waited: boolean } | null = null;
+  lastGesture: ReturnType<typeof dynoSwipe> | null = null;
   press: Press | null = null;
   private direct: Limb | null = null;
   private magnitude = 0;
@@ -55,20 +65,22 @@ export class PlayControls {
   get activeLimb(): Limb | null { return this.press?.limb ?? this.sim.staticLimb ?? this.sim.actionLimb; }
 
   mode(now: number): ActionMode {
-    return this.isCharging(now) && this.press ? this.dynamicReady(now) ? 'DynamicMove' : 'ChargedStaticMove'
+    return this.isCharging(now) ? 'ChargedStaticMove'
       : this.sim.moveMode === 'DynamicMove' ? 'DynamicMove'
       : this.sim.moveMode === 'ChargedStaticMove' ? 'ChargedStaticMove' : 'DirectMove';
   }
 
   isCharging(now: number): boolean {
-    return !!this.press && now - this.press.since >= CLIMB_INPUT.tapSeconds * 1000;
+    return !!this.press && !this.press.consumed && now - this.press.since >= CLIMB_INPUT.tapSeconds * 1000;
   }
 
   progress(now: number): number {
     return this.isCharging(now) ? clamp01((now - this.press!.since) / (CLIMB_INPUT.chargeSeconds * 1000)) : 0;
   }
 
-  dynamicReady(now: number): boolean { return !!this.press && isHand(this.press.limb) && this.progress(now) >= 1; }
+  dynamicReady(now: number): boolean {
+    return !!this.press && !this.press.consumed && isHand(this.press.limb) && now - this.press.since >= CLIMB_INPUT.dyno.holdMs;
+  }
 
   setMagnitude(magnitude: number): void {
     this.magnitude = Number.isFinite(magnitude) ? clamp01(magnitude) : 0;
@@ -89,6 +101,7 @@ export class PlayControls {
     this.stopDirect(false);
     this.sim.aimManualPosture(null);
     this.press = { limb, source, since: now, ready: false };
+    this.lastGesture = null;
     this.changed();
     return true;
   }
@@ -101,7 +114,7 @@ export class PlayControls {
     this.press = null;
     this.sim.setCharge(null);
     this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
-    if (released) {
+    if (released && !press.consumed) {
       this.select(press.limb);
       if (intent) {
         this.poseMode = false;
@@ -111,13 +124,33 @@ export class PlayControls {
     this.changed();
   }
 
+  swipe(source: InputSource, now: number, start: Vec2, end: Vec2, viewport: number, direction: Vec2, target?: WorldTarget): boolean {
+    if (!this.press || this.press.source !== source || this.press.consumed || !isHand(this.press.limb)) return false;
+    const { valid, ...trigger } = this.lastGesture = dynoSwipe(start, end, viewport, now - this.press.since);
+    return valid && this.launch(source, now, direction, target, trigger);
+  }
+
+  launch(source: InputSource, now: number, direction: Vec2, target?: WorldTarget, trigger?: PlayerIntent['trigger']): boolean {
+    const press = this.press;
+    if (!press || press.source !== source || !this.dynamicReady(now) || this.sim.paused || !this.sim.canOperate) return false;
+    const intent = this.intent(press, now, direction, target, trigger ?? { kind: 'keyboard', heldMs: now - press.since });
+    press.consumed = true;
+    this.sim.setCharge(null);
+    this.poseMode = false;
+    this.select(press.limb);
+    this.submit(intent);
+    this.changed();
+    return true;
+  }
+
   preview(now: number, aim: Vec2, target?: WorldTarget): Preview | null {
     return this.press && this.isCharging(now) ? this.sim.preview(this.intent(this.press, now, aim, target), false, true) : this.sim.staticPreview();
   }
 
   prepare(now: number, direction: Vec2, aim: Vec2, projectDirection?: ContactAlignment, screen: Vec2 = direction): void {
     this.sim.aimManualPosture(null);
-    const press = this.press;
+    this.sim.dynamic?.aimAir(null);
+    const press = this.press?.consumed ? null : this.press;
     if (press || this.queued) {
       if (press && this.isCharging(now)) {
         if (this.poseMode) {
@@ -131,12 +164,17 @@ export class PlayControls {
           this.sim.events.emit({ type: 'dynamic-ready', limb: press.limb, point: this.sim.rig.limbs[press.limb].end });
         }
         this.sim.setCharge({ limb: press.limb, direction: world, amount: this.progress(now),
-          mode: ready ? 'DynamicMove' : isHand(press.limb) ? 'SupportedPowerMove' : 'ChargedStaticMove' });
+          mode: isHand(press.limb) ? 'SupportedPowerMove' : 'ChargedStaticMove' });
       }
       return;
     }
     if (this.waitNeutral) return;
-    if (this.sim.phase !== 'Climbing' || this.sim.bodyState === 'Airborne') {
+    if (this.sim.bodyState === 'Airborne' || this.sim.bodyState === 'Falling') {
+      this.stopDirect(false);
+      if (this.magnitude > CLIMB_INPUT.neutral) this.sim.dynamic?.aimAir(this.selected, direction);
+      return;
+    }
+    if (this.sim.phase !== 'Climbing') {
       this.stopDirect(false);
       return;
     }
@@ -173,6 +211,7 @@ export class PlayControls {
     this.stopDirect(false);
     this.sim.cancelDirectDock();
     this.sim.aimManualPosture(null);
+    this.sim.dynamic?.aimAir(null);
     this.press = this.queued = null;
     this.waitNeutral = false;
     this.magnitude = 0;
@@ -187,12 +226,12 @@ export class PlayControls {
     this.changed();
   }
 
-  private intent(press: Press, now: number, direction: Vec2, target?: WorldTarget): PlayerIntent {
+  private intent(press: Press, now: number, direction: Vec2, target?: WorldTarget, trigger?: PlayerIntent['trigger']): PlayerIntent {
     const charge = clamp01((now - press.since) / (CLIMB_INPUT.chargeSeconds * 1000));
-    const dynamic = isHand(press.limb) && charge >= 1;
+    const dynamic = !!trigger;
     const aim = v(direction.x, direction.y);
     return { limb: press.limb, direction: length(aim) ? unit(aim) : v(), force: mix(dynamic ? .17 : .20, 1, charge),
-      charge, adjust: false, dynamic, mode: dynamic ? 'DynamicMove' : isHand(press.limb) ? 'SupportedPowerMove' : 'ChargedStaticMove', target };
+      charge, adjust: false, dynamic, mode: dynamic ? 'DynamicMove' : isHand(press.limb) ? 'SupportedPowerMove' : 'ChargedStaticMove', target, trigger };
   }
 
   private submit(intent: PlayerIntent): void {

@@ -1,4 +1,4 @@
-import { clamp, mix } from './math.ts';
+import { clamp } from './math.ts';
 import type { GripMode, HoldType, Limb } from './model.ts';
 
 export const GROWTH_ATTRIBUTES = ['Strength', 'LegStrength', 'FingerStrength', 'GripStrength', 'Power',
@@ -49,8 +49,4 @@ export function modifyAbility(value: number, attribute: AbilityRating, traits: r
     value = clamp((value + (modifier.add ?? 0)) * (modifier.multiplier ?? 1), 0, Number.MAX_SAFE_INTEGER);
   }
   return value;
-}
-
-export function dynamicMatchWindow(minimum: number, maximum: number, coordination: number): number {
-  return mix(minimum, maximum, clamp(coordination, 0, 100) / 100) * (1 + .55 * growthFraction(coordination, 'Coordination'));
 }

@@ -506,7 +506,7 @@ test('assist respects collision and never overrides a marked hold with another g
   assert.deepEqual(sim.anchors(), first);
 });
 
-test('full hand charge stays ready and only release routes to the dynamic catch and drop system', () => {
+test('full hand charge stays supported until the original pointer swipes up and release cannot launch a second move', () => {
   const sim = new Simulation(dynamicLab('reach')!);
   const controls = new PlayControls(sim);
   const point = sample(sim, 'rightHand', 'D01').point;
@@ -514,17 +514,26 @@ test('full hand charge stays ready and only release routes to the dynamic catch 
   sim.events.subscribe(({ type }) => ran.push(type));
   const target = { holdId: 'D01', point };
   const aim = sim.directionToTarget('rightHand', target);
-  assert.ok(controls.begin('rightHand', 'key', 0));
+  assert.ok(controls.begin('rightHand', 21, 0));
+  assert.equal(controls.swipe(21, 120, v(120, 100), v(120, 50), 430, aim, target), false);
+  assert.equal(controls.swipe(22, 500, v(120, 100), v(120, 50), 430, aim, target), false);
+  assert.equal(controls.swipe(21, 500, v(120, 100), v(166, 62), 430, aim, target), false);
   controls.prepare(1100, aim, aim);
   assert.equal(controls.mode(1100), 'ChargedStaticMove');
   controls.prepare(1200, aim, aim);
   controls.prepare(1500, aim, aim);
-  assert.equal(controls.mode(1500), 'DynamicMove');
+  assert.equal(controls.mode(1500), 'ChargedStaticMove');
   assert.equal(sim.dynamic?.busy, false);
   assert.equal(ran.filter((event) => event === 'dynamic-ready').length, 1);
-  controls.finish('key', true, 1500, aim, target);
+  assert.ok(controls.swipe(21, 1500, v(120, 100), v(121, 58), 430, aim, target));
+  assert.equal(sim.dynamic?.busy, true);
+  assert.equal(controls.swipe(21, 1520, v(120, 100), v(120, 48), 430, aim, target), false);
+  controls.finish(21, true, 1530, aim, target);
+  assert.equal(controls.pendingLimb, null);
   for (let n = 0; n < 40; n++) simulate(sim, controls, 1);
   assert.ok(ran.includes('burst') && ran.includes('foot-slip'));
+  assert.equal(ran.filter((event) => event === 'burst').length, 1);
+  assert.equal(sim.dynamic!.stats?.trigger?.kind, 'swipe');
   assert.equal(sim.limbs.rightHand.contact?.hold.id, 'D01');
   assert.ok(sim.checkCurrentPose().feasible);
 });

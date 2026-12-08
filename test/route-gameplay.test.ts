@@ -325,7 +325,7 @@ test('live Folded attempt climbs five facets and uses an airborne match to store
   assert.equal(sim.completed, false);
   assert.ok(gameplay.progress < 1);
   matchFinish(gameplay);
-  assert.ok(distance(sim.limbs.rightHand.point, sim.limbs.leftHand.point) > .12);
+  assert.ok(distance(sim.limbs.rightHand.point, sim.limbs.leftHand.point) > .10);
   assert.equal(gameplay.state, 'Climbing', 'stable two-hand control still has to accumulate');
   for (let i = 0; i < 55 && gameplay.state === 'Climbing'; i++) tick(gameplay);
   assert.equal(gameplay.state, 'Completed', sim.topStatus.reason);

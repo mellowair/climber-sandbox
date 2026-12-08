@@ -116,6 +116,7 @@ type ActionCharge = { kind: ActionEnergyCost; points: number; shares: LimbMap<nu
 export class ActionEnergy {
   private pending: ActionCharge[] = [];
   totalSpent = 0;
+  spent = limbMap(() => 0);
   multiplier = 1;
   last: (ActionCharge & { paid: LimbMap<number> }) | null = null;
 
@@ -133,15 +134,17 @@ export class ActionEnergy {
     for (const action of this.pending) {
       const paid = limbMap((id) => {
         const amount = Math.min(limbs[id].stamina, action.points * action.shares[id]);
-        if (amount > 0) this.totalSpent += spend(limbs[id], amount, accumulation?.(id));
-        return amount;
+        const actual = amount > 0 ? spend(limbs[id], amount, accumulation?.(id)) : 0;
+        this.totalSpent += actual;
+        this.spent[id] += actual;
+        return actual;
       });
       this.last = { ...action, paid };
     }
     this.pending.length = 0;
     return true;
   }
-  reset(): void { this.pending.length = 0; this.last = null; this.totalSpent = 0; }
+  reset(): void { this.pending.length = 0; this.last = null; this.totalSpent = 0; this.spent = limbMap(() => 0); }
 }
 
 export function staticCost(limb: Limb, distance: number, charge?: number, adjusting = false) {

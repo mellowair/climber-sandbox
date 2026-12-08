@@ -23,7 +23,8 @@ export function readAbility(profile: AbilityProfile, attribute: AbilityRating, c
       value = limb?.[attribute];
       break;
     case 'FatigueResistance': value = limb?.FatigueResistance ?? (60 + (readAbility(profile, 'Endurance', context) - 60) * .45); break;
-    case 'Focus': case 'Precision': value = profile.body.Focus ?? profile.body.Precision; break;
+    case 'Focus': value = profile.body.Focus ?? profile.body.Precision; break;
+    case 'Precision': value = profile.body.Precision ?? profile.body.Focus; break;
     case 'LegStrength': value = limb?.LegStrength ?? limb?.Strength; break;
     case 'FingerStrength': case 'GripStrength': value = limb?.[attribute] ?? limb?.Grip; break;
     default: value = profile.body[attribute];
@@ -39,7 +40,7 @@ export function rigAbilities(profile: AbilityProfile, base: Abilities): Abilitie
 export function abilityProfile(source?: Abilities): AbilityProfile {
   const selected = (key: Exclude<keyof Abilities, 'jointFlexibility'>) => source?.[key] ?? ABILITY_CURVE.neutral;
   return { body: { Core: selected('Core'), Balance: selected('Balance'), Coordination: selected('Coordination'), Flexibility: selected('Flexibility'),
-    Focus: source?.Focus ?? source?.Precision ?? ABILITY_CURVE.neutral },
+    Focus: source?.Focus ?? source?.Precision ?? ABILITY_CURVE.neutral, ...(source?.Precision !== undefined ? { Precision: source.Precision } : {}) },
     limbs: limbMap((id) => ({ Strength: selected('Strength'), Power: selected('Power'), Endurance: selected('Endurance'),
       Recovery: selected('Recovery'), FatigueResistance: source?.FatigueResistance,
       ...(isHand(id) ? { Grip: selected('Grip'), FingerStrength: source?.FingerStrength, GripStrength: source?.GripStrength }

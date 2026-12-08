@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { DEFAULT_ABILITIES, DEFAULT_BODY, MASS } from '../src/config.ts';
 import { contactPlacement } from '../src/contact-fit.ts';
 import { planDynamic } from '../src/dynamic-plan.ts';
+import { matchHandSpeed } from '../src/dynamic-match.ts';
 import { snapRadii } from '../src/contact-assist.ts';
 import { fatigueAccumulation, initialEnergy, spend, staminaRate } from '../src/energy.ts';
 import { abilityScale, GROWTH_ATTRIBUTES } from '../src/growth.ts';
@@ -17,7 +18,7 @@ import { Simulation } from '../src/simulation.ts';
 import { strengthCapacity } from '../src/support-loads.ts';
 import { abilityPreset, readAbility, rigAbilities } from '../src/support-profile.ts';
 
-test('Focus extends only the best-contact window and legacy ratings load into public attributes', () => {
+test('Focus extends the best-contact radius without changing the ordinary snap radius, and legacy ratings load', () => {
   const base = snapRadii(.72, 60, .18, 'DirectMove', 60);
   const focused = snapRadii(.72, 60, .18, 'DirectMove', 150);
   assert.equal(base.radius, focused.radius);
@@ -161,7 +162,7 @@ test('same 45-degree one-finger Pocket: a standard climber peels and an advanced
   }
 });
 
-test('higher Core changes the real support ratio at the same pins and Coordination extends the post-catch MATCH window', () => {
+test('Core changes support at matched pins; Coordination advances real MATCH access and Focus extends its input time', () => {
   const core = new Simulation(trainingLab('core-lock')!);
   const pins = core.anchors();
   const initial = core.support!.core;
@@ -169,19 +170,32 @@ test('higher Core changes the real support ratio at the same pins and Coordinati
   assert.deepEqual(core.anchors(), pins);
   assert.ok(core.support!.core.ratio < initial.ratio / 2);
   assert.equal(core.support!.core.demand, initial.demand);
-  const readWindow = (name: 'normal' | 'superCoordination') => {
-    const sim = new Simulation(trainingLab('dyno-hang')!);
-    assert.ok(sim.setAbilityProfile(abilityPreset(name)));
+  const readWindow = (coordination: number, focus: number) => {
+    const sim = new Simulation(trainingLab('dyno-match')!);
+    const profile = abilityPreset('normal');
+    profile.body.Coordination = coordination;
+    profile.body.Focus = focus;
+    assert.ok(sim.setAbilityProfile(profile));
+    const volume = sim.holdVolumes.find(({ id }) => id === 'D01')!;
+    const target = panelContact(volume, volume.hold.position, 'rightHand')!;
+    const speed = matchHandSpeed(sim, 'leftHand', target);
     dyno(sim);
     for (let i = 0; i < 60; i++) {
       sim.stepPose();
-      if (sim.limbs.rightHand.contact?.hold.id === 'D01') return sim.dynamic!.matchStatus.remaining;
+      const opportunity = sim.dynamic!.matchStatus;
+      if (opportunity.available) return { time: opportunity.openedAt!, window: opportunity.duration, speed };
     }
-    return 0;
+    assert.fail('Expected a reachable dynamic MATCH');
   };
-  const normal = readWindow('normal');
-  assert.ok(normal > .7);
-  assert.ok(readWindow('superCoordination') > normal + .20);
+  const normal = readWindow(60, 60);
+  const coordinated = readWindow(150, 60);
+  const focused = readWindow(60, 150);
+  assert.ok(coordinated.speed > normal.speed);
+  assert.ok(coordinated.time < readWindow(20, 60).time);
+  assert.equal(coordinated.window, normal.window);
+  assert.ok(focused.window > normal.window + .04);
+  assert.equal(focused.time, normal.time);
+  assert.equal(focused.speed, normal.speed);
 });
 
 test('superhuman energy curves reduce fatigue or improve recovery without combining limb energy', () => {

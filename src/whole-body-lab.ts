@@ -83,7 +83,7 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
     const intent = { limb: 'rightHand', holdId: 'D01', charge: 1, mode: 'DynamicMove', verticalLaunch: recovery } as const;
     const recoveryFoot = { ...route.holds.find(({ id }) => id === 'F02')!, id: 'F03', position: v(.30, .97, .60) };
     return { id, intent, route: author(id, recovery ? { ...route, holds: [...route.holds, recoveryFoot] } : route, intent.holdId,
-      recovery ? '向上满蓄释放右手，抓住 D01 后尝试用自由右脚踩 F03。' : '使用相同的站姿和 D01，对比普通伸手、部分蓄力和满蓄释放。') };
+      recovery ? '按住右手再上划，抓住 D01 后尝试用自由右脚踩 F03。' : '使用相同的站姿和 D01，对比普通伸手、长按松手和上划 Dyno。') };
   }
 
   const left = id.endsWith('-left');

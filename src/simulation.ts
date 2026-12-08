@@ -172,7 +172,7 @@ export class Simulation {
   get fatigue() { return limbMap((id) => this.limbs[id].fatigueMultiplier); }
   readonly session = new ChallengeSession();
   readonly actionEnergy = new ActionEnergy();
-  private sustainedEnergySpent = 0;
+  private sustainedEnergySpent = limbMap(() => 0);
   routeDynos = 0;
   private attemptRunning = false;
   readonly numericSupport: boolean;
@@ -338,7 +338,8 @@ export class Simulation {
     return true;
   }
 
-  get energyConsumed(): number { return this.sustainedEnergySpent + this.actionEnergy.totalSpent; }
+  get energyConsumed(): number { return LIMBS.reduce((total, id) => total + this.energySpentBy(id), 0); }
+  energySpentBy(id: Limb): number { return this.sustainedEnergySpent[id] + this.actionEnergy.spent[id]; }
   rulesAt(holdId?: string) { return routeRules(this.wall, holdId); }
 
   private meetsRouteAbility(id: Limb, action: 'direct' | 'charged-static' | 'dyno'): boolean {
@@ -470,9 +471,10 @@ export class Simulation {
       if (carry) configureEnergy(state, this.limbs[id].stamina, this.limbs[id].accumulatedFatigue);
       return state;
     });
+    this.dynamic?.reset();
     this.actionEnergy.reset();
     this.actionEnergy.multiplier = this.rulesAt().staminaCostMultiplier;
-    this.sustainedEnergySpent = 0;
+    this.sustainedEnergySpent = limbMap(() => 0);
     this.routeDynos = 0;
     this.attemptRunning = false;
     this.lastSupportRelease = null;
@@ -503,7 +505,6 @@ export class Simulation {
     this.lastAction = null;
     this.wholeBodyDrive = null;
     this.wholeBodyStatic = null;
-    this.dynamic?.reset();
     this.qualityFeedback.reset();
     this.swapExits.clear();
     this.poseReport = null;
@@ -1864,6 +1865,7 @@ export class Simulation {
     }
     for (const foot of this.manualFreeLegs) if (this.limbs[foot].contact) this.manualFreeLegs.delete(foot);
     this.stepSupport(dt, !!motion?.pushed && ['Driving', 'Detaching', 'Moving', 'Following', 'Contact'].includes(motion.stage ?? ''));
+    this.dynamic?.settleDiagnostic();
     if (posture && this.manualPostureReport && this.support) {
       const report = this.manualPostureReport;
       report.after = this.rig.centerOfMass;
@@ -3395,7 +3397,7 @@ export class Simulation {
     const state = this.limbs[id];
     const multiplier = amount > 0 ? this.rulesAt(state.contact?.hold.id).staminaCostMultiplier : 1;
     const paid = spend(state, amount * multiplier, this.fatigueGrowth(id));
-    this.sustainedEnergySpent += paid;
+    this.sustainedEnergySpent[id] += paid;
     return paid;
   }
 

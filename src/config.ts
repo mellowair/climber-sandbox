@@ -56,6 +56,7 @@ export const MOVE = {
 export const CLIMB_INPUT = {
   chargeSeconds: 1.2, tapSeconds: 0.16, tapMinTravel: 0.024, tapMaxTravel: 0.043,
   bufferSeconds: 0.55, transitionSeconds: 0.065, neutral: 0.10,
+  dyno: { holdMs: 180, minSwipe: 26, maxSwipe: 38, viewportScale: .078, minUpwardRatio: .76 },
 };
 
 export const LOAD = {
