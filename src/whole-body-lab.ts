@@ -1,7 +1,7 @@
-import { CLIMB_INPUT } from './config.ts';
+import { CLIMB_INPUT, CLOCK } from './config.ts';
 import { panelContact, wallPoint } from './holds.ts';
 import { distance, mix, rad, scale, sub, unit, v } from './math.ts';
-import type { AuthoredRoute, Hold, Limb, PlayerIntent, RouteData } from './model.ts';
+import type { AuthoredRoute, Hold, Limb, PlayerIntent, RouteData, WorldTarget } from './model.ts';
 import { defineRoute } from './route-data.ts';
 import type { Simulation } from './simulation.ts';
 import { abilityPreset } from './support-profile.ts';
@@ -16,6 +16,8 @@ export const WHOLE_BODY_LABS = {
   'frontal-reach': '静态不可达 · 正身伸展',
   'twist-reach': '静态不可达 · 侧身伸展',
   'drop-knee': '双脚转脚与折膝',
+  'leg-prepare-left': '左膝向内 · 准备后出手',
+  'leg-prepare-right': '右膝向内 · 准备后出手',
   flagging: '单脚支撑与旗式平衡',
   'cross-flagging': '内侧与后侧交叉旗式',
   'flag-smear': '悬空与抵墙对照',
@@ -59,7 +61,7 @@ function author(id: WholeBodyLabId, base: RouteData, target: string, description
     style: 'Mixed', status: 'available', segments: base.segments!, startHoldIds: startIds,
     routeHoldIds: base.holds.filter(({ onRoute }) => onRoute !== false).map(({ id }) => id), optionalHoldIds: [],
     specialHolds: [], finishHoldIds: [target],
-    top: { holdId: target, requiredHands: target === 'D01' ? 2 : 1, controlSeconds: .8 },
+    top: { holdId: target, requiredHands: target === 'D01' || id.startsWith('leg-prepare-') ? 2 : 1, controlSeconds: .8 },
     progress: [{ holdIds: [target] }] });
 }
 
@@ -87,10 +89,11 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
   }
 
   const left = id.endsWith('-left');
+  const manualKnee = id === 'leg-prepare-left' || id === 'leg-prepare-right';
   const mirror = left ? -1 : 1;
   const frontal = id.startsWith('frontal');
   const longer = id === 'frontal-reach' || id === 'twist-reach';
-  const folding = id === 'drop-knee' || id === 'flexibility';
+  const folding = id === 'drop-knee' || id === 'flexibility' || manualKnee;
   const flag = id === 'flagging' || id === 'cross-flagging';
   const tension = id === 'tension' || id === 'low-friction' || id === 'weak-hand';
   const tilt = tension ? 45 : frontal || flag ? 0 : 25;
@@ -113,6 +116,7 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
     foothold('F01', leftX, id === 'frontal-reach' ? .29 : id === 'twist-reach' ? .28 : left ? footHeight : .51, folding ? 22 : 0, false),
     foothold('F02', rightX, left ? .51 : footHeight, folding ? -24 : 0, id === 'low-friction'),
     handhold(holdId, targetX, targetY, .133),
+    ...(manualKnee ? [foothold('F03', mirror * -.38, .67, 0, false)] : []),
   ];
   const preparationHeight = 1.04;
   const depth = tension ? .35 : .34;
@@ -120,7 +124,8 @@ export function wholeBodyLab(raw: string | null): WholeBodyLab | undefined {
   const pelvis = v(0, preparationHeight * Math.cos(pitch) - depth * Math.sin(pitch),
     origin.z + preparationHeight * Math.sin(pitch) + depth * Math.cos(pitch));
   const initialPose = { pelvis, pitch, lean: 0 };
-  const description = charge ? `用${left ? '左手' : '右手'}向 A01 释放约 ${Math.round(charge * 100)}% 蓄力，观察蹬伸、脱脚和剩余支撑。`
+  const description = manualKnee ? `选${left ? '左脚' : '右脚'}并打开腿姿态，摇杆向${left ? '右' : '左'}内收，换同侧手抓 A01，再移动另一只脚。`
+    : charge ? `用${left ? '左手' : '右手'}向 A01 释放约 ${Math.round(charge * 100)}% 蓄力，观察蹬伸、脱脚和剩余支撑。`
     : '向 A01 静态移动，观察支撑脚、骨盆、膝部与自由腿。';
   const route = author(id, { ...GYM_ROUTE, wallAngle: tilt, holds, initialPose, startSpawnPosition: pelvis,
     landingZone: undefined, segments: [{ id: 'coordination-wall', label: `协调测试墙 ${tilt}°`, width: 4.2, length: 3.6, angle: tilt, thickness: .16, origin }],
@@ -167,6 +172,47 @@ export function replayWholeBodyLab(lab: WholeBodyLab, sim: Simulation, smear = f
     sim.debugReach('leftFoot', sim.wallPanels[0].at(v(-.42, .66, .015)), smear ? 'grip' : 'free');
     return false;
   };
+  if (lab.id === 'leg-prepare-left' || lab.id === 'leg-prepare-right') {
+    const grip = intent.target;
+    if (!grip) return;
+    const left = intent.limb === 'leftHand';
+    const foot = left ? 'leftFoot' : 'rightFoot', other = left ? 'rightFoot' : 'leftFoot';
+    const steer = v(left ? 1 : -1);
+    const step = sim.holdVolumes.find(({ id }) => id === 'F03')!;
+    const landing: WorldTarget = { holdId: step.id, point: panelContact(step, wallPoint(step.hold, v()), other)!.point };
+    let ticks = 0, since = 0;
+    let stage: 'prepare' | 'hand' | 'settle' | 'foot' | 'confirm' = 'prepare';
+    const enter = (next: typeof stage) => { stage = next; since = ticks; };
+    return (seconds) => {
+      ticks += Math.round(seconds * CLOCK.stepsPerSecond);
+      if (stage === 'prepare') {
+        if (ticks <= 13) sim.aimManualPosture({ subject: foot, wall: steer, screen: steer });
+        else sim.aimManualPosture(null);
+        if (ticks < 20) return true;
+        if (!sim.beginDirect(intent.limb)) return false;
+        enter('hand');
+      }
+      const move = (id: Limb, goal: WorldTarget, speed: number) => sim.aimStatic(scale(sim.directionToTarget(id, goal),
+        Math.min(speed, distance(goal.point, sim.rig.limbs[id].end) * 5)));
+      if (stage === 'hand') {
+        if (ticks - since < 26 && sim.limbs[intent.limb].contact?.hold.id !== grip.holdId) { move(intent.limb, grip, .77); return true; }
+        sim.endStatic();
+        if (sim.limbs[intent.limb].contact?.hold.id !== grip.holdId) return false;
+        enter('settle');
+      }
+      if (stage === 'settle') {
+        if (ticks - since < 15) return true;
+        if (!sim.beginDirect(other)) return false;
+        enter('foot');
+      }
+      if (stage === 'foot') {
+        if (ticks - since < 23 && sim.limbs[other].contact?.hold.id !== landing.holdId) { move(other, landing, .63); return true; }
+        sim.endStatic();
+        enter('confirm');
+      }
+      return ticks - since < 25;
+    };
+  }
   if (!charge) {
     if (!sim.beginDirect(intent.limb)) return;
     return (seconds) => {

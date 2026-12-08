@@ -171,18 +171,20 @@ const input = new InputController(sim, renderer, { stick, canvas, buttons: limbB
 });
 poseToggle.addEventListener('click', () => input.togglePose());
 function reflectPosture() {
-  const active = input.poseMode;
   const subject = input.selected;
+  const available = !isHand(subject);
+  const active = available && input.poseMode;
+  poseToggle.hidden = !available;
+  poseToggle.disabled = !available;
   const report = sim.manualPosture && sim.manualPostureReport?.input.subject === subject ? sim.manualPostureReport : null;
   if (poseToggle.getAttribute('aria-pressed') !== String(active)) poseToggle.setAttribute('aria-pressed', String(active));
   poseStatus.hidden = !active;
-  text(poseLabel, LIMB_LABELS[subject] + (isHand(subject) ? ' · 肩肘' : ' · 髋膝'));
+  text(poseLabel, LIMB_LABELS[subject] + ' · 髋膝');
   const reason = report?.result?.reason;
-  const limit = report?.outcome === 'busy' ? '摆荡中可调整自由肢体'
-    : reason === 'hold-obstacle' || reason === 'wall-clearance' ? '空间受限'
-    : reason === 'fixed-contact' ? '现有接触限制转动'
-    : reason === 'bone-or-joint' || reason === 'target-reach' ? '关节活动受限'
-    : report?.outcome === 'limited' ? '已到可转动范围'
+  const limit = report?.outcome === 'busy' ? '摆荡中可调整自由腿'
+    : report?.outcome === 'limited' && (reason === 'hold-obstacle' || reason === 'wall-clearance') ? '空间受限'
+    : report?.reason === 'knee-bend-sector' ? '已到转动边界'
+    : report?.outcome === 'limited' ? '当前方向受限'
     : report?.postureLimit === 'tension' ? '身体张力不足'
     : report?.postureLimit === 'strength' ? '支撑负荷较高' : '';
   poseLimit.hidden = !limit;

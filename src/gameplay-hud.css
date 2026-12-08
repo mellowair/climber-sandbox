@@ -139,6 +139,7 @@
   font: 700 11px/1 system-ui, sans-serif; pointer-events: auto; touch-action: none;
 }
 .pose-button svg { width: 16px; height: 16px; }
+.pose-button[hidden] { display: none; }
 .pose-button[aria-pressed='true'] { border-color: #f5da97; background: #35473a; color: #ffe3a4; }
 .pose-status {
   position: absolute; white-space: nowrap; inset-inline-end: 0; inset-block-end: 49px; display: grid;

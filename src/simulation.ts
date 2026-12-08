@@ -60,13 +60,19 @@ import { reachFrame } from './reach-inspection.ts';
 import { flagLever, freeLegStyles, wholeBodyStaticPlans } from './whole-body-pose.ts';
 import type { WholeBodyStaticPlan } from './whole-body-pose.ts';
 
-import { postureTarget } from './manual-posture.ts';
-import type { PostureInput } from './manual-posture.ts';
+import { isFoot, LEG_POSTURE, postureTarget } from './manual-posture.ts';
+import type { Foot, PostureInput, PosturePhase } from './manual-posture.ts';
 
 type ManualPostureReport = { input: PostureInput; panel?: string; requested: Pose; accepted: Pose;
   requestedPole?: Vec3; actualPole?: Vec3; outcome: 'applied' | 'limited' | 'busy'; result?: PoseResult;
   before: Vec3; after: Vec3; coreBefore?: number; coreAfter?: number; loadBefore?: LimbMap<number>; loadAfter?: LimbMap<number>;
-  postureLimit?: 'tension' | 'strength'; trials: number; milliseconds: number };
+  postureLimit?: 'tension' | 'strength'; trials: number; milliseconds: number;
+  reason?: string; rejected: { layer: string; reason: string; candidates: number; part?: string; obstacle?: string;
+    boundary?: PoseResult['boundary'] }[];
+  joints?: { requested: number; bend: number; sector: number; hip: number; hipLimit: number; hinge: number;
+    hingeMin: number; hingeMax: number; axial: number; ankle: number; planted?: Vec3; shoe?: number; pelvisDelta: Vec3 } };
+type LegPreparation = { foot: Foot; stage: PosturePhase; base: Pose; stageAt: number; forward: boolean; pole?: Vec3;
+  free?: boolean; action?: Limb; kind?: 'direct' | 'charge' | 'motion'; reason?: string };
 
 export type Preview = {
   origin: Vec3; target: Vec3; direction: Vec3; distance: number; possibleContact: Contact | null;
@@ -181,15 +187,33 @@ export class Simulation {
   supportReason = '';
   manualPosture: PostureInput | null = null;
   manualPostureReport: ManualPostureReport | null = null;
-  private manualPoles: Partial<LimbMap<Vec3>> = {};
-  private manualKneeFacing: Partial<LimbMap<boolean>> = {};
-  private manualFreeLegs = new Set<Limb>();
-  private manualPoleMiss: { limb: Limb; difference: number } | null = null;
+  private legPreparation: LegPreparation | null = null;
+  private lastPostureRelease: string | null = null;
   posturePreferenceFor(limb: Limb): PosePreference | undefined {
-    const pole = this.manualPoles[limb];
-    return pole ? { poles: { [limb]: pole }, poleWeights: { [limb]: this.manualPosture?.subject === limb ? 1 : .76 } } : undefined;
+    const prep = this.legPreparation;
+    const weight = this.preparedWeight;
+    return prep?.foot === limb && prep.pole && weight > 0 ? { poles: { [limb]: prep.pole }, poleWeights: { [limb]: weight } } : undefined;
   }
-  get savedPosture() { return { poles: { ...this.manualPoles }, heldFreeLegs: Array.from(this.manualFreeLegs), override: this.manualPoleMiss }; }
+  private get preparedWeight(): number {
+    const prep = this.legPreparation;
+    if (!prep?.pole) return 0;
+    if (prep.stage === 'ManualAdjusting') return 1;
+    if (prep.stage === 'PreparedPose') return LEG_POSTURE.preference;
+    return prep.stage === 'Executing' ? LEG_POSTURE.preference * clamp01(1 - (this.time - prep.stageAt) / LEG_POSTURE.preferenceSeconds) : 0;
+  }
+  get savedPosture() {
+    const prep = this.legPreparation, weight = this.preparedWeight;
+    const poles: Partial<LimbMap<Vec3>> = prep?.pole && weight ? { [prep.foot]: prep.pole } : {};
+    return { poles, foot: prep?.foot, phase: prep?.stage ?? 'AutoRecovery', weight,
+      active: !!prep, action: prep?.action, heldFreeLegs: prep && this.protectsFreeLeg(prep.foot) ? [prep.foot] : [],
+      override: null, reason: prep?.reason ?? this.lastPostureRelease };
+  }
+
+  private protectsFreeLeg(limb: Limb): boolean {
+    const prep = this.legPreparation;
+    return !!(prep?.foot === limb && prep.free && !this.limbs[limb].contact
+      && (prep.stage === 'ManualAdjusting' || prep.stage === 'PreparedPose' || this.preparedWeight > .12));
+  }
 
   lastSupportRelease: { limb: Limb; reason: string; cause: ContactFailure } | null = null;
   actionFailure: ActionFailure | null = null;
@@ -353,6 +377,7 @@ export class Simulation {
 
   ceaseRouteInput(): void {
     this.aimManualPosture(null);
+    this.releasePreparedPosture('route-ended');
     this.endStatic(false);
     if (this.motion) this.finishMotionEnergy(this.motion);
     this.staticDock = this.motion = this.charging = this.chargeBase = this.swing = null;
@@ -478,10 +503,7 @@ export class Simulation {
     this.routeDynos = 0;
     this.attemptRunning = false;
     this.lastSupportRelease = null;
-    this.manualPosture = this.manualPostureReport = this.manualPoleMiss = null;
-    this.manualPoles = {};
-    this.manualKneeFacing = {};
-    this.manualFreeLegs.clear();
+    this.manualPosture = this.manualPostureReport = this.legPreparation = this.lastPostureRelease = null;
     this.actionFailure = this.supportFailure = this.chargedResolution = null;
     this.previousBodyVelocity = v();
     this.previousAngularVelocity = 0;
@@ -943,6 +965,7 @@ export class Simulation {
     this.swapExits.delete(id);
     Object.assign(this.limbs[id], { contact, phase: 'Attached', impulse });
     this.acceptPose(result);
+    if (this.legPreparation?.stage === 'Executing' && this.legPreparation.action === id) this.releasePreparedPosture('contact-created');
     this.loads = this.computeLoads({});
     this.trackContact(id, 'created', decision.kind, contact, tipError);
     if (this.numericSupport && decision.kind === 'swap') {
@@ -1130,6 +1153,7 @@ export class Simulation {
     if (this.session.expired || this.completed) return false;
     if (!this.meetsRouteAbility(id, dynamic ? 'dyno' : 'charged-static')) return false;
     if (this.paused || this.staticControl || this.staticDock) { this.say('请结束静态操作后再执行动态动作。', 'warn'); return false; }
+    this.usePreparedPosture(id, 'motion');
     this.lastReachInput = intent;
     this.lastReachStart = this.geometryOnly ? reachFrame(this) : null;
     this.directContactTrace = null;
@@ -1144,7 +1168,10 @@ export class Simulation {
       if (started) {
         this.chargeBase = null;
         this.charging = null;
-      } else this.trackContact(id, 'failure', this.lastContactConflict ?? 'dyno-not-started');
+      } else {
+        this.trackContact(id, 'failure', this.lastContactConflict ?? 'dyno-not-started');
+        this.releasePreparedPosture('dyno-not-started');
+      }
       return started;
     }
     if (chargedMode(intent.mode) && (this.bodyState === 'Airborne' || this.bodyState === 'Falling'
@@ -1153,6 +1180,7 @@ export class Simulation {
       this.reportReach(id, intent.target?.point ?? state.point, 'SUPPORT_LIMIT');
       this.reachLevels = { allowed: 2, fixed: 'SUPPORT_LIMIT', result: 'SUPPORT_LIMIT' };
       this.trackContact(id, 'failure', 'SUPPORT_LIMIT');
+      this.releasePreparedPosture('support-limited');
       return false;
     }
     this.avoidance = null;
@@ -1163,6 +1191,7 @@ export class Simulation {
       else if (intent.adjust && state.contact && plan.reason.startsWith('微调目标')) this.spendEnergy(id, MOVE.adjustmentMissCost);
       this.say(plan.reason, 'warn');
       this.trackContact(id, 'failure', this.reachDebug?.failure ?? 'no-valid-target', plan.possibleContact ?? undefined);
+      this.releasePreparedPosture('move-not-started');
       return false;
     }
     if (!this.geometryOnly && !intent.adjust && state.contact && this.supports().length <= 1) { this.say('静态换点需要保留其他支撑。可先移动自由肢体。', 'warn'); return false; }
@@ -1448,7 +1477,9 @@ export class Simulation {
   }
 
   setCharge(input: Charging | null): void {
-    if (this.geometryOnly) this.charging = input;
+    if (!this.geometryOnly) return;
+    if (input) this.usePreparedPosture(input.limb, 'charge');
+    this.charging = input;
   }
 
   get kinematics() {
@@ -1469,16 +1500,66 @@ export class Simulation {
     (this.phase === 'Climbing' || !!this.dynamic && this.bodyState === 'Falling'); }
 
   aimManualPosture(input: PostureInput | null): void {
-    this.manualPosture = input && this.geometryOnly && this.canOperate && !this.paused && !this.actionBusy
+    this.manualPosture = input && isFoot(input.subject) && this.geometryOnly && this.canOperate && !this.paused && !this.actionBusy
       && this.bodyState !== 'Airborne' && this.bodyState !== 'Falling'
       && Number.isFinite(input.wall.x) && Number.isFinite(input.wall.y) ? input : null;
+    const prep = this.legPreparation;
+    if (!this.manualPosture && prep?.stage === 'ManualAdjusting') {
+      if (prep.pole) Object.assign(prep, { stage: 'PreparedPose', stageAt: this.time });
+      else this.legPreparation = null;
+    }
+  }
+
+  private usePreparedPosture(id: Limb, kind: NonNullable<LegPreparation['kind']>): void {
+    const prep = this.legPreparation;
+    if (prep?.stage === 'PreparedPose') Object.assign(prep, { stage: 'Executing', stageAt: this.time, action: id, kind });
+    else if (prep?.stage === 'Executing' && prep.action === id && kind === 'motion') prep.kind = kind;
+  }
+
+  cancelPostureAction(): void {
+    if (this.legPreparation?.stage === 'Executing') this.releasePreparedPosture('input-cancelled');
+  }
+
+  private releasePreparedPosture(reason: string): void {
+    const prep = this.legPreparation;
+    if (!prep || prep.stage === 'Releasing' || prep.stage === 'AutoRecovery') return;
+    Object.assign(prep, { stage: 'Releasing', stageAt: this.time, pole: undefined, free: false, reason });
+    this.lastPostureRelease = reason;
+    this.manualPosture = null;
+  }
+
+  private recoverManualPosture(dt: number): void {
+    const prep = this.legPreparation;
+    if (!prep) return;
+    if (prep.stage === 'Releasing') prep.stage = 'AutoRecovery';
+    if (prep.stage !== 'AutoRecovery') return;
+    if (this.actionBusy || this.playerAdjusting) { prep.stageAt += dt; return; }
+    if (this.time - prep.stageAt > LEG_POSTURE.recoverySeconds) { this.legPreparation = null; return; }
+    if (this.dynamic?.moving) return;
+    const pose = this.pose;
+    const portion = 1 - Math.exp(-5 * dt);
+    const requested = { ...pose, wallRotation: blend(pose.wallRotation ?? v(), prep.base.wallRotation ?? v(), portion),
+      jointTurn: { ...pose.jointTurn, [prep.foot]: mix(pose.jointTurn?.[prep.foot] ?? 0, prep.base.jointTurn?.[prep.foot] ?? 0, portion) } };
+    if (poseAngleDelta(pose, requested) < .0004) return;
+    const result = solvePoseTick({ ...this.poseContext(), requested, candidateLimit: 4, manual: true });
+    if (!result.feasible) return;
+    const contact = this.limbs[prep.foot].contact;
+    if (contact?.footPivot && !contact.auxiliary) {
+      const foot = result.rig.limbs[prep.foot];
+      const approach = sub(foot.end, foot.wrist);
+      const pivot = this.pivotContact(prep.foot, placeContact(prep.foot, contact, this.body, approach), result.rig);
+      if (!pivot || !contactEntryAllowed(pivot, approach)) return;
+      this.limbs[prep.foot].contact = pivot;
+      this.supportDirty = true;
+    }
+    this.acceptPose(result);
   }
 
   private combinedPreference(preference?: PosePreference): PosePreference | undefined {
-    const saved = LIMBS.filter((id) => this.manualPoles[id]);
-    if (!saved.length) return preference;
-    const poleWeights = Object.fromEntries(saved.filter((id) => !preference?.poles?.[id]).map((id) => [id, .76]));
-    return { ...preference, poles: { ...this.manualPoles, ...preference?.poles }, poleWeights: { ...poleWeights, ...preference?.poleWeights } };
+    const foot = this.legPreparation?.foot;
+    const hint = foot && this.posturePreferenceFor(foot);
+    if (!foot) return preference;
+    return { ...preference, followBend: [foot, 'leftHand', 'rightHand'], poles: { ...hint?.poles, ...preference?.poles }, poleWeights: { ...hint?.poleWeights, ...preference?.poleWeights } };
   }
 
   private poseContext(anchors = this.anchors(), goals: Targets = {}) {
@@ -1494,7 +1575,7 @@ export class Simulation {
     const lever = flagLever(this.rig.centerOfMass, anchors, id);
     return freeLegStyles({ pose: this.pose, rig: this.rig, id, goal: goal ?? this.rig.limbs[id].end, anchored: anchors, panel,
       flexibility: this.abilities.Flexibility, coordination: this.profile.body.Coordination, balance: this.profile.body.Balance, swing })
-      .find(({ style, limb, point }) => style !== 'wall' && !this.manualFreeLegs.has(limb) && (this.footRegrab[limb]?.until ?? 0) <= this.time
+      .find(({ style, limb, point }) => style !== 'wall' && !this.protectsFreeLeg(limb) && (this.footRegrab[limb]?.until ?? 0) <= this.time
         && (style === 'hang' || lever !== null && (flagLever(add(this.rig.centerOfMass, scale(sub(point, this.rig.limbs[limb].end), .11)), anchors, id) ?? Infinity) < lever)
         && !tracePanels(this.panels, this.rig.limbs[limb].end, point) && !traceHoldPath(this.volumes, this.rig.limbs[limb].end, point));
   }
@@ -1512,11 +1593,6 @@ export class Simulation {
   private acceptPose(result: { pose: Pose; rig: Skeleton }): void {
     this.pose = result.pose;
     this.rig = result.rig;
-    this.manualPoleMiss = null;
-    for (const id of LIMBS) if (this.manualPoles[id]) {
-      const difference = dot(this.manualPoles[id]!, limbPole(this.rig.limbs[id]));
-      if (difference < .73) this.manualPoleMiss = { limb: id, difference };
-    }
     for (const id of LIMBS) this.limbs[id].point = this.limbs[id].contact?.point ?? result.rig.limbs[id].end;
   }
 
@@ -1743,12 +1819,12 @@ export class Simulation {
   }
 
   private stepManualPosture(input: PostureInput, dt: number): void {
-    const selected = input.subject === 'body' ? undefined : input.subject;
-    const panel = selected ? this.inputPanel(selected) : this.panelAt(this.pose.pelvis);
-    const fatigue = selected ? this.fatigue[selected] : Math.min(...Object.values(this.fatigue));
-    const context = { limb: selected, action: 'joint' as const };
-    const coordination = performanceRating(readAbility(this.profile, 'Coordination', context), 'Coordination') / 100;
-    const balance = performanceRating(readAbility(this.profile, 'Balance', context), 'Balance') / 100;
+    const selected = input.subject;
+    const panel = this.inputPanel(selected);
+    const fatigue = this.fatigue[selected];
+    const abilityContext = { limb: selected, action: 'joint' as const };
+    const coordination = performanceRating(readAbility(this.profile, 'Coordination', abilityContext), 'Coordination') / 100;
+    const balance = performanceRating(readAbility(this.profile, 'Balance', abilityContext), 'Balance') / 100;
     const control = (.70 + .33 * coordination + .12 * balance) * (.64 + .36 * fatigue);
     const source = this.pose;
     const anchors = this.anchors();
@@ -1756,72 +1832,93 @@ export class Simulation {
     const before = this.rig.centerOfMass;
     const previousSupport = this.support;
     const report: ManualPostureReport = { input, panel: panel?.segment.id, requested: source, accepted: source, outcome: 'busy',
-      before, after: before, trials: 0, milliseconds: 0, coreBefore: previousSupport?.core.ratio, loadBefore: previousSupport ? limbMap((id) => previousSupport.limbs[id].ratio) : undefined };
+      before, after: before, trials: 0, milliseconds: 0, rejected: [], coreBefore: previousSupport?.core.ratio, loadBefore: previousSupport ? limbMap((id) => previousSupport.limbs[id].ratio) : undefined };
     this.manualPostureReport = report;
-    if (this.dynamic?.moving && this.bodyState !== 'RelaxedHang' && (!selected || anchors[selected])) return;
+    if (this.dynamic?.moving && this.bodyState !== 'RelaxedHang' && anchors[selected]) { report.reason = 'loaded-foot-in-swing'; return; }
 
-    const flexibility = selected ? this.abilities.jointFlexibility?.[selected] ?? this.abilities.Flexibility : this.abilities.Flexibility;
-    const postureChain = selected ? chainFor(this.body, this.abilities, source, selected) : undefined;
-    const resultChain = selected ? this.rig.limbs[selected] : undefined;
-    const forward = postureChain?.kneeForward;
-    // Keep the selected reference as the knee crosses between the two bend sectors.
-    const facesForward = selected && forward && resultChain
-      ? this.manualKneeFacing[selected] ??= dot(limbPole(resultChain), forward) > .35 : false;
-    const neutral = facesForward ? forward : postureChain?.bend;
-    const target = postureTarget(source, input, panel, selected && resultChain && neutral ? {
-      chain: resultChain, neutral, retained: this.manualPoles[selected], anchored: !!anchors[selected],
+    const flexibility = this.abilities.jointFlexibility?.[selected] ?? this.abilities.Flexibility;
+    const chain = chainFor(this.body, this.abilities, source, selected);
+    const leg = this.rig.limbs[selected];
+    const currentPole = limbPole(leg);
+    const previous = this.legPreparation;
+    const prep = previous?.foot === selected && (previous.stage === 'PreparedPose' || previous.stage === 'ManualAdjusting') ? previous
+      : { foot: selected, stage: 'ManualAdjusting' as const, stageAt: this.time, base: source,
+        forward: !!chain.kneeForward && dot(currentPole, chain.kneeForward) > .35 };
+    this.legPreparation = prep;
+    prep.stage = 'ManualAdjusting';
+    const target = postureTarget(source, input, panel, {
+      chain: leg, neutral: prep.forward ? chain.kneeForward ?? chain.bend : chain.bend, retained: prep.pole, anchored: !!anchors[selected],
       supported: LIMBS.some((id) => id !== selected && anchors[id]),
-    } : undefined, flexibility, control, dt);
+    }, flexibility, control, dt);
+    const contact = this.limbs[selected].contact;
+    const joints = report.joints = { requested: target.delta, bend: target.bend, sector: target.limit, hip: leg.baseAngle,
+      hipLimit: chain.baseLimit, hinge: leg.flex, hingeMin: chain.minFlex, hingeMax: chain.maxFlex, axial: 0,
+      ankle: leg.terminalAngle, planted: contact?.point, shoe: contact?.placement?.footprint.angle, pelvisDelta: target.pelvisDelta };
     report.requested = target.pose;
     report.requestedPole = target.pole;
+    report.actualPole = currentPole;
     report.outcome = 'limited';
-    if (target.limited) { report.actualPole = target.pole; return; }
-    const currentPoles = limbMap((id) => limbPole(this.rig.limbs[id]));
+    if (target.limited) { report.reason = 'knee-bend-sector'; return; }
     const goals: Targets = {};
     for (const id of LIMBS) if (!anchors[id]) goals[id] = ends[id];
-    const candidates = selected ? [[1, true], [.50, true], [.24, true], [.50, false], [.24, false]] as const
-      : [[1, true], [.50, true], [.24, true]] as const;
-    for (const [fraction, follow] of candidates) {
-      const rate = selected && target.pole ? unit(blend(currentPoles[selected], target.pole, fraction), currentPoles[selected]) : undefined;
-      const poles = rate && selected ? { ...currentPoles, [selected]: rate } : currentPoles;
-      const goal = follow ? target.pose : { ...source, jointTurn: target.pose.jointTurn };
-      const requested = blendPose(source, goal, fraction);
-      const result = solvePoseTick({ ...this.poseContext(anchors, goals), requested,
-        preference: { poles, poleWeights: limbMap(() => 1) }, candidateLimit: 6, manual: true });
+    const normal = panel?.normal ?? v(0, 0, 1);
+    const ankle = clamp(leg.terminalAngle + (input.wall.y - Math.abs(input.wall.x) * .40) * rad(3), rad(-16), rad(16));
+    const paths = [
+      { layer: 'hip-knee-shoe', pose: target.pose, fraction: 1, candidates: 4 },
+      { layer: 'local-hip-knee', pose: target.local, fraction: .7, candidates: 3 },
+      { layer: 'ankle-and-pelvis', pose: target.pose, fraction: .72, ankle, candidates: 4 },
+      { layer: 'wall-clearance', pose: { ...target.pose, pelvis: add(target.pose.pelvis, scale(normal, .016)) }, fraction: .6, ankle, candidates: 6 },
+      { layer: 'reduced-step', pose: target.pose, fraction: .31, candidates: 5 },
+      { layer: 'local-reduced-step', pose: target.local, fraction: .27, candidates: 4 },
+    ];
+    const context = this.poseContext(anchors, goals);
+    for (const path of paths) {
+      const rate = unit(blend(currentPole, target.pole, path.fraction), currentPole);
+      const { trials } = report;
+      if (trials >= LEG_POSTURE.candidates) break;
+      const result = solvePoseTick({ ...context, requested: blendPose(source, path.pose, path.fraction),
+        preference: { poles: { [selected]: rate }, poleWeights: { [selected]: 1 },
+          terminalHints: path.ankle === undefined ? undefined : { [selected]: path.ankle } },
+        candidateLimit: Math.min(path.candidates, LEG_POSTURE.candidates - trials), manual: true,
+        onReject: (reason, hit, boundary) => report.rejected.push({ layer: path.layer, reason, candidates: 1, part: hit?.part, obstacle: hit?.obstacle, boundary }) });
       report.trials += result.candidates;
       report.milliseconds += result.milliseconds;
-      if (!report.result) report.result = result;
-      if (!result.feasible) continue;
-      const pole = selected ? limbPole(result.rig.limbs[selected]) : undefined;
-      const changed = poseAngleDelta(result.pose, source) > .001 || selected && distance(result.rig.limbs[selected].joint, this.rig.limbs[selected].joint) > .0005;
-      if (!changed || rate && pole && dot(rate, pole) < .965
-        || LIMBS.some((id) => distance(ends[id], result.rig.limbs[id].end) > POSE_STAGE.contactTolerance)) continue;
-      const contact = selected && !isHand(selected) ? this.limbs[selected].contact : null;
-      if (selected && contact && !contact.auxiliary) {
-        const next = result.rig.limbs[selected];
-        const previous = this.rig.limbs[selected];
-        if (dot(unit(sub(previous.end, previous.wrist)), unit(sub(next.end, next.wrist))) < .99997) {
-          const placed = placeContact(selected, { ...contact, style: 'sideEdge', footPivot: true }, this.body, sub(next.end, next.wrist));
-          const pivot = this.pivotContact(selected, placed, result.rig);
-          if (!pivot) { report.result = { ...result, feasible: false, reason: 'fixed-contact' }; continue; }
-          this.limbs[selected].contact = pivot;
-        }
+      const reject = (reason: string) => {
+        report.rejected.push({ layer: path.layer, reason, candidates: result.candidates,
+          part: result.collision?.part, obstacle: result.obstacleId });
+        if (!report.result || result.collision) report.result = result;
+      };
+      if (!result.feasible) {
+        if (!report.result || result.collision) report.result = result;
+        continue;
       }
-      if (selected && pole) {
-        this.manualPoles[selected] = pole;
-        if (!isHand(selected) && !anchors[selected]) this.manualFreeLegs.add(selected);
+      const next = result.rig.limbs[selected];
+      const pole = limbPole(next);
+      if (dot(rate, pole) < .984) { reject('knee-intent-not-followed'); continue; }
+      if (poseAngleDelta(result.pose, source) <= .001 && distance(next.joint, leg.joint) <= .0005) { reject('no-continuous-progress'); continue; }
+      if (contact && !contact.auxiliary && dot(unit(sub(leg.end, leg.wrist)), unit(sub(next.end, next.wrist))) < .99997) {
+        const placed = placeContact(selected, { ...contact, style: 'sideEdge', footPivot: true }, this.body, sub(next.end, next.wrist));
+        const pivot = this.pivotContact(selected, placed, result.rig);
+        if (!pivot || !contactEntryAllowed(pivot, sub(next.end, next.wrist))) { reject('shoe-or-occupancy'); continue; }
+        this.limbs[selected].contact = pivot;
       }
+      prep.pole = pole;
+      prep.free = !contact;
       this.acceptPose(result);
       this.supportDirty = true;
       this.poseReport = result;
+      Object.assign(joints, { hip: next.baseAngle, hinge: next.flex, ankle: next.terminalAngle,
+        shoe: this.limbs[selected].contact?.placement?.footprint.angle });
       Object.assign(report, { accepted: this.pose, after: this.rig.centerOfMass, actualPole: pole, result, outcome: 'applied' });
       break;
     }
-    if (!report.actualPole && selected) report.actualPole = currentPoles[selected];
+    if (report.outcome === 'limited') report.reason = report.result?.feasible === false ? report.result.reason ?? 'SolverNotConverged' : 'SolverNotConverged';
   }
 
   private stepGeometry(dt: number): void {
+    const priorMotionState = this.bodyState;
     const prior = this.pose;
+    this.recoverManualPosture(dt);
     const motion = this.motion;
     const limb = motion?.trajectories[0].id;
     const beforeEnd = limb && this.rig.limbs[limb].end;
@@ -1840,7 +1937,7 @@ export class Simulation {
       }
       else if (this.swing && !dynamic?.moving) this.stepSwing(dt);
       else if (!dynamic?.moving) this.stepCharge(dt);
-      if (dynamic?.moving) dynamic.step(dt, this.staticLimb ?? (posture?.subject === 'body' ? undefined : posture?.subject));
+      if (dynamic?.moving) dynamic.step(dt, this.staticLimb ?? posture?.subject);
       else dynamic?.decayTransient(dt);
     }
     this.advanceSwapExits();
@@ -1863,8 +1960,13 @@ export class Simulation {
       returnPath.angular = this.angularVelocity;
       returnPath.yaw = this.yawVelocity;
     }
-    for (const foot of this.manualFreeLegs) if (this.limbs[foot].contact) this.manualFreeLegs.delete(foot);
     this.stepSupport(dt, !!motion?.pushed && ['Driving', 'Detaching', 'Moving', 'Following', 'Contact'].includes(motion.stage ?? ''));
+    if (this.legPreparation?.stage === 'Executing' && motion && this.motion !== motion) {
+      this.releasePreparedPosture(this.actionFailure ? 'move-failed' : 'move-ended');
+    }
+    if (this.bodyState !== priorMotionState && ['Airborne', 'Swinging', 'Falling', 'Landed', 'Failed'].includes(this.bodyState)) {
+      this.releasePreparedPosture(this.bodyState);
+    }
     this.dynamic?.settleDiagnostic();
     if (posture && this.manualPostureReport && this.support) {
       const report = this.manualPostureReport;
@@ -1925,6 +2027,7 @@ export class Simulation {
   beginDirect(id: Limb): boolean {
     if (this.staticDock?.id === id) this.cancelDirectDock();
     if (!this.beginStatic(id)) return false;
+    this.usePreparedPosture(id, 'direct');
     this.actionFailure = null;
     this.contactAssist = null;
     this.directContactTrace = null;
@@ -1980,6 +2083,7 @@ export class Simulation {
     if (!this.staticDock?.assist) return;
     this.limbs[this.staticDock.id].phase = 'Free';
     this.staticDock = null;
+    if (this.legPreparation?.kind === 'direct') this.cancelPostureAction();
     this.staticOutcome = 'FreeLimb';
   }
 
@@ -2268,6 +2372,7 @@ export class Simulation {
         }
       }
       if (!alreadyConfirmed && control.moved && acquire) this.contactFeedback(id, state.contact, true, control.before);
+      if (this.legPreparation?.action === id && this.legPreparation.kind === 'direct') this.releasePreparedPosture(acquire ? 'move-ended' : 'input-cancelled');
       return;
     }
     const point = this.rig.limbs[id].end;
@@ -2285,6 +2390,14 @@ export class Simulation {
     this.lastContactConflict = null;
     const blocked = acquire && !kickedOff && this.reportContactBlock(id, point, STATIC_MOVE.dockGap);
     this.lastReach = blocked ? 'miss' : 'free';
+    if (this.legPreparation?.action === id && this.legPreparation.kind === 'direct') this.releasePreparedPosture(acquire ? 'move-ended' : 'input-cancelled');
+    else if (acquire && isFoot(id) && control.moved && this.bodyState !== 'Airborne' && this.bodyState !== 'Falling') {
+      // A player-positioned free foot keeps its counterweight until the next action starts.
+      if (!this.legPreparation || this.legPreparation.stage === 'AutoRecovery' || this.legPreparation.stage === 'Releasing') {
+        this.legPreparation = { foot: id, stage: 'PreparedPose', base: this.pose, stageAt: this.time,
+          forward: false, pole: limbPole(this.rig.limbs[id]), free: true };
+      }
+    }
   }
 
   staticPreview(): Preview | null {
@@ -2560,7 +2673,7 @@ export class Simulation {
     this.nextFlagSmear = this.time + .20;
     const wall = freeLegStyles({ pose: this.pose, rig: this.rig, id, goal, panel, anchored: this.anchors(),
       flexibility: this.abilities.Flexibility, coordination: this.profile.body.Coordination, balance: this.profile.body.Balance })
-      .find(({ limb, style }) => style === 'wall' && panel.local(this.rig.limbs[limb].end).z <= .023
+      .find(({ limb, style }) => style === 'wall' && !this.protectsFreeLeg(limb) && panel.local(this.rig.limbs[limb].end).z <= .023
         && (this.footRegrab[limb]?.until ?? 0) <= this.time);
     if (!wall) return;
     const contact = wallSmear(panel, wall.point, this.volumes, .023);
@@ -2701,7 +2814,7 @@ export class Simulation {
       for (const plan of plans) {
         const flag = plan.flag;
         const normal = panel?.normal ?? v(0, 0, 1);
-        const activeFlag = flag && !this.manualFreeLegs.has(flag.limb) && !goals[flag.limb] && (this.footRegrab[flag.limb]?.until ?? 0) <= this.time
+        const activeFlag = flag && !this.protectsFreeLeg(flag.limb) && !goals[flag.limb] && (this.footRegrab[flag.limb]?.until ?? 0) <= this.time
           && !tracePanels(this.panels, rig.limbs[flag.limb].end, flag.point)
           && !traceHoldPath(this.volumes, rig.limbs[flag.limb].end, flag.point) ? flag : undefined;
         if (plan.technique === 'flag' && !activeFlag) continue;
@@ -2743,6 +2856,12 @@ export class Simulation {
       }
     }
     let result = solvePoseTick({ ...context, requested, candidateLimit: 10, preference: this.combinedPreference(preference) });
+    if (!result.feasible && result.boundary && isHand(result.boundary.limb)) {
+      const inherited = this.combinedPreference(preference);
+      const next = solvePoseTick({ ...context, requested, candidateLimit: 4,
+        preference: { ...inherited, followBend: [...new Set([...(inherited?.followBend ?? []), result.boundary.limb])] } });
+      if (next.feasible) result = { ...next, candidates: result.candidates + next.candidates };
+    }
     if (!result.feasible && tryTurn) {
       const turn = pose.turn ?? 0;
       const side = Math.sign(delta.x) || (id.startsWith('left') ? -1 : 1);
@@ -2798,6 +2917,7 @@ export class Simulation {
     this.staticDock = null;
     this.staticOutcome = 'FreeLimb';
     this.lastReach = 'limited';
+    if (this.legPreparation?.action === id && this.legPreparation.kind === 'direct') this.releasePreparedPosture('dock-failed');
     this.limbs[id].phase = 'Free';
     this.trackContact(id, 'failure', this.lastContactConflict ?? this.reachDebug?.failure ?? 'dock', contact);
     this.say(this.lastContactConflict ? contactConflictText[this.lastContactConflict] + '，原支点保持原位。'
@@ -3489,6 +3609,7 @@ export class Simulation {
   }
 
   private releaseSupport(limb: Limb, cause: ContactFailure): void {
+    this.releasePreparedPosture('support-lost');
     const reason = FAILURE_LABELS[cause];
     this.lastSupportRelease = { limb, cause, reason };
     const load = this.support?.limbs[limb];

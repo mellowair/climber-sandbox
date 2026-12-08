@@ -41,8 +41,7 @@ function continuous(sim: Simulation, next: Skeleton): boolean {
 export function dynamicPose(sim: Simulation, pose: Pose, anchors: Targets, free: LimbMap<Vec3>, goals: Targets = {}, blocked?: (hit: BodyCollision) => void) {
   const check = checkPose({ current: sim.pose, previous: sim.rig, body: sim.body, abilities: sim.abilities,
     anchors, free, goals, mass: sim.mass, volumes: sim.holdVolumes, bounds: sim.wall.bounds, panels: sim.wallPanels,
-    preference: sim.manualPosture && sim.manualPosture.subject !== 'body' && !sim.actionBusy
-      ? sim.posturePreferenceFor(sim.manualPosture.subject) : undefined }, pose);
+    preference: sim.manualPosture && !sim.actionBusy ? sim.posturePreferenceFor(sim.manualPosture.subject) : undefined }, pose);
   const hit = (!check.feasible && check.collision) || (check.feasible && sweepBody(sim.body, sim.rig, check.rig, sim.wallPanels, sim.holdVolumes));
   if (hit) { blocked?.(hit); return null; }
   return check.feasible && continuous(sim, check.rig) ? { pose, rig: check.rig } : null;

@@ -2,6 +2,7 @@ import { CLIMB_INPUT } from './config.ts';
 import { clamp, clamp01, length, mix, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
 import { isHand } from './model.ts';
+import { isFoot } from './manual-posture.ts';
 import type { Limb, PlayerIntent, WorldTarget } from './model.ts';
 import type { ContactAlignment } from './simulation.ts';
 import type { Preview, Simulation } from './simulation.ts';
@@ -44,6 +45,7 @@ export class PlayControls {
       this.direct = null;
       this.sim.setCharge(null);
       this.selected = event.otherLimb;
+      if (isHand(this.selected)) this.poseMode = false;
       this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
       this.lastSwap = { from: event.limb, to: event.otherLimb, time: sim.time, waited: this.waitNeutral };
       this.changed();
@@ -51,7 +53,7 @@ export class PlayControls {
   }
 
   togglePose(): boolean {
-    if (this.press || this.queued || this.sim.actionBusy || !this.sim.canOperate) return false;
+    if (!isFoot(this.selected) || this.press || this.queued || this.sim.actionBusy || !this.sim.canOperate) return false;
     this.stopDirect(false);
     this.sim.cancelDirectDock();
     this.sim.aimManualPosture(null);
@@ -92,6 +94,7 @@ export class PlayControls {
     this.sim.aimManualPosture(null);
     this.stopDirect(false);
     this.selected = limb;
+    if (isHand(limb)) this.poseMode = false;
     this.waitNeutral = this.magnitude > CLIMB_INPUT.neutral;
     this.changed();
   }
@@ -120,7 +123,7 @@ export class PlayControls {
         this.poseMode = false;
         this.submit(intent);
       }
-    }
+    } else if (!released && !press.consumed) this.sim.cancelPostureAction();
     this.changed();
   }
 
@@ -148,9 +151,15 @@ export class PlayControls {
   }
 
   prepare(now: number, direction: Vec2, aim: Vec2, projectDirection?: ContactAlignment, screen: Vec2 = direction): void {
-    this.sim.aimManualPosture(null);
     this.sim.dynamic?.aimAir(null);
     const press = this.press?.consumed ? null : this.press;
+    if (!press && !this.queued && !this.waitNeutral && this.poseMode && isFoot(this.selected)
+      && this.magnitude > CLIMB_INPUT.neutral && this.sim.phase === 'Climbing'
+      && this.sim.bodyState !== 'Airborne' && this.sim.bodyState !== 'Falling') {
+      this.sim.aimManualPosture({ subject: this.selected, screen, wall: direction });
+      return;
+    }
+    this.sim.aimManualPosture(null);
     if (press || this.queued) {
       if (press && this.isCharging(now)) {
         if (this.poseMode) {
@@ -180,10 +189,6 @@ export class PlayControls {
     }
     if (this.magnitude <= CLIMB_INPUT.neutral) {
       this.stopDirect(true);
-      return;
-    }
-    if (this.poseMode) {
-      this.sim.aimManualPosture({ subject: this.selected, screen, wall: direction });
       return;
     }
     if (!this.direct && this.sim.beginDirect(this.selected)) this.direct = this.selected;
@@ -216,6 +221,7 @@ export class PlayControls {
     this.waitNeutral = false;
     this.magnitude = 0;
     this.sim.setCharge(null);
+    this.sim.cancelPostureAction();
   }
 
   reset(): void {

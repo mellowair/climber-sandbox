@@ -22,7 +22,7 @@ const angle = (value: number) => `${deg(value).toFixed(1)}°`;
 const staticNames = { centered: '正身移动', rotate: '侧身调整', 'drop-knee': '折膝', flag: '旗式平衡' };
 const flagNames = { side: '标准旗式', inside: '内侧旗式', back: '后侧交叉', outside: '外侧旗式', wall: '抵墙', hang: '自然下垂' };
 
-export function mountPoseDebug(sim: Simulation, control: () => { enabled: boolean; subject: Limb | 'body' }) {
+export function mountPoseDebug(sim: Simulation, control: () => { enabled: boolean; subject: Limb }) {
   const manual = document.querySelector<HTMLElement>('#manual-pose-metrics')!;
   const metrics = document.querySelector('#physics-metrics')!;
   const rows = document.querySelector('#force-rows')!;
@@ -73,26 +73,33 @@ export function mountPoseDebug(sim: Simulation, control: () => { enabled: boolea
     if (manual.parentElement?.matches('[open]')) {
       const { enabled, subject } = control();
       const data = sim.manualPostureReport;
-      const rig = subject === 'body' ? undefined : sim.rig.limbs[subject];
-      const limit = subject === 'body' ? undefined : chainFor(sim.body, sim.abilities, sim.pose, subject);
+      const foot = data?.input.subject;
+      const rig = foot ? sim.rig.limbs[foot] : undefined;
+      const limit = foot ? chainFor(sim.body, sim.abilities, sim.pose, foot) : undefined;
       const degrees = (p?: Vec3) => p ? vector({ x: deg(p.x), y: deg(p.y), z: deg(p.z) }, 1) + '°' : '—';
       const rates = (loads?: Partial<Record<Limb, number>>) => loads ? LIMBS.map((id) => percent(loads[id] ?? 0)).join(' / ') : '—';
       const actual = data?.accepted;
       const requested = data?.requested;
-      const override = sim.savedPosture.override;
+      const history = sim.savedPosture;
+      const joint = data?.joints;
       assign(manual, [
-        `${enabled ? 'Pose' : 'Move'} · ${subject === 'body' ? '身体' : LIMB_LABELS[subject]} · 墙段 ${data?.panel ?? '—'}`,
+        `${enabled ? '腿部姿态' : '移动'} · ${LIMB_LABELS[subject]} · 墙段 ${data?.panel ?? '—'}`,
+        `姿态 ${history.phase} · 偏好权重 ${percent(history.weight)} · 控制 ${history.foot ?? '自动'} · 结束原因 ${history.reason ?? '—'}`,
         `摇杆屏幕 ${data ? `${data.input.screen.x.toFixed(2)} / ${data.input.screen.y.toFixed(2)}` : '—'} · 墙面 ${data?.input.wall.x.toFixed(2) ?? '—'} / ${data?.input.wall.y.toFixed(2) ?? '—'}`,
         `Pole 请求 ${data?.requestedPole ? vector(data.requestedPole) : '—'} · 实际 ${rig ? vector(limbPole(rig)) : '—'}`,
         `骨盆旋转 XYZ ${degrees(requested?.wallRotation)} → ${degrees(actual?.wallRotation)} · 躯干扭转 ${angle(actual?.torsoTurn ?? 0)}`,
-        `肩髋额外旋转 ${requested && subject !== 'body' ? angle(requested.jointTurn?.[subject] ?? 0) : '—'} → ${actual && subject !== 'body' ? angle(actual.jointTurn?.[subject] ?? 0) : '—'}`,
+        `髋部旋转 ${requested && foot ? angle(requested.jointTurn?.[foot] ?? 0) : '—'} → ${actual && foot ? angle(actual.jointTurn?.[foot] ?? 0) : '—'}`,
         `当前关节限幅 ±${angle(manualJointRange(sim.abilities.Flexibility))} · 身体旋转限幅 ±${angle(manualBodyRange(sim.abilities.Flexibility))}`,
         limit && rig ? `根关节 ${angle(rig.baseAngle)} / ${angle(limit.baseLimit)} · 肘膝 ${angle(rig.flex)} [${angle(limit.minFlex)}, ${angle(limit.maxFlex)}] · 手腕脚踝 ${angle(rig.terminalAngle)} [${angle(limit.terminalRange.min)}, ${angle(limit.terminalRange.max)}]` : '',
-        rig ? `根 ${vector(rig.root)} · 肘膝 ${vector(rig.joint)} · 末端 ${vector(rig.end)} · 接触点 ${sim.limbs[subject as Limb].contact ? vector(sim.limbs[subject as Limb].contact!.point) : '自由'}` : '',
+        rig ? `髋 ${vector(rig.root)} · 膝 ${vector(rig.joint)} · 鞋尖 ${vector(rig.end)}` : '',
+        joint ? `弯曲平面请求 ${angle(joint.requested)} · 当前 ${angle(joint.bend)} / ±${angle(joint.sector)} · 膝轴向自由度 ${angle(joint.axial)}` : '',
+        joint ? `踩点 ${joint.planted ? vector(joint.planted) : '自由'} · 鞋底 ${joint.shoe === undefined ? '—' : angle(joint.shoe)} · 骨盆请求 Δ ${vector(joint.pelvisDelta)} m` : '',
         `重心 m ${data ? vector(data.before) + ' → ' + vector(data.after) : '—'} · 核心 ${data?.coreBefore == null ? '—' : percent(data.coreBefore)} → ${data?.coreAfter == null ? '—' : percent(data.coreAfter)}`,
         `负荷 左手 / 右手 / 左脚 / 右脚 · ${rates(data?.loadBefore)} → ${rates(data?.loadAfter)}`,
-        `结果 ${data?.outcome ?? '—'} · ${data?.result?.reason ? poseFailureText[data.result.reason] : data?.postureLimit ?? '—'} · ${data?.result?.collision?.part ?? '—'} / ${data?.result?.collision?.obstacle ?? '—'}`,
-        `已检查候选 ${data?.trials ?? 0} · ${data?.milliseconds.toFixed(2) ?? '—'} ms · 自动偏好覆盖 ${override ? `${LIMB_LABELS[override.limb]} · 法定连续姿态要求 · 方向余弦 ${override.difference.toFixed(2)}` : '—'}`,
+        `结果 ${data?.outcome ?? '—'} · ${data?.reason ?? data?.postureLimit ?? '—'} · ${data?.result?.collision?.part ?? '—'} / ${data?.result?.collision?.obstacle ?? '—'}`,
+        `已检查候选 ${data?.trials ?? 0} · ${data?.milliseconds.toFixed(2) ?? '—'} ms`,
+        ...(data?.rejected.map(({ layer, reason, candidates, part, obstacle, boundary }) => `${layer} · ${reason} · ${candidates} · ${part ?? '—'} / ${obstacle ?? '—'}`
+          + (boundary ? ` · ${LIMB_LABELS[boundary.limb]} ${(boundary.jointStep * 100).toFixed(1)} cm / ${angle(boundary.swing)}` : '')) ?? []),
       ].filter(Boolean).join('\n'));
     }
     const posture = sim.posture;
