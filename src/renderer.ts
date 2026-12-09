@@ -34,6 +34,8 @@ import type { CharacterMode, CharacterRenderer } from './character-renderer.ts';
 
 const OUTLINE = '#26383a';
 const TEXTURE = { width: 560, height: 392 };
+const ROCK_ART_SCALE = 3;
+const OUTPUT_SCALE = 2;
 export const LIMB_COLOR: Record<Limb, string> = { leftHand: '#e99581', rightHand: '#f0bd68', leftFoot: '#91b4dd', rightFoot: '#a0c79b' };
 
 type Layers = { image: CanvasImageSource; pivot: Vec2; offset?: Vec2; angleOffset?: number; layer?: number };
@@ -132,7 +134,8 @@ export class Renderer {
   private referenceHeight = 0;
   private volumes: readonly HoldVolume[] = [];
   private panels: readonly SegmentFrame[];
-  private rockArt = new Map<HoldVolume, { canvas: HTMLCanvasElement; outline: HTMLCanvasElement; x: number; y: number; label: Vec2; areas: Partial<Record<'hand' | 'foot', Vec2[][]>> }>();
+  private rockArt = new Map<HoldVolume, { canvas: HTMLCanvasElement; outline: HTMLCanvasElement; x: number; y: number; width: number; height: number;
+    label: Vec2; areas: Partial<Record<'hand' | 'foot', Vec2[][]>> }>();
   private lastFrame?: { rig: Skeleton; aim: Preview | null; key: string };
   private ctx: CanvasRenderingContext2D;
   private background: HTMLCanvasElement;
@@ -140,6 +143,7 @@ export class Renderer {
   private scale: number;
   private origin: Vec2;
   private canvas: HTMLCanvasElement;
+  private raster = { width: 1, height: 1 };
   private skin: Skin;
   private readonly route: RouteData;
   private readonly scenery: readonly GymFacet[];
@@ -185,9 +189,9 @@ export class Renderer {
   }
 
   clientPoint(point: Vec3): Vec2 {
-    const { x, y } = this.project(point);
+    const { x, y } = this.camera.project(this.projection.project(point));
     const rect = this.canvas.getBoundingClientRect();
-    return { x: rect.left + x * rect.width / this.canvas.width, y: rect.top + y * rect.height / this.canvas.height };
+    return { x: rect.left + x * rect.width / this.raster.width, y: rect.top + y * rect.height / this.raster.height };
   }
 
   private projectDepth(point: Vec2 | Vec3): Vec3 {
@@ -301,8 +305,8 @@ export class Renderer {
 
   private screenPoint(clientX: number, clientY: number): Vec2 {
     const box = this.canvas.getBoundingClientRect();
-    return this.camera.unproject({ x: (clientX - box.x) * this.canvas.width / box.width,
-      y: (clientY - box.y) * this.canvas.height / box.height });
+    return this.camera.unproject({ x: (clientX - box.x) * this.raster.width / box.width,
+      y: (clientY - box.y) * this.raster.height / box.height });
   }
 
   pickAt(clientX: number, clientY: number): WorldTarget | null {
@@ -323,9 +327,10 @@ export class Renderer {
     if (box.width < 1 || box.height < 1) return;
     const detail = this.characterMode === 'model' && this.character?.available ? 2 : 1;
     const { width, height } = gymRasterSize(box.width, box.height, detail, this.scenePixelHeight);
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+    if (this.raster.width !== width || this.raster.height !== height) {
+      this.raster = { width, height };
+      this.canvas.width = width * OUTPUT_SCALE;
+      this.canvas.height = height * OUTPUT_SCALE;
       this.lastFrame = undefined;
     }
     this.ctx.imageSmoothingEnabled = false;
@@ -391,20 +396,30 @@ export class Renderer {
     this.camera.setBounds(projectedBounds(corners.map((p) => this.projection.project(p))));
     this.rockArt.clear();
     const marks = routeLandmarks(this.route);
+    const occluders = this.faces.map(({ face, owner }) => ({ face, owner,
+      bounds: projectedBounds(face.points.map((p) => this.project(p))) }));
     for (const [index, volume] of volumes.entries()) {
       const points = volume.surfaces.flatMap(({ points }) => points.map((p) => this.project(p)));
       const bounds = projectedBounds(points);
       const x = Math.floor(bounds.minX) - 3;
       const y = Math.floor(bounds.minY) - 3;
       const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(bounds.maxX) - x + 4;
-      canvas.height = Math.ceil(bounds.maxY) - y + 4;
+      const width = Math.ceil(bounds.maxX) - x + 4;
+      const height = Math.ceil(bounds.maxY) - y + 4;
+      canvas.width = width * ROCK_ART_SCALE;
+      canvas.height = height * ROCK_ART_SCALE;
       const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-      ctx.translate(-x, -y);
+      ctx.setTransform(ROCK_ART_SCALE,0,0,ROCK_ART_SCALE,-x*ROCK_ART_SCALE,-y*ROCK_ART_SCALE);
       this.paintHold(ctx, volume, marks.get(volume.id));
       const paint = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const detail = new ClimbDepth(canvas.width, canvas.height);
+      detail.rebuild(occluders.filter(({ bounds: b }) => b.maxX >= x && b.minX <= x + width && b.maxY >= y && b.minY <= y + height),
+        (point) => {
+          const p = this.projectDepth(point);
+          return v((p.x - x) * ROCK_ART_SCALE, (p.y - y) * ROCK_ART_SCALE, p.z);
+        });
       for (let row = 0; row < canvas.height; row++) for (let col = 0; col < canvas.width; col++) {
-        if (!this.depth.rockPixelVisible(x + col, y + row, index)) paint.data[(row * canvas.width + col) * 4 + 3] = 0;
+        if (!detail.rockPixelVisible(col, row, index)) paint.data[(row * canvas.width + col) * 4 + 3] = 0;
       }
       ctx.putImageData(paint, 0, 0);
       const outline = document.createElement('canvas');
@@ -412,11 +427,12 @@ export class Renderer {
       outline.height = canvas.height;
       const border = outline.getContext('2d')!;
       border.fillStyle = '#fff2ce';
+      const edge = ROCK_ART_SCALE;
       const alpha = (col: number, row: number) => paint.data[(row * canvas.width + col) * 4 + 3] > 62;
-      for (let row = 1; row < canvas.height - 1; row++) for (let col = 1; col < canvas.width - 1; col++) {
-        if (!alpha(col,row) && (alpha(col-1,row) || alpha(col+1,row) || alpha(col,row-1) || alpha(col,row+1))) border.fillRect(col,row,1,1);
+      for (let row = edge; row < canvas.height - edge; row++) for (let col = edge; col < canvas.width - edge; col++) {
+        if (!alpha(col,row) && (alpha(col-edge,row) || alpha(col+edge,row) || alpha(col,row-edge) || alpha(col,row+edge))) border.fillRect(col,row,1,1);
       }
-      this.rockArt.set(volume, { canvas, outline, x, y, areas: {}, label: { x: this.project(volume.point).x, y: bounds.maxY + 4 } });
+      this.rockArt.set(volume, { canvas, outline, x, y, width, height, areas: {}, label: { x: this.project(volume.point).x, y: bounds.maxY + 4 } });
     }
     for (const [canvas, paint] of [[this.background, true], [this.qualityLayer, false]] as const) {
       const ctx = canvas.getContext('2d')!;
@@ -512,8 +528,9 @@ export class Renderer {
       this.lastFrame?.rig === sim.rig && this.lastFrame.aim === aim && this.lastFrame.key === key) return;
     this.lastFrame = { rig: sim.rig, aim, key };
     const ctx = this.ctx;
+    ctx.setTransform(OUTPUT_SCALE,0,0,OUTPUT_SCALE,0,0);
     ctx.fillStyle = this.panels.length ? GYM_COLORS.room : '#294039';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.fillRect(0, 0, this.raster.width, this.raster.height);
     const pivot = this.camera.project({ x: 0, y: 0 });
     const ratio = this.camera.scale / this.scale;
     ctx.save();
@@ -718,8 +735,8 @@ export class Renderer {
     }
     ctx.restore();
     if (view.gravity) {
-      this.arrow({ x: 27, y: this.canvas.height - 52 }, this.projection.direction(this.panels.length ? v(0, -1) : gravityDirection(sim.wallAngle), sim.rig.centerOfMass), 24, '#b64e3b');
-      label(ctx, 'G', { x: 18, y: this.canvas.height - 54 }, '#3a3128');
+      this.arrow({ x: 27, y: this.raster.height - 52 }, this.projection.direction(this.panels.length ? v(0, -1) : gravityDirection(sim.wallAngle), sim.rig.centerOfMass), 24, '#b64e3b');
+      label(ctx, 'G', { x: 18, y: this.raster.height - 54 }, '#3a3128');
     }
   }
 
@@ -1012,7 +1029,9 @@ export class Renderer {
   private hold(ctx: CanvasRenderingContext2D, volume: HoldVolume, names: boolean): void {
     const art = this.rockArt.get(volume);
     if (!art) return;
-    ctx.drawImage(art.canvas, art.x, art.y);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(art.canvas, art.x, art.y, art.width, art.height);
+    ctx.imageSmoothingEnabled = false;
     if (names) label(ctx, volume.id, art.label, '#5a4f3e');
   }
 
@@ -1036,19 +1055,20 @@ export class Renderer {
       const face = points.map((point) => this.project(point));
       const normal = unit(points.reduce((sum,p) => add(sum,normalAt(surface,p)), v()), surface.normal);
       const depth = points.reduce((sum, p) => sum + (volume.panel?.local(p).z ?? p.z), 0) / points.length;
-      poly(ctx, face, resinPixel(pigment, normal, GYM_SUN, halfway, roughness,
+      poly(ctx, face, resinPixel(pigment, normal, GYM_SUN, halfway, kind === 'top' ? roughness : RESIN.sideRoughness,
         kind === 'top' ? resinDepthShade(hold, depth) : 1, kind !== 'top'));
       // Draw surface-anchored samples before the nearer faces and wall-depth cutout.
       const [a, b, c] = face;
       const area = Math.abs((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)) / 2;
-      const count = Math.min(12, Math.floor(area / 8 + resinNoise(seed,index)));
+      const count = Math.min(24, Math.floor(area / 3 + resinNoise(seed,index)));
       for (let j = 0; j < count; j++) {
-        const key = index * 40 + j * 3;
+        const key = index * 76 + j * 3;
         const r = Math.sqrt(resinNoise(seed, key)), s = resinNoise(seed, key+1);
         const x = a.x + r * ((1-s)*(b.x-a.x) + s*(c.x-a.x));
         const y = a.y + r * ((1-s)*(b.y-a.y) + s*(c.y-a.y));
         ctx.fillStyle = resinNoise(seed,key+2) < .62 ? RESIN.darkGrain + '2c' : RESIN.lightGrain + '49';
-        ctx.fillRect(Math.floor(x),Math.floor(y),1,1);
+        const grain = 1 / ROCK_ART_SCALE;
+        ctx.fillRect(Math.floor(x / grain) * grain,Math.floor(y / grain) * grain,grain,grain);
       }
     }
     if (mark) {
@@ -1344,7 +1364,7 @@ export class Renderer {
       if (!highlight) continue;
       ctx.save();
       ctx.globalAlpha = highlight;
-      ctx.drawImage(art.outline, art.x, art.y);
+      ctx.drawImage(art.outline, art.x, art.y, art.width, art.height);
       ctx.restore();
     }
     if (model && this.characterMode !== 'original') {

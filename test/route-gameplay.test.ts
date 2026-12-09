@@ -290,7 +290,7 @@ test('left P02 auto-grabs from the same stable stance below the old assist score
 
 test('the selected route supplies the same physical walls, holds and active landmarks to preview and climb', () => {
   const { sim, history, gameplay } = session();
-  assert.deepEqual(ROUTES.map(({ id }) => id), [FOLDED_ROUTE.id, PRIMER_ROUTE.id]);
+  assert.deepEqual(ROUTES.map(({ id }) => id), [PRIMER_ROUTE.id, FOLDED_ROUTE.id]);
   assert.deepEqual(sim.wallPanels.map(({ segment }) => segment.angle), [-12, 0, 15, 45, 90]);
   assert.equal(sim.holdVolumes.length, 21);
   const volume = sim.holdVolumes.find(({ hold }) => hold.type === 'Volume')!;

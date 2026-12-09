@@ -41,7 +41,7 @@ import { BODY_BUILDS, bodyFromBuild, buildFromHeight } from './body-profile.ts';
 import type { BodyBuild } from './body-profile.ts';
 import { GameplayHUD, hudStyle } from './gameplay-hud.ts';
 import { mountGameplaySettings } from './gameplay-settings.ts';
-import { FOLDED_ROUTE, ROUTES, ROUTE_STYLES } from './route-data.ts';
+import { FOLDED_ROUTE, PRIMER_ROUTE, ROUTES, ROUTE_STYLES } from './route-data.ts';
 import { RouteGameplay } from './route-gameplay.ts';
 import { RouteHistory } from './route-results.ts';
 import type { RouteResult } from './route-results.ts';
@@ -909,6 +909,17 @@ function updateInterface(aim: Preview | null, fps: number): void {
   const targetRock = targetId && sim.wall.holds.find((hold) => hold.id === targetId && hold.onRoute !== false);
   targetRockType.hidden = !gameplay.canInput || !targetRock;
   if (targetRock) text(targetRockType, holdName(targetRock));
+  const primerCue = get('primer-cue');
+  primerCue.hidden = route.id !== PRIMER_ROUTE.id || !gameplay.canInput || input.charging;
+  if (!primerCue.hidden) {
+    const highFeet = [sim.limbs.leftFoot, sim.limbs.rightFoot]
+      .filter(({ contact }) => contact?.hold.id === 'B05' || contact?.hold.id === 'B06').length;
+    text(primerCue, sim.topStatus.hands.length ? '双手稳住同一个结束点'
+      : highFeet === 2 ? '双脚踩稳可短歇。长按手键再松手出手'
+      : highFeet === 1 ? '抬高另一只脚，可用姿态键转膝'
+      : gameplay.progress > 0 ? '抓稳大把手，选脚抬高'
+      : '点选一只手，用摇杆够上方大把手');
+  }
   const action = sim.actionState;
   const modeLabel = input.charging ? (input.dynamicReady ? '可上划爆发' : aim?.cooperation ? '协同发力' : '静态蓄力')
     : action === 'ChargedStaticExecuting' && sim.reachLevels?.cooperation ? '协同发力' : actionNames[action];

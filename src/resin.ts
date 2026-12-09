@@ -7,7 +7,8 @@ import type { Surface } from './route-geometry.ts';
 export const RESIN = { sideRoughness: .78, metalness: 0, darkGrain: '#362831', lightGrain: '#fff0d9' };
 
 export function resinRoughness(hold: Readonly<Hold>): number {
-  return hold.type === 'Volume' ? .83 : hold.type === 'Sloper' ? .54 : hold.type === 'Foothold' ? .72 : .61;
+  return hold.type === 'Volume' ? .83 : hold.type === 'Sloper' ? .56 : hold.type === 'Foothold' ? .75
+    : hold.type === 'Crimp' || hold.type === 'Edge' ? .67 : .61;
 }
 
 /** Interpolate across cast resin, keeping the crisp creases on board facets and thin edges. */

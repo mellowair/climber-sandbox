@@ -46,6 +46,15 @@ test('stage 4B — measured rates interpolate, add bounded overload cost and use
   close(staminaRate('leftFoot', 0, 100, 60), 4);
 });
 
+test('the beginner economy affects only continuous hand drain and tapers out at overload', () => {
+  const rate = (limb: Limb, ratio: number, scale: number) => staminaRate(limb, ratio, 60, 60, 100, scale);
+  close(rate('leftHand', .8, .85), rate('leftHand', .8, 1) * .85);
+  close(rate('rightHand', .96, .85), rate('rightHand', .96, 1) * .925);
+  close(rate('rightHand', 1.12, .85), rate('rightHand', 1.12, 1));
+  close(rate('leftHand', .1, .85), rate('leftHand', .1, 1));
+  close(rate('rightFoot', .8, .85), rate('rightFoot', .8, 1));
+});
+
 test('Part 3 ordinary feet endure 12 seconds at 0°, 30° and 45° while the hands spend stamina', () => {
   const author = wholeBodyLab('twist-right')!.route;
   const local = wallFrames(author)[0].local(author.initialPose.pelvis);

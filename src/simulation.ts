@@ -2702,6 +2702,8 @@ export class Simulation {
         if (reached || left) {
           const loads = this.numericSupport ? this.supportReading(this.supports()).forces : undefined;
           this.qualityFeedback.confirm(id, state.contact, this.time, before, this.contactTechnique(id, state.contact, loads?.[id])!);
+          // A regrip can earn Perfect before automatic docking is considered in this same tick.
+          if (this.blocksPerfectMovement(id, magnitude)) { control.capture = undefined; return; }
         }
       }
       if (!isHand(id) && before && state.contact && distance(before.point, state.contact.point) > .002
@@ -3728,7 +3730,8 @@ export class Simulation {
       const context = { limb: id, action: 'energy' as const, holdType: state.contact?.hold.type, gripMode: state.contact?.placement?.gripMode };
       const Endurance = readAbility(this.profile, 'Endurance', context);
       const Recovery = readAbility(this.profile, 'Recovery', context);
-      state.staminaChangeRate = this.phase === 'Ground' || this.bodyState === 'Landed' ? 0 : staminaRate(id, item.ratio, Endurance, Recovery, state.stamina);
+      state.staminaChangeRate = this.phase === 'Ground' || this.bodyState === 'Landed' ? 0
+        : staminaRate(id, item.ratio, Endurance, Recovery, state.stamina, state.contact ? this.wall.steadyHandDrainScale : 1);
       this.spendEnergy(id, -state.staminaChangeRate * dt);
       const prior = state.instability;
       state.instability = localInstability(prior, item.ratio, dt);

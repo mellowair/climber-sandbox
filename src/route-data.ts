@@ -75,6 +75,8 @@ export function validateRoute(route: AuthoredRoute): string[] {
     errors.push('Invalid landing zone');
   if (!validId(route.id)) errors.push('Invalid route id');
   if (route.routeColor && !/^#[0-9a-f]{6}$/i.test(route.routeColor)) errors.push('Invalid route color');
+  if (route.steadyHandDrainScale !== undefined && (!Number.isFinite(route.steadyHandDrainScale)
+    || route.steadyHandDrainScale < .8 || route.steadyHandDrainScale > 1)) errors.push('Invalid steady hand drain scale');
   if (![route.name, route.label, route.difficulty, route.description].every((value) => value.trim())) errors.push('Missing route display text');
   if (!Object.hasOwn(ROUTE_STYLES, route.style)) errors.push('Unknown route style');
   if (!['draft', 'available', 'archived'].includes(route.status)) errors.push('Unknown route status');
@@ -197,10 +199,16 @@ const starterHold = (from: string, id: string, wallRegion: string, x: number, y:
   ...hallHolds.find((hold) => hold.id === from)!, id, wallRegion, position: v(starterX + x, y, depth), rotationDeg: 0,
   color: blue, model: hallModels[from], ...extra,
 });
-const primerHolds = [
+const stepHold = (from: string, id: string, wallRegion: string, x: number, y: number): Hold => {
+  const hold = starterHold(from, id, wallRegion, x, y, .12);
+  const resize = ({ x, y }: { x: number; y: number }) => v(x * 1.14, y * 1.08);
+  return { ...hold, size: resize(hold.size), effective: resize(hold.effective),
+    contactPatches: { hand: [], foot: hold.contactPatches!.foot.map((patch) => ({ ...patch, radius: resize(patch.radius) })) } };
+};
+const primerHolds: Hold[] = [
   starterHold('F01', 'B01', 'slab', -.35, 1.48, .12), starterHold('F02', 'B02', 'slab', .37, 1.56, .12),
   starterHold('J01', 'B03', 'vertical', -.33, .53, .14), starterHold('J02', 'B04', 'vertical', .33, .56, .14),
-  starterHold('F01', 'B05', 'vertical', -.28, .31, .12), starterHold('F02', 'B06', 'vertical', .37, .37, .12, { model: 'micro-shelf' }),
+  stepHold('F01', 'B05', 'vertical', -.28, .31), { ...stepHold('F02', 'B06', 'vertical', .37, .37), model: 'micro-shelf' },
   starterHold('J01', 'B07', 'vertical', -.34, .97, .15, { model: 'jug-lobe' }), starterHold('J02', 'B08', 'vertical', .34, 1.00, .15),
   starterHold('R03', 'B09', 'slope', .05, .43, .186, { preferredDirection: v(0, 1, -.54) }),
 ];
@@ -227,8 +235,8 @@ export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
 
 const primerSpawn = wallFrames(FOLDED_ROUTE).find(({ segment }) => segment.id === 'vertical')!.at(v(starterX, .125, .39));
 export const PRIMER_ROUTE = defineRoute({ ...FOLDED_ROUTE,
-  id: 'blue-slope', label: '蓝坡', name: '蓝坡', difficulty: '基础', routeColor: blue,
-  description: '沿右侧蓝色岩点热身，从垂直墙过渡到 15° 仰角，双手控制顶部 Jug。',
+  id: 'blue-slope', label: '蓝坡', name: '蓝坡', difficulty: '新手', routeColor: blue, steadyHandDrainScale: .85,
+  description: '先练移动与换脚，在中段大把手调整站位，再轻蓄力到 15° 仰角顶部。',
   startSpawnPosition: primerSpawn, initialPose: { pelvis: primerSpawn, pitch: .02, lean: 0 },
   initialContacts: { leftHand: { holdId: 'B03', local: v() }, rightHand: { holdId: 'B04', local: v() },
     leftFoot: { holdId: 'B01', local: v() }, rightFoot: { holdId: 'B02', local: v() } },
@@ -237,4 +245,4 @@ export const PRIMER_ROUTE = defineRoute({ ...FOLDED_ROUTE,
   progress: [{ holdIds: ['B07', 'B08'], limbs: hands }, { holdIds: ['B09'], limbs: hands }],
 });
 
-export const ROUTES: readonly AuthoredRoute[] = [FOLDED_ROUTE, PRIMER_ROUTE];
+export const ROUTES: readonly AuthoredRoute[] = [PRIMER_ROUTE, FOLDED_ROUTE];

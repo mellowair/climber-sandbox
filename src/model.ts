@@ -175,6 +175,7 @@ export type RouteData = {
   name?: string;
   difficulty?: string;
   routeColor?: string;
+  steadyHandDrainScale?: number;
   style?: RouteStyle;
   description?: string;
   status?: RouteStatus;

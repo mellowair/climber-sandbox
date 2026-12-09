@@ -27,12 +27,13 @@ export function loadRate(limb: Limb, ratio: number): number {
   return Math.max(-ENERGY.exhaustion[key], mix(lower[key], upper[key], (safe - lower.ratio) / (upper.ratio - lower.ratio)));
 }
 
-export function staminaRate(limb: Limb, ratio: number, endurance: number, recovery: number, stamina = ENERGY.max): number {
+export function staminaRate(limb: Limb, ratio: number, endurance: number, recovery: number, stamina = ENERGY.max, steadyHandDrainScale = 1): number {
   const rate = loadRate(limb, ratio);
   // Smooth the compounding drain as hands tire. Keep fresh efforts and overload rates intact.
   const sustainedLoad = 1 - clamp01((ratio - .68) / .82);
   const tired = clamp01((85 - stamina) / 25);
-  const sustainable = rate < 0 && isHand(limb) ? 1 - .28 * sustainedLoad * tired : 1;
+  const economy = 1 - (1 - steadyHandDrainScale) * (1 - clamp01((ratio - .80) / .32));
+  const sustainable = rate < 0 && isHand(limb) ? (1 - .28 * sustainedLoad * tired) * economy : 1;
   return rate * sustainable * (rate < 0 ? (1.4 - clamp(endurance, 0, 100) / 150) / (1 + GROWTH_CURVES.Endurance.gain * growthFraction(endurance, 'Endurance'))
     : recoveryFactor(recovery));
 }

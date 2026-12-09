@@ -217,7 +217,7 @@ input[type='range'] { width: 100%; min-height: 24px; margin: 0; accent-color: va
   border-radius: 8px;
   background: #655e50;
 }
-#wall-canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; user-select: none; cursor: crosshair; }
+#wall-canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; cursor: crosshair; }
 #route-canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; user-select: none; cursor: grab; }
 #route-canvas:active { cursor: grabbing; }
 .route-tools { display: none; }

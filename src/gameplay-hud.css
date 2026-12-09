@@ -28,6 +28,8 @@
 [data-full-stage='true'] #sim-time { justify-self: end; color: #f0e7cc; }
 [data-full-stage='true'] #route-progress { color: #cbd8c8; }
 .target-rock-type { grid-column: 1 / -1; color: #f8dca4; font-size: 11px; line-height: 1.2; white-space: nowrap; }
+.primer-cue { position: absolute; top: calc(100% + 5px); left: 0; width: max-content; max-width: min(34vw, 186px);
+  border-radius: 5px; background: var(--hud-glass); color: #f8ebd3; padding: 5px 7px; font-size: 11px; line-height: 1.35; pointer-events: none; }
 .shell[data-dev='false'] #wall-type { display: none; }
 [data-full-stage='true'][data-dev='true'] #wall-type { display: inline; grid-column: 1 / -1; font-size: 10px; }
 [data-full-stage='true'] .hud-progress-track { display: block; grid-column: 1 / -1; height: 2px; background: #e3e5c54d; border-radius: 2px; }
