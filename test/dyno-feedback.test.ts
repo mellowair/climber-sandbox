@@ -95,6 +95,19 @@ test('an accepted endpoint sweep samples a contact interval missed by both outer
   assert.equal(probes.length, 6);
 });
 
+test('a real Jug catch after unsupported flight earns Perfect using its actual impact reaction', () => {
+  const { sim, events } = setup(dynamicLab('reach')!);
+  let freeFlight = false;
+  for (let i = 0; i < 35 && !events.some(({ type }) => type === 'ContactPerfect'); i++) {
+    freeFlight ||= sim.posture.contacts.length === 0 && sim.bodyState === 'Airborne';
+    checkedStep(sim);
+  }
+  assert.ok(freeFlight);
+  assert.deepEqual(sim.posture.contacts.map(({ limb, holdId }) => [limb, holdId]), [['rightHand', 'D01']]);
+  assert.ok(events.some(({ type, holdId, quality }) => type === 'ContactPerfect' && holdId === 'D01' && quality === 1));
+  assert.ok(events.some(({ type, holdId }) => type === 'impact' && holdId === 'D01'));
+});
+
 test('steering a free leg in flight changes the foot and body orientation without adding linear impulse', () => {
   const next = (steer: boolean) => {
     const { sim, dynamic } = setup('dyno-match');

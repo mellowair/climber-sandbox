@@ -31,6 +31,7 @@ export function predictMatch(sim: Simulation, primary: Hand, hand: Hand, target:
   const limit = contactCapacity(target.hold);
   if (!limit.allowMatch || limit.maxHandContacts < 2 || limit.maxTotalContacts < 2) return { reason: '目标点不支持双手' };
   const volume = sim.holdVolumes.find(({ id }) => id === target.hold.id);
+  if (volume?.hold.onRoute === false) return { reason: '其他线路的岩点' };
   if (!volume || horizon <= 0) return { reason: '没有剩余抓点时间' };
   const chain = sim.rig.limbs[hand];
   const initial = sim.limbs[hand].contact;

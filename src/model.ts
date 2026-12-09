@@ -82,6 +82,7 @@ export type Hold = {
   rotationDeg: number;
   wallRegion: string;
   onRoute?: boolean;
+  color?: string;
   grip: number;
   step: number;
   sweetSpots: readonly Vec2[];
@@ -172,6 +173,7 @@ export type RouteData = {
   id?: string;
   name?: string;
   difficulty?: string;
+  routeColor?: string;
   style?: RouteStyle;
   description?: string;
   status?: RouteStatus;

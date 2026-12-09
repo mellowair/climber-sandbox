@@ -1,9 +1,10 @@
 import { hasContactSurface } from './contact-surfaces.ts';
 import { finitePoint, rad, v } from './math.ts';
 import { LIMBS } from './model.ts';
-import type { AuthoredRoute, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
+import type { AuthoredRoute, Hold, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
 import { GYM_ROUTE } from './test-wall.ts';
 import { validAbilityValue } from './growth.ts';
+import { wallFrames } from './wall-segments.ts';
 
 export type { AuthoredRoute, RouteLocalRules, RouteMilestone, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
 
@@ -72,6 +73,7 @@ export function validateRoute(route: AuthoredRoute): string[] {
     || zone.minX >= zone.maxX || zone.minZ >= zone.maxZ || zone.height < 0))
     errors.push('Invalid landing zone');
   if (!validId(route.id)) errors.push('Invalid route id');
+  if (route.routeColor && !/^#[0-9a-f]{6}$/i.test(route.routeColor)) errors.push('Invalid route color');
   if (![route.name, route.label, route.difficulty, route.description].every((value) => value.trim())) errors.push('Missing route display text');
   if (!Object.hasOwn(ROUTE_STYLES, route.style)) errors.push('Unknown route style');
   if (!['draft', 'available', 'archived'].includes(route.status)) errors.push('Unknown route status');
@@ -97,6 +99,7 @@ export function validateRoute(route: AuthoredRoute): string[] {
   }
   const holds = new Map<string, RouteData['holds'][number]>();
   for (const hold of route.holds) {
+    if (hold.color && !/^#[0-9a-f]{6}$/i.test(hold.color)) errors.push(`Invalid hold color ${hold.id}`);
     if (!validId(hold.id) || holds.has(hold.id)) errors.push(`Invalid or duplicate hold ${hold.id}`);
     if (!segmentIds.has(hold.wallRegion)) errors.push(`Unknown wall ${hold.wallRegion} for ${hold.id}`);
     if (!finitePoint(hold.position) || hold.position.z < 0 || !positivePair(hold.size) || !Number.isFinite(hold.rotationDeg)
@@ -125,7 +128,7 @@ export function validateRoute(route: AuthoredRoute): string[] {
   if (!finitePoint(pelvis) || ![lean, pitch, turn ?? 0, headPitch ?? 0].every(Number.isFinite)) errors.push('Invalid start pose');
   const top = route.top;
   const finish = holds.get(top.holdId);
-  if (!primary.has(top.holdId) || !finish || !hasContactSurface(finish, 'rightHand') || !route.finishHoldIds.includes(top.holdId)
+  if (!primary.has(top.holdId) || !finish || !hasContactSurface({ ...finish, onRoute: true }, 'rightHand') || !route.finishHoldIds.includes(top.holdId)
     || (top.requiredHands !== undefined && top.requiredHands !== 1 && top.requiredHands !== 2)
     || (top.region && (!finitePair(top.region.center) || !positivePair(top.region.radius)))
     || [top.controlSeconds, top.maximumSpeed, top.maximumAngularSpeed, top.maximumLoadRatio]
@@ -155,7 +158,8 @@ export function defineRoute(route: AuthoredRoute): AuthoredRoute {
   const errors = validateRoute(route);
   if (errors.length) throw new Error(`${route.id}: ${errors.join(', ')}`);
   const playable = new Set([...route.routeHoldIds, ...route.optionalHoldIds]);
-  return { ...route, holds: route.holds.map((hold) => ({ ...hold, onRoute: playable.has(hold.id) })) };
+  return { ...route, holds: route.holds.map((hold) => ({ ...hold, onRoute: playable.has(hold.id),
+    ...(route.routeColor && playable.has(hold.id) && hold.type !== 'Volume' ? { color: route.routeColor } : {}) })) };
 }
 
 const hands = ['leftHand', 'rightHand'] as const;
@@ -184,13 +188,27 @@ const hallHolds = GYM_ROUTE.holds.map((hold) => {
 const hallSpawn = v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(startSlope) + .22,
   GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope) + .14);
 const padFront = (hallPanels[0].origin?.z ?? 0) + .08;
+const starterX = 2.64;
+const blue = '#4f86ab', rust = '#bd734f';
+const starterHold = (from: string, id: string, wallRegion: string, x: number, y: number, depth: number, extra: Partial<Hold> = {}): Hold => ({
+  ...hallHolds.find((hold) => hold.id === from)!, id, wallRegion, position: v(starterX + x, y, depth), rotationDeg: 0,
+  color: blue, ...extra,
+});
+const primerHolds = [
+  starterHold('F01', 'B01', 'slab', -.35, 1.48, .12), starterHold('F02', 'B02', 'slab', .37, 1.56, .12),
+  starterHold('J01', 'B03', 'vertical', -.33, .53, .14), starterHold('J02', 'B04', 'vertical', .33, .56, .14),
+  starterHold('F01', 'B05', 'vertical', -.28, .31, .12), starterHold('F02', 'B06', 'vertical', .37, .37, .12),
+  starterHold('J01', 'B07', 'vertical', -.34, .97, .15), starterHold('J02', 'B08', 'vertical', .34, 1.00, .15),
+  starterHold('R03', 'B09', 'slope', .05, .43, .186, { preferredDirection: v(0, 1, -.54) }),
+];
+const sharedHolds = [...hallHolds.map((hold) => hold.type === 'Volume' ? hold : { ...hold, color: rust }), ...primerHolds];
 export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   ...GYM_ROUTE,
-  id: 'folded', name: '折角', difficulty: '进阶', style: 'Mixed', status: 'available',
+  id: 'folded', name: '折角', difficulty: '进阶', style: 'Mixed', status: 'available', routeColor: rust,
   description: '从平衡起步，越过折面与大体块，在屋檐处双手控制结束点。',
   bounds: { minX: -hallWidth / 2, maxX: hallWidth / 2, minY: 0, maxY: hallHeight + .18 },
   segments: hallPanels,
-  holds: hallHolds,
+  holds: sharedHolds,
   startSpawnPosition: hallSpawn,
   landingZone: { minX: -hallWidth / 2 - .12, maxX: hallWidth / 2 + .12, minZ: padFront, maxZ: padFront + hallWidth * .41, height: .07 },
   initialPose: { ...GYM_ROUTE.initialPose, pelvis: hallSpawn, pitch: -.27 },
@@ -204,4 +222,16 @@ export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   top: GYM_ROUTE.top!,
 });
 
-export const ROUTES: readonly AuthoredRoute[] = [FOLDED_ROUTE];
+const primerSpawn = wallFrames(FOLDED_ROUTE).find(({ segment }) => segment.id === 'vertical')!.at(v(starterX, .125, .39));
+export const PRIMER_ROUTE = defineRoute({ ...FOLDED_ROUTE,
+  id: 'blue-slope', label: '蓝坡', name: '蓝坡', difficulty: '基础', routeColor: blue,
+  description: '沿右侧蓝色岩点热身，从垂直墙过渡到 15° 仰角，双手控制顶部 Jug。',
+  startSpawnPosition: primerSpawn, initialPose: { pelvis: primerSpawn, pitch: .02, lean: 0 },
+  initialContacts: { leftHand: { holdId: 'B03', local: v() }, rightHand: { holdId: 'B04', local: v() },
+    leftFoot: { holdId: 'B01', local: v() }, rightFoot: { holdId: 'B02', local: v() } },
+  startHoldIds: ['B01', 'B02', 'B03', 'B04'], routeHoldIds: primerHolds.map(({ id }) => id), optionalHoldIds: [],
+  finishHoldIds: ['B09'], top: { ...FOLDED_ROUTE.top, holdId: 'B09' }, specialHolds: [{ holdId: 'B09', kind: 'matching' }],
+  progress: [{ holdIds: ['B07', 'B08'], limbs: hands }, { holdIds: ['B09'], limbs: hands }],
+});
+
+export const ROUTES: readonly AuthoredRoute[] = [FOLDED_ROUTE, PRIMER_ROUTE];

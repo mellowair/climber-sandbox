@@ -28,7 +28,7 @@ import type { ActionProfile, ActionTier } from './climb-motion.ts';
 import { followStrip, nearestPanel, reachSectionRadius, stripAlong, stripPoint, tracePanels, wallBounds, wallFrames } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 import { ClimbEvents } from './climb-events.ts';
-import { ContactFeedback } from './contact-feedback.ts';
+import { CONTACT_FEEDBACK, ContactFeedback, contactTechnique } from './contact-feedback.ts';
 import { CONTACT_MANAGEMENT, contactConflictText, contactPriority, decideContact, occupiedContacts } from './contact-management.ts';
 import type { ContactConflict, ContactDecision } from './contact-management.ts';
 import { contactEntryAllowed, partialContact, placeContact } from './contact-fit.ts';
@@ -138,6 +138,7 @@ type DirectContactTrace = { limb: Limb; origin: Vec3; attempted: Vec3; target?: 
 type DirectPath = { via: Vec3[]; swap: boolean; fit: FittedContact };
 type DirectCapture = { sample: Contact; assist: AssistReading; via: Vec3[]; heading: Vec3; kind: 'assisted' | 'near-surface' | 'support-recovery' | 'surface-contact' };
 type StaticControl = { id: Limb; from: Vec3; before?: Contact; direction: Vec2; moved: boolean; travel: number; leftHold: boolean;
+  blockedSince?: number; blockedHeading?: Vec3;
   footExit?: string; exitIntent?: { heading: Vec3; travel: number };
   region?: string; along?: number; auto?: { at: number; ids: Set<string> }; lastFriction?: number;
   assist?: { speed: number; next: number; heading: Vec3; projectDirection?: ContactAlignment; reading?: AssistReading };
@@ -150,6 +151,9 @@ type FittedContact = {
 };
 type ContactAuditEntry = { action: number; time: number; limb: Limb; stage: 'input' | 'search' | 'failure' | 'created' | 'cleared';
   reason: string; data: ReturnType<Simulation['contactAuditFrame']> };
+type ControlFrame = { time: number; body: Body; profile: AbilityProfile; pose: Pose; rig: Skeleton;
+  limbs: LimbMap<{ contact: Contact | null; stamina: number; accumulatedFatigue: number; instability: number }>;
+  velocity: Vec3; angular: number; yaw: number; unstable: number; preparation: LegPreparation | null };
 type ContactFit = (anchors: Targets, goals: Targets) => { pose: Pose; rig: Skeleton } | null;
 type PostureBenefit = { leverBefore: number; leverAfter: number; momentBefore: number; momentAfter: number };
 type KneeDrive = { kneeDrop: number; hipIn: number; reachGain: number; footPressure: number; opposingForce: number };
@@ -189,6 +193,8 @@ export class Simulation {
   manualPostureReport: ManualPostureReport | null = null;
   private legPreparation: LegPreparation | null = null;
   private lastPostureRelease: string | null = null;
+  private actionWatch: { motion: Motion; at: number } | null = null;
+  controlFaults: { time: number; owner: string; reason: string; limb?: Limb; boundary?: PoseResult['boundary'] }[] = [];
   posturePreferenceFor(limb: Limb): PosePreference | undefined {
     const prep = this.legPreparation;
     const weight = this.preparedWeight;
@@ -207,6 +213,24 @@ export class Simulation {
     return { poles, foot: prep?.foot, phase: prep?.stage ?? 'AutoRecovery', weight,
       active: !!prep, action: prep?.action, heldFreeLegs: prep && this.protectsFreeLeg(prep.foot) ? [prep.foot] : [],
       override: null, reason: prep?.reason ?? this.lastPostureRelease };
+  }
+
+  get controlReading() {
+    return { direct: this.staticControl?.id, dock: this.staticDock?.id, motion: this.motion?.stage,
+      dynamic: this.dynamic?.stage, charge: this.charging?.limb, manual: this.manualPosture?.subject,
+      speed: this.velocity, anchorErrors: limbMap((limb) => this.limbs[limb].contact
+        ? distance(this.rig.limbs[limb].end, this.limbs[limb].contact!.point) : null), faults: this.controlFaults };
+  }
+
+  private recordControlFault(owner: string, reason: string, limb?: Limb): void {
+    this.controlFaults = [...this.controlFaults.slice(-15), { time: this.time, owner, reason, limb, boundary: this.poseReport?.boundary }];
+    if (reason === 'continuity-request-ended' && LIMBS.every((id) => this.controlFaults.some((fault) =>
+      fault.limb === id && fault.reason === reason && this.time - fault.time <= 2.5))
+      && !this.controlFaults.some((fault) => fault.owner === 'global' && this.time - fault.time <= 2.5)) {
+      this.controlFaults.push({ time: this.time, owner: 'global', reason: 'all-limbs-continuity-exhausted' });
+      this.releasePreparedPosture('all-limbs-continuity-exhausted');
+      this.chargeBase = null;
+    }
   }
 
   private protectsFreeLeg(limb: Limb): boolean {
@@ -281,6 +305,8 @@ export class Simulation {
   private contactAction = 0;
   private contactAuditKeys = new Set<string>();
   private contactAuditInput: { time: number; direction: Vec2 }[] = [];
+  private contactAuditLimb: Limb | null = null;
+  private actionStartFrame: ControlFrame | null = null;
   lastDirectConfirmation: DirectContactTrace | null = null;
   contactAssist: AssistReading | null = null;
   lastContactTrigger: AssistReading['trigger'];
@@ -504,6 +530,8 @@ export class Simulation {
     this.attemptRunning = false;
     this.lastSupportRelease = null;
     this.manualPosture = this.manualPostureReport = this.legPreparation = this.lastPostureRelease = null;
+    this.actionWatch = null;
+    this.controlFaults = [];
     this.actionFailure = this.supportFailure = this.chargedResolution = null;
     this.previousBodyVelocity = v();
     this.previousAngularVelocity = 0;
@@ -539,6 +567,8 @@ export class Simulation {
     this.reachDebug = null;
     this.reachLevels = null;
     this.lastReachInput = this.lastReachStart = null;
+    this.contactAuditLimb = null;
+    this.actionStartFrame = null;
     this.lastReach = null;
     this.lastContactConflict = null;
     this.lastSwapReason = null;
@@ -786,7 +816,8 @@ export class Simulation {
 
   contactDecision(id: Limb, contact: Contact, swap = false, leaving: ReadonlySet<Limb> = new Set()): ContactDecision {
     const floor = this.rulesAt(contact.hold.id).minimumContactQuality[isHand(id) ? 'hand' : 'foot'];
-    if (contact.quality + 1e-9 < floor || (!contact.auxiliary && this.wall.routeHoldIds && contact.hold.onRoute === false)) {
+    if (contact.quality + 1e-9 < floor || contact.hold.onRoute === false
+      || this.wall.routeHoldIds && this.wall.holds.some((hold) => hold.id === contact.hold.id && hold.onRoute === false)) {
       return { kind: 'blocked', reason: 'route' };
     }
     const placed = contact.placement ? contact : this.place(id, contact);
@@ -833,7 +864,7 @@ export class Simulation {
 
   private contactCandidates(id: Limb, target: Vec3, gap: number, holdId?: string) {
     if (!this.panels.length) return contactsAt(holdId ? this.wall.holds.filter((hold) => hold.id === holdId) : this.wall.holds, id, target);
-    const volumes = holdId ? this.volumes.filter((volume) => volume.id === holdId) : this.volumes;
+    const volumes = this.volumes.filter((volume) => volume.hold.onRoute !== false && (!holdId || volume.id === holdId));
     const found = contactsAtWorld(volumes, id, target, gap);
     if (!isHand(id)) for (const volume of volumes) {
       if (found.some((contact) => contact.hold.id === volume.id)) continue;
@@ -863,7 +894,7 @@ export class Simulation {
 
   private markedContacts(id: Limb, lock: WorldTarget, adjust: boolean, leaving?: ReadonlySet<Limb>): Contact[] {
     const volume = this.volumes.find(({ id }) => id === lock.holdId);
-    if (!volume) return [];
+    if (!volume || volume.hold.onRoute === false) return [];
     const samples = [lock.point];
     if (!adjust && this.occupiedContacts(lock.holdId).some(({ limb }) => limb !== id)) {
       samples.push(...sharingSamples(volume, id, lock.point, .10).map(({ point }) => point));
@@ -937,7 +968,7 @@ export class Simulation {
     return null;
   }
 
-  commitContact(fit: FittedContact, impulse = 0, before?: Contact): boolean {
+  commitContact(fit: FittedContact, impulse = 0, before?: Contact, reaction?: Vec3): boolean {
     const { id, contact, current, result, exit, decision } = fit;
     const tip = result.rig.limbs[id];
     const tipError = distance(tip.end, contact.point);
@@ -980,7 +1011,7 @@ export class Simulation {
       point: contact.point, holdId: contact.hold.id, quality: contact.quality });
     if (decision.kind === 'match' && !before && !contact.auxiliary) this.events.emit({ type: isHand(id) ? 'HandMatch' : 'FootMatch', limb: id, otherLimb: decision.peer,
       point: contact.point, holdId: contact.hold.id, quality: contact.quality });
-    this.contactFeedback(id, contact, !!before, before);
+    this.contactFeedback(id, contact, !!before, before, reaction);
     return true;
   }
 
@@ -1478,7 +1509,10 @@ export class Simulation {
 
   setCharge(input: Charging | null): void {
     if (!this.geometryOnly) return;
-    if (input) this.usePreparedPosture(input.limb, 'charge');
+    if (input) {
+      this.qualityFeedback.clearInput(input.limb);
+      this.usePreparedPosture(input.limb, 'charge');
+    }
     this.charging = input;
   }
 
@@ -1920,14 +1954,27 @@ export class Simulation {
     const prior = this.pose;
     this.recoverManualPosture(dt);
     const motion = this.motion;
+    if (motion && this.actionWatch?.motion !== motion) this.actionWatch = { motion, at: this.time };
+    if (motion && this.actionWatch && this.time - this.actionWatch.at > 4.5) {
+      this.recordControlFault('charged', 'motion-time-budget', motion.trajectories[0]?.id);
+      if (motion.recovery) this.endChargedReturn(motion, false);
+      else {
+        this.finishMotionEnergy(motion);
+        this.motion = null;
+        for (const { id } of motion.trajectories) this.limbs[id].phase = this.limbs[id].contact ? 'Attached' : 'Free';
+      }
+      this.releasePreparedPosture('motion-time-budget');
+    }
+    if (!this.motion) this.actionWatch = null;
     const limb = motion?.trajectories[0].id;
     const beforeEnd = limb && this.rig.limbs[limb].end;
     if (this.actionBusy || this.staticControl || this.staticDock || this.charging) this.swing = null;
-    const posture = !motion && !this.staticControl && !this.staticDock && !this.charging ? this.manualPosture : null;
-    const dynamic = motion ? null : this.dynamic;
+    const activeMotion = this.motion;
+    const posture = !activeMotion && !this.staticControl && !this.staticDock && !this.charging ? this.manualPosture : null;
+    const dynamic = activeMotion ? null : this.dynamic;
     if (dynamic?.busy) dynamic.step(dt);
     else {
-      if (motion) this.stepGeometryMotion(motion, dt);
+      if (activeMotion) this.stepGeometryMotion(activeMotion, dt);
       else if (this.staticControl) this.stepStatic(dt);
       else if (this.staticDock) this.stepDock();
       else if (posture) {
@@ -2025,7 +2072,7 @@ export class Simulation {
   }
 
   beginDirect(id: Limb): boolean {
-    if (this.staticDock?.id === id) this.cancelDirectDock();
+    if (this.staticDock) this.cancelDirectDock();
     if (!this.beginStatic(id)) return false;
     this.usePreparedPosture(id, 'direct');
     this.actionFailure = null;
@@ -2043,7 +2090,87 @@ export class Simulation {
     this.contactAction++;
     this.contactAuditKeys.clear();
     this.contactAuditInput = [];
+    this.contactAuditLimb = id;
+    this.actionStartFrame = structuredClone(this.controlFrame());
     this.trackContact(id, 'input', kind, undefined, undefined, intent);
+  }
+
+  private controlFrame(): ControlFrame {
+    return { time: this.time, body: this.body, profile: this.profile, pose: this.pose, rig: this.rig,
+      limbs: limbMap((id) => {
+        const { contact, stamina, accumulatedFatigue, instability } = this.limbs[id];
+        return { contact, stamina, accumulatedFatigue, instability };
+      }), velocity: this.velocity, angular: this.angularVelocity, yaw: this.yawVelocity,
+      unstable: this.unstable, preparation: this.legPreparation };
+  }
+
+  exportControlSnapshot() {
+    return { version: 1, route: this.wall, current: this.controlFrame(), start: this.actionStartFrame,
+      owner: this.controlReading, motion: this.bodyState, intent: this.lastReachInput, input: this.contactAuditInput,
+      inputLimb: this.contactAuditLimb, candidate: this.poseReport, manual: this.manualPostureReport,
+      recent: this.contactAudit, load: this.support, feedback: limbMap((id) => ({ ...this.contactTechnique(id), grace: this.perfectGrace(id) })) };
+  }
+
+  restoreControlFrame(frame: ControlFrame): boolean {
+    const { body, profile, pose, rig, limbs } = frame;
+    if (!this.geometryOnly || !validBody(body) || !validAbilityProfile(profile) || !finitePoint(frame.velocity)
+      || ![frame.time, frame.angular, frame.yaw, frame.unstable].every(Number.isFinite)) return false;
+    const abilities = rigAbilities(profile, DEFAULT_ABILITIES);
+    const points = limbMap((id) => rig.limbs[id].end);
+    if (!LIMBS.every((id) => finitePoint(points[id]) && [limbs[id].stamina, limbs[id].accumulatedFatigue, limbs[id].instability].every(Number.isFinite))) return false;
+    const anchors: Targets = {};
+    const contacts = limbMap((id) => {
+      const original = limbs[id].contact;
+      if (!original || !finitePoint(original.point)) return null;
+      const match = [...this.contactCandidates(id, original.point, .006, original.hold.id), this.smear(id, original.point)]
+        .find((sample) => sample && sample.hold.id === original.hold.id && sample.surfaceId === original.surfaceId
+          && sample.volumeSurface?.id === original.volumeSurface?.id && distance(sample.point, original.point) <= POSE_STAGE.contactTolerance);
+      if (!match) return null;
+      anchors[id] = match.point;
+      return { ...match, ...(original.footPivot ? { footPivot: true as const, style: original.style } : {}) };
+    });
+    if (LIMBS.some((id) => !!limbs[id].contact !== !!contacts[id])) return false;
+    const poles = limbMap((id) => limbPole(rig.limbs[id]));
+    const terminals = limbMap((id) => rig.limbs[id].terminalAngle);
+    const solved = checkPose({ current: pose, previous: rig, body, abilities, anchors, free: points, goals: points,
+      mass: this.mass, volumes: this.volumes, bounds: this.wall.bounds, panels: this.panels,
+      preference: { poles, poleWeights: limbMap(() => 1), terminalHints: terminals } }, pose);
+    if (!solved.feasible) return false;
+    const attached = limbMap((id) => contacts[id] ? this.place(id, contacts[id]!, solved.rig, body) : null);
+    const pins = occupiedContacts(attached, undefined, body);
+    if (pins.some(({ limb, contact }) => decideContact(limb, contact, pins, false, true, body).kind === 'blocked'
+      || this.terminalOverlap(limb, contact, solved.rig, pins))) return false;
+    this.ceaseRouteInput();
+    this.dynamic?.reset();
+    this.qualityFeedback.reset();
+    this.body = { ...body };
+    this.profile = structuredClone(profile);
+    this.abilities = abilities;
+    this.phase = 'Climbing';
+    this.time = Math.max(0, frame.time);
+    this.unstable = clamp(frame.unstable, 0, STABILITY.max);
+    this.legPreparation = null;
+    for (const id of LIMBS) {
+      const state = this.limbs[id], source = limbs[id];
+      configureEnergy(state, source.stamina, source.accumulatedFatigue);
+      Object.assign(state, { contact: attached[id], phase: attached[id] ? 'Attached' : 'Free',
+        instability: clamp(source.instability, 0, STABILITY.max), impulse: 0, slipTime: 0, strain: 0 });
+    }
+    this.acceptPose({ pose, rig: solved.rig });
+    this.velocity = this.centerVelocity = this.previousBodyVelocity = frame.velocity;
+    this.angularVelocity = this.previousAngularVelocity = frame.angular;
+    this.yawVelocity = this.previousYawVelocity = frame.yaw;
+    this.sampledCenter = solved.rig.centerOfMass;
+    this.loads = this.computeLoads({});
+    if (pins.length) this.dynamic?.restoreControlMomentum(frame.velocity, frame.angular, frame.yaw);
+    else this.dynamic?.loseSupport(frame.velocity, frame.angular, frame.yaw);
+    const prep = frame.preparation;
+    if (prep?.pole && isFoot(prep.foot) && finitePoint(prep.pole)
+      && ['ManualAdjusting', 'PreparedPose', 'Executing'].includes(prep.stage)) {
+      this.legPreparation = { foot: prep.foot, stage: 'PreparedPose', stageAt: this.time, base: pose,
+        pole: prep.pole, forward: prep.forward === true, free: prep.free === true };
+    }
+    return true;
   }
 
   private contactAuditFrame(id: Limb, sample?: Contact, tipError?: number, intent?: PlayerIntent) {
@@ -2080,14 +2207,16 @@ export class Simulation {
   }
 
   cancelDirectDock(): void {
-    if (!this.staticDock?.assist) return;
-    this.limbs[this.staticDock.id].phase = 'Free';
+    if (!this.staticDock) return;
+    const state = this.limbs[this.staticDock.id];
+    state.phase = state.contact ? 'Attached' : 'Free';
     this.staticDock = null;
     if (this.legPreparation?.kind === 'direct') this.cancelPostureAction();
     this.staticOutcome = 'FreeLimb';
   }
 
   get staticLimb(): Limb | null { return this.staticControl?.id ?? this.staticDock?.id ?? null; }
+  get directOwner(): Limb | null { return this.staticControl?.id ?? null; }
 
   beginStatic(id: Limb): boolean {
     if (!this.geometryOnly || !this.canOperate || this.paused || this.actionBusy || this.charging || this.staticControl || this.staticDock || this.phase !== 'Climbing'
@@ -2243,7 +2372,8 @@ export class Simulation {
       const near = isHand(id) && (!before || changingHold) && !candidate.hold.assist?.precision;
       const localDock = near && read.lateralCorrection <= Math.min(read.radius, SNAP.nearHand.lateral)
         && read.depthCorrection <= Math.min(read.depthRadius, SNAP.nearHand.depth);
-      const seated = read.kind === 'manual' && !path.via.length && read.lateralCorrection <= SURFACE_CONFIRM.tangent
+      const exactTouch = read.kind === 'manual' || candidate.quality >= CONTACT_FEEDBACK.perfect;
+      const seated = exactTouch && !path.via.length && read.lateralCorrection <= SURFACE_CONFIRM.tangent
         && read.depthCorrection <= SURFACE_CONFIRM.normal;
       const recovering = (!before || changingHold) && !candidate.hold.assist?.precision
         && pathLength([this.rig.limbs[id].end, ...path.via, candidate.point]) <= RECOVERY_STEP.path && this.supportImproves(path.fit);
@@ -2312,6 +2442,7 @@ export class Simulation {
       this.acceptPose(result);
       control.travel += distance(from, this.rig.limbs[id].end);
       control.moved = true;
+      control.blockedSince = undefined;
       return true;
     }
     if (kind === 'near-surface') {
@@ -2421,9 +2552,10 @@ export class Simulation {
       this.contactAuditInput.push({ time: this.time, direction });
       if (this.contactAuditInput.length > 120) this.contactAuditInput.shift();
     }
-    if (control.auto && this.time - control.auto.at < SNAP.autoDwell) return;
     const magnitude = Math.min(1, Math.hypot(direction.x, direction.y));
     if (magnitude <= STATIC_MOVE.deadZone) return;
+    if (control.assist && this.qualityFeedback.protects(id, magnitude, this.time)) return;
+    if (control.auto && this.time - control.auto.at < SNAP.autoDwell) return;
     const ratio = ((magnitude - STATIC_MOVE.deadZone) / (1 - STATIC_MOVE.deadZone)) ** STATIC_MOVE.responsePower;
     const distanceStep = (isHand(id) ? STATIC_MOVE.maxSpeed : STATIC_MOVE.footSpeed) * ratio * dt;
     const delta = scale(unit(v(direction.x, direction.y), v()), distanceStep);
@@ -2498,6 +2630,7 @@ export class Simulation {
           else {
             this.trackContact(id, 'cleared', 'direct-departure', state.contact);
             this.supportDirty = true;
+            this.qualityFeedback.depart(id);
           }
         }
         state.contact = held;
@@ -2557,6 +2690,13 @@ export class Simulation {
       control.moved = true;
       control.travel += distance(from, this.rig.limbs[id].end);
       control.leftHold ||= !state.contact;
+      if (control.assist && before && state.contact && (before.quality >= CONTACT_FEEDBACK.perfect || state.contact.quality >= CONTACT_FEEDBACK.perfect)) {
+        const changed = (before.quality >= CONTACT_FEEDBACK.perfect) !== (state.contact.quality >= CONTACT_FEEDBACK.perfect);
+        if (changed) {
+          const loads = this.numericSupport ? this.supportReading(this.supports()).forces : undefined;
+          this.qualityFeedback.confirm(id, state.contact, this.time, before, this.contactTechnique(id, state.contact, loads?.[id])!);
+        }
+      }
       if (!isHand(id) && before && state.contact && distance(before.point, state.contact.point) > .002
         && this.time - (control.lastFriction ?? -Infinity) > .22) {
         control.lastFriction = this.time;
@@ -2587,6 +2727,16 @@ export class Simulation {
       : this.staticMuscleLimited ? `${LIMB_LABELS[id]}力量不足，已停在可维持的姿态。`
       : obstacle ? (this.panels.some((item) => item.segment.id === obstacle) ? '墙面挡住了移动。' : '岩点体积挡住了移动。')
       : failure ? reachMessages[failure] : '静态移动受限。', 'warn');
+    if (control.assist && !obstacle && this.poseReport?.reason === 'motion-boundary' && this.poseReport.boundary) {
+      const heading = unit(tangent, v());
+      if (!control.blockedHeading || dot(control.blockedHeading, heading) < .88) control.blockedSince = this.time;
+      control.blockedHeading = heading;
+      control.blockedSince ??= this.time;
+      if (this.time - control.blockedSince >= .24) {
+        this.recordControlFault('direct', 'continuity-request-ended', id);
+        this.endStatic(false);
+      }
+    } else control.blockedSince = undefined;
   }
 
   private leaveFoot(control: StaticControl, contact: Contact): void {
@@ -2856,11 +3006,20 @@ export class Simulation {
       }
     }
     let result = solvePoseTick({ ...context, requested, candidateLimit: 10, preference: this.combinedPreference(preference) });
-    if (!result.feasible && result.boundary && isHand(result.boundary.limb)) {
+    if (!result.feasible && result.boundary) {
       const inherited = this.combinedPreference(preference);
-      const next = solvePoseTick({ ...context, requested, candidateLimit: 4,
-        preference: { ...inherited, followBend: [...new Set([...(inherited?.followBend ?? []), result.boundary.limb])] } });
-      if (next.feasible) result = { ...next, candidates: result.candidates + next.candidates };
+      const follow = new Set(inherited?.followBend ?? []);
+      let boundary: PoseResult['boundary'] = result.boundary;
+      let tried = result.candidates;
+      for (let pass = 0; pass < LIMBS.length && boundary; pass++) {
+        follow.add(boundary.limb);
+        // Rebuild from the accepted physical joint directions, keeping each real Contact fixed.
+        const next = solvePoseTick({ ...context, requested, candidateLimit: 4, preference: { ...preference, followBend: [...follow] } });
+        tried += next.candidates;
+        if (next.feasible) { result = { ...next, candidates: tried }; break; }
+        if (next.boundary && follow.has(next.boundary.limb)) break;
+        boundary = next.boundary;
+      }
     }
     if (!result.feasible && tryTurn) {
       const turn = pose.turn ?? 0;
@@ -2924,9 +3083,17 @@ export class Simulation {
       : '接触姿态受限，原支点保持原位。', 'warn');
   }
 
-  private contactFeedback(limb: Limb, contact: Contact, adjustment: boolean, before?: Contact): void {
+  contactTechnique(limb: Limb, contact = this.limbs[limb].contact, reaction = this.support?.forces[limb]) {
+    const chain = this.rig.limbs[limb];
+    return contact ? contactTechnique(limb, contact, sub(chain.end, chain.wrist), reaction) : null;
+  }
+
+  perfectGrace(limb: Limb): number { return this.qualityFeedback.remaining(limb, this.time); }
+  clearPerfectInput(limb: Limb): void { this.qualityFeedback.clearInput(limb); }
+
+  private contactFeedback(limb: Limb, contact: Contact, adjustment: boolean, before?: Contact, reaction?: Vec3): void {
     this.events.emit({ type: adjustment ? 'regrip' : isHand(limb) ? 'grip' : 'step', point: contact.point, limb, holdId: contact.hold.id });
-    if (!contact.auxiliary) this.qualityFeedback.confirm(limb, contact, this.time, before);
+    if (!contact.auxiliary) this.qualityFeedback.confirm(limb, contact, this.time, before, this.contactTechnique(limb, contact, reaction)!);
   }
 
   private checkFinish(dt: number): void {
@@ -3442,7 +3609,7 @@ export class Simulation {
 
   private endChargedReturn(motion: Motion, restored: boolean): void {
     const recovery = motion.recovery!;
-    const resolution = this.chargedResolution!;
+    const resolution = this.chargedResolution ??= { state: 'Returning', reason: '动作时间超限', restored: [] };
     const limb = motion.trajectories[0].id;
     this.motion = null;
     this.staticOutcome = this.limbs[limb].contact ? 'Idle' : 'FreeLimb';
@@ -3549,7 +3716,7 @@ export class Simulation {
       const context = { limb: id, action: 'energy' as const, holdType: state.contact?.hold.type, gripMode: state.contact?.placement?.gripMode };
       const Endurance = readAbility(this.profile, 'Endurance', context);
       const Recovery = readAbility(this.profile, 'Recovery', context);
-      state.staminaChangeRate = this.phase === 'Ground' || this.bodyState === 'Landed' ? 0 : staminaRate(id, item.ratio, Endurance, Recovery);
+      state.staminaChangeRate = this.phase === 'Ground' || this.bodyState === 'Landed' ? 0 : staminaRate(id, item.ratio, Endurance, Recovery, state.stamina);
       this.spendEnergy(id, -state.staminaChangeRate * dt);
       const prior = state.instability;
       state.instability = localInstability(prior, item.ratio, dt);
@@ -3786,6 +3953,7 @@ export class Simulation {
     if (state.contact) this.supportDirty = true;
     state.point = this.rig.limbs[id].end;
     state.contact = null;
+    this.qualityFeedback.depart(id);
     state.phase = 'Free';
     state.strain = 0;
     state.slipTime = 0;

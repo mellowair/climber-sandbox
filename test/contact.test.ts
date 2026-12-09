@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ContactFeedback, contactQualityGrade, contactFeedbackLabel } from '../src/contact-feedback.ts';
+import { ContactFeedback, contactQualityGrade, contactFeedbackLabel, contactTechnique } from '../src/contact-feedback.ts';
 import { ClimbEvents } from '../src/climb-events.ts';
 import type { ClimbEvent } from '../src/climb-events.ts';
 import { CONTACT_LAB } from '../src/contact-lab.ts';
@@ -385,4 +385,64 @@ test('a PERFECT placement can lose support under the independent force model', (
   assert.equal(sim.bodyState, 'Failed');
   assert.ok(events.some(({ type, limb }) => type === 'ContactPerfect' && limb === 'leftHand'));
   assert.ok(events.some(({ type, cause }) => type === 'hand-slip' && cause === 'load'));
+});
+
+test('precise Crimp contact earns Perfect for both weak and strong fingers, while only strong fingers stay on', () => {
+  for (const finger of [15, 150]) {
+    const sim = new Simulation(trainingLab('match')!);
+    const profile = abilityPreset('normal');
+    profile.limbs.leftHand.FingerStrength = finger;
+    assert.ok(sim.setAbilityProfile(profile));
+    const events = watch(sim);
+    reach(sim, 'leftHand', sample(sim, 'leftHand', 'M04').point);
+    assert.ok(events.some(({ type, holdId }) => type === 'ContactPerfect' && holdId === 'M04'));
+    for (const limb of ['leftFoot', 'rightFoot', 'rightHand'] as const) assert.ok(sim.release(limb));
+    ticks(sim, 95);
+    assert.equal(!!sim.limbs.leftHand.contact, finger === 150);
+    assert.equal(events.some(({ type, cause }) => type === 'hand-slip' && cause === 'load'), finger === 15);
+  }
+});
+
+test('the same Jug patch is Perfect with two feet, one foot, two hands or one hand', () => {
+  for (const remove of [[], ['rightFoot'], ['leftFoot', 'rightFoot'], ['leftFoot', 'rightFoot', 'rightHand']] as const) {
+    const sim = new Simulation(CONTACT_LAB);
+    const target = sample(sim, 'leftHand', 'T02', -.065);
+    reach(sim, 'leftHand', target.point);
+    for (const limb of remove) assert.ok(sim.release(limb));
+    const result = sim.contactTechnique('leftHand')!;
+    assert.ok(result.gripPerfect, JSON.stringify(result));
+    assert.equal(result.positionQuality, 1);
+    assert.equal(sim.occupiedContacts('T02').length, 1);
+  }
+});
+
+test('Sloper can be position-perfect but not grip-perfect when the real reaction rotates', () => {
+  const sim = new Simulation(trainingLab('match')!);
+  const volume = sim.holdVolumes.find(({ id }) => id === 'M02')!;
+  const patch = volume.hold.contactPatches!.hand[0];
+  const sample = panelContact(volume, wallPoint(volume.hold, patch.best?.[0] ?? patch.center), 'leftHand')!;
+  const heading = sample.preferredWorldDirection!;
+  const aligned = contactTechnique('leftHand', sample, undefined, heading);
+  const rotated = contactTechnique('leftHand', sample, undefined, scale(heading, -.2));
+  assert.equal(aligned.gripPerfect, true);
+  assert.equal(rotated.positionPerfect, true);
+  assert.equal(rotated.gripPerfect, false);
+  assert.equal(rotated.reason, 'force-direction');
+});
+
+test('Perfect input protection is local and finite, and repeated confirmations do not extend it', () => {
+  const sim = new Simulation(CONTACT_LAB);
+  const point = sample(sim, 'leftHand', 'T02', -.065);
+  const feedback = new ContactFeedback(sim.events);
+  feedback.confirm('leftHand', point, 0);
+  feedback.confirm('leftHand', point, .18);
+  assert.ok(feedback.protects('leftHand', .15, .19));
+  assert.ok(feedback.protects('leftHand', .15, .25));
+  assert.ok(!feedback.protects('leftHand', .15, .33));
+  assert.ok(!feedback.protects('rightHand', .15, .19));
+  feedback.depart('leftHand');
+  feedback.confirm('leftHand', point, 1);
+  assert.ok(!feedback.protects('leftHand', .75, 1.02));
+  feedback.depart('leftHand');
+  assert.equal(feedback.remaining('leftHand', 1.03), 0);
 });

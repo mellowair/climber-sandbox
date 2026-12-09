@@ -120,7 +120,7 @@ export class Renderer {
   strainVisual = 1;
   feedbackVisual = 1;
   private scenePixelHeight = GYM_PIXELS.height;
-  characterMode: CharacterMode = 'original';
+  characterMode: CharacterMode = 'pixel';
   characterPixelHeight = GYM_PIXELS.height;
   characterStatus = '进入攀爬时载入人物';
   private character?: CharacterRenderer;
@@ -244,7 +244,7 @@ export class Renderer {
     } catch (error) {
       this.characterLoading = undefined;
       if (this.characterMode !== 'original') {
-        this.characterStatus = '三维不可用 · 当前显示原有人物';
+        this.characterStatus = '三维人物资源不可用';
         console.warn(this.characterStatus, error);
       }
     }
@@ -1026,8 +1026,8 @@ export class Renderer {
 
   private paintHold(ctx: CanvasRenderingContext2D, volume: HoldVolume, mark?: RouteLandmark): void {
     const { hold, surfaces } = volume;
-    const [dark, mid, bright] = HOLD_COLORS[hold.type];
-    if (hold.onRoute === false) ctx.globalAlpha = .56;
+    const [dark, mid, bright] = hold.color ? [lit(hold.color, .68), hold.color, lit(hold.color, 1.24)] : HOLD_COLORS[hold.type];
+    if (hold.onRoute === false) ctx.globalAlpha = .69;
     const visible = surfaces.filter(({ normal, points }) => this.projection.facing(normal, points[0]))
       .sort((a,b) => this.surfaceDepth(a) - this.surfaceDepth(b));
     for (const { kind, normal, points } of visible) {
@@ -1319,7 +1319,7 @@ export class Renderer {
       ctx.closePath();
     }
     ctx.fillStyle = model ? '#203e4355' : '#203e437d';
-    ctx.fill();
+    if (model || this.characterMode === 'original') ctx.fill();
     ctx.restore();
     for (const volume of volumes) this.hold(ctx, volume, names);
     for (const volume of volumes) {
@@ -1352,6 +1352,10 @@ export class Renderer {
         this.canvas.dataset.characterMode = this.characterMode;
         return;
       }
+    }
+    if (this.characterMode !== 'original') {
+      this.canvas.dataset.characterMode = this.character ? 'unavailable' : 'loading';
+      return;
     }
     this.canvas.dataset.characterMode = 'original';
     this.actor.draw(ctx, this.parts.items, (ctx, id) => {

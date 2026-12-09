@@ -228,12 +228,42 @@ get('reach-export').addEventListener('click', () => {
   const data = reachSnapshot(sim, input.selected, input.selectedTarget, input.heading, input.direction, renderer.view);
   const visualByLimb = limbMap((limb) => renderer.contactMarkers(sim.rig, limb));
   const dyno = { reading: sim.dynamic?.diagnostic, previous: sim.dynamic?.previousDynos, gesture: input.lastGesture, matchSeed };
-  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, dyno, visual: visualByLimb[input.selected], visualByLimb }, null, 2)], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...data, controls: sim.exportControlSnapshot(),
+    pointers: input.pointerState, dyno, visual: visualByLimb[input.selected], visualByLimb }, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = `climber-${data.route}-reach-${new Date().toISOString().replaceAll(':', '-')}.json`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+const snapshotInput = get<HTMLInputElement>('reach-import');
+snapshotInput.addEventListener('change', async () => {
+  const file = snapshotInput.files?.[0];
+  if (!file) return;
+  snapshotInput.value = '';
+  try {
+    if (!gameplay.canInput) throw new Error('请先开始对应线路的开发者测试。');
+    const source = JSON.parse(await file.text()).controls as ReturnType<Simulation['exportControlSnapshot']>;
+    if (source?.version !== 1 || JSON.stringify(source.route) !== JSON.stringify(sim.wall)) throw new Error('快照与当前线路或岩点配置不一致。');
+    const replay = get<HTMLInputElement>('reach-replay').checked;
+    const frame = replay ? source.start : source.current;
+    if (!frame) throw new Error('快照没有最近一次动作的起始数据。');
+    input.clearGestures();
+    if (!sim.restoreControlFrame(frame)) throw new Error('快照中的接触或骨骼未通过当前几何验证。');
+    closeDebug();
+    renderer.resetTracking();
+    if (!replay) { sim.say('已载入快照。'); return; }
+    if (source.intent) { sim.execute(source.intent); return; }
+    const id = source.inputLimb;
+    const frames = source.input.filter(({ direction, time }) => Number.isFinite(time + direction.x + direction.y));
+    if (!id || !LIMBS.includes(id) || !frames.length || !sim.beginDirect(id)) { sim.say('快照没有可重放的摇杆输入。', 'warn'); return; }
+    let index = 0;
+    replayLab = () => {
+      if (index >= frames.length || sim.directOwner !== id) { sim.endStatic(); return false; }
+      sim.aimStatic(frames[index++].direction);
+      return true;
+    };
+  } catch (error) { text(debugNote, error instanceof Error ? error.message : '快照载入失败。'); }
 });
 const bones = get<HTMLInputElement>('bones');
 const overlays = { bones, manualPoles: get<HTMLInputElement>('draw-manual-poles'), areas: get<HTMLInputElement>('draw-contact-areas'), optimal: get<HTMLInputElement>('draw-optimal-areas'), colliders: get<HTMLInputElement>('draw-colliders'), assist: get<HTMLInputElement>('draw-assist'), targets: get<HTMLInputElement>('draw-targets'), com: get<HTMLInputElement>('draw-com'), gravity: get<HTMLInputElement>('draw-gravity'),
@@ -331,7 +361,7 @@ depth.min = String(POSE.minDepth * 100);
 depth.max = String(POSE.maxDepth * 100);
 get('wall-title').textContent = sim.wall.label;
 const wallSummary = () => {
-  const base = `${route.difficulty} · ${ROUTE_STYLES[route.style].label} · ${sim.wallPanels.length} 段墙 · ${sim.wall.holds.length} 个岩点`;
+  const base = `${route.difficulty} · ${ROUTE_STYLES[route.style].label} · ${route.routeHoldIds.length + route.optionalHoldIds.length} 个线路岩点 · ${sim.wallPanels.length} 段墙`;
   const first = sim.wallPanels[0], last = sim.wallPanels.at(-1);
   return first && last ? `${base} · ${first.segment.width.toFixed(1)}\u00a0×\u00a0${(last.finish.y - first.origin.y).toFixed(1)}\u00a0m` : base;
 };
@@ -400,11 +430,14 @@ const routeList = get('route-list');
 for (const choice of availableRoutes) {
   const card = document.createElement('article');
   card.className = 'route-choice';
+  if (choice.routeColor) card.style.setProperty('--route-pigment', choice.routeColor);
   const name = document.createElement('h3');
   name.textContent = choice.name;
   const meta = document.createElement('p');
   meta.className = 'route-meta';
-  const walls = choice.segments?.map(({ label, angle }) => `${label} ${angle}°`).join(' / ') ?? `${choice.wallAngle}°`;
+  const activePanels = new Set(choice.holds.filter((hold) => hold.onRoute).map(({ wallRegion }) => wallRegion));
+  const walls = choice.segments?.filter(({ id }) => activePanels.has(id))
+    .map(({ label, angle }) => `${label} ${angle}°`).join(' / ') || `${choice.wallAngle}°`;
   meta.textContent = `${choice.difficulty} · ${ROUTE_STYLES[choice.style].label} · ${walls}`;
   const description = document.createElement('p');
   description.textContent = choice.description;
@@ -968,6 +1001,20 @@ function updateInterface(aim: Preview | null, fps: number): void {
       drive ? `发力脚 ${drive.feet.map(({ limb }) => LIMB_LABELS[limb]).join('、')} · 输出 ${pct(drive.output)} · 主动脱脚 ${levels?.released ? LIMB_LABELS[levels.released] : '—'} · 抓点间隙 ${levels?.captureGap?.toFixed(3) ?? '—'} m`
         : `协同发力  ${levels?.pushFailure ?? '—'}`,
       '浅蓝为固定肩髋截面，金色为调整后姿态截面和候选轨迹。',
+    ].join('\n'));
+    const control = sim.controlReading;
+    const recentFault = control.faults.at(-1);
+    const technique = sim.contactTechnique(selection);
+    const contact = sim.limbs[selection].contact;
+    const reading = sim.support?.limbs[selection];
+    text(get('control-trace'), [
+      `${sim.bodyState} · 直接 ${control.direct ?? '—'} · 对齐 ${control.dock ?? '—'} · 蓄力 ${control.charge ?? '—'} · 动作 ${control.motion ?? control.dynamic ?? '—'} · 姿态 ${control.manual ?? '—'}`,
+      `最近控制异常 ${recentFault ? `${recentFault.time.toFixed(2)} s · ${recentFault.limb ?? recentFault.owner} · ${recentFault.reason}` : '—'}`,
+      ...(contact && technique ? [
+        `${contact.hold.id} · ${technique.grade ?? '普通'} · 位置 ${pct(technique.positionQuality)} · 朝向 ${pct(technique.gripOrientationQuality)} · 受力方向 ${pct(technique.directionQuality)}`,
+        `PositionPerfect ${technique.positionPerfect} · GripPerfect ${technique.gripPerfect} · ${technique.reason ?? '—'} · 方向 ${deg(technique.directionAngle).toFixed(1)}°／${deg(technique.angleLimit).toFixed(1)}° · ${technique.directionSource}`,
+        `承载 ${reading?.gripCapacity.toFixed(1) ?? '—'} · 负荷 ${reading ? pct(reading.ratio) : '—'} · 输入保护 ${Math.round(sim.perfectGrace(selection) * 1000)} ms`,
+      ] : ['所选肢体当前没有 Contact。']),
     ].join('\n'));
     const stageNames = { input: '输入', search: '识别', failure: '拒绝', created: '接触已建立', cleared: '接触已解除' };
     text(get('contact-audit'), sim.contactAudit.slice(-7).map(({ time, limb, stage, reason, data }) =>

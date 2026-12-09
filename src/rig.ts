@@ -8,12 +8,14 @@ import type { Abilities, Body, Limb, LimbMap, Pose } from './model.ts';
 import { nearestPanel, tracePanels } from './wall-segments.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 import { limbJointRanges } from './joint-ranges.ts';
+import { growthFraction, performanceRating } from './growth.ts';
 
 export type Chain = {
   anchor: Vec3; lengths: readonly [number, number, number]; bend: Vec3; rest: Vec3;
   minFlex: number; maxFlex: number; baseLimit: number;
   terminalRange: { min: number; max: number }; useTerminalBend: boolean; terminalHint?: number; followBend?: boolean; fixedEnd?: boolean;
   kneeForward?: Vec3; kneeUp?: Vec3;
+  foldLimit?: number;
   explicitPole?: { direction: Vec3; weight: number };
   kneeIntent?: { direction: Vec3; amount: number };
 };
@@ -86,7 +88,9 @@ export function chainFor(body: Body, abilities: Abilities, pose: Pose, id: Limb,
     rest: jointTurn ? rotateAround(rest, up, jointTurn) : rest,
     minFlex: hinge.min, maxFlex: hinge.max, baseLimit: hand ? limits.shoulder : limits.hip,
     terminalRange: hand ? limits.wrist : limits.ankle, useTerminalBend: flexibility > 100,
-    ...(!hand ? { kneeForward: add(front, scale(outward, .18)), kneeUp: up } : {}),
+    ...(!hand ? { kneeForward: add(front, scale(outward, .18)), kneeUp: up,
+      foldLimit: .65 + .0025 * (performanceRating(flexibility, 'Flexibility') - 60)
+        + .0009 * (performanceRating(abilities.Coordination, 'Coordination') - 60) + .32 * growthFraction(flexibility, 'Flexibility') } : {}),
     ...(knee > 0 ? { kneeIntent: { direction: add(scale(outward, -.68), v(0, -.91, .29)), amount: knee } } : {}),
   };
 }
@@ -235,7 +239,12 @@ function solveAtTerminalAngle(chain: Chain, requested: Vec3, terminalAngle: numb
     const clearance = panels.length
       ? (tracePanels(panels, chain.anchor, joint) || tracePanels(panels, joint, wrist) || tracePanels(panels, wrist, end) ? .1 : 0)
       : Math.max(0, -Math.min(joint.z, wrist.z, end.z));
+    const elevation = chain.kneeUp ? Math.max(0, dot(sub(end, chain.anchor), chain.kneeUp) / (first + second + tip)) : 0;
+    const compression = chain.kneeUp ? clamp(dot(clampedAxis, chain.kneeUp), 0, 1) * clamp((actualFlex - rad(65)) / rad(70), 0, 1) : 0;
+    const fold = .93 * elevation + .36 * compression;
+    const deepFold = elevation > .59 && compression > .27;
     const valid = clearance < RIG.reachTolerance && error < RIG.reachTolerance && baseAngle <= chain.baseLimit + 1e-8
+      && (!deepFold || fold <= (chain.foldLimit ?? Infinity) + 1e-8)
       && actualFlex >= chain.minFlex - 1e-8 && actualFlex <= chain.maxFlex + 1e-8;
     const continuity = fromBend ? angleBetween(sub(joint, chain.anchor), fromBend) : 0;
     const candidate = { root: chain.anchor, joint, wrist, end, reach: reach / (first + second + tip), flex: actualFlex,

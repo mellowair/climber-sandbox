@@ -10,7 +10,7 @@ import { add, distance, length, scale, sub, unit, v } from '../src/math.ts';
 import type { Vec2 } from '../src/math.ts';
 import { LIMBS, limbMap } from '../src/model.ts';
 import type { Limb, PlayerIntent, RouteStyle } from '../src/model.ts';
-import { defineRoute, FOLDED_ROUTE, routeRules, ROUTES, ROUTE_STYLES } from '../src/route-data.ts';
+import { defineRoute, FOLDED_ROUTE, PRIMER_ROUTE, routeRules, ROUTES, ROUTE_STYLES } from '../src/route-data.ts';
 import { RouteGameplay } from '../src/route-gameplay.ts';
 import { routeLandmarks, routeVertices } from '../src/route-geometry.ts';
 import { RouteHistory } from '../src/route-results.ts';
@@ -52,13 +52,13 @@ function tick(gameplay: RouteGameplay) {
   assert.ok(Math.max(0, ...Object.values(pose.contactErrors)) <= POSE_STAGE.contactTolerance);
 }
 
-function staticMove(gameplay: RouteGameplay, [limb, holdId, spot]: Move) {
+function staticMove(gameplay: RouteGameplay, [limb, holdId, spot]: Move, direct = false) {
   const { sim } = gameplay;
   const volume = sim.holdVolumes.find(({ id }) => id === holdId)!;
   const patch = volume.hold.contactPatches![limb.endsWith('Hand') ? 'hand' : 'foot'][0];
   const target = wallPoint(volume.hold, spot ?? patch.center);
   assert.equal(gameplay.canInput, true);
-  assert.ok(sim.beginStatic(limb));
+  assert.ok(direct ? sim.beginDirect(limb) : sim.beginStatic(limb));
   for (let i = 0; i < 90; i++) {
     const panel = sim.inputPanel(limb)!;
     const current = panel.local(sim.rig.limbs[limb].end);
@@ -288,11 +288,11 @@ test('left P02 auto-grabs from the same stable stance below the old assist score
   assert.ok(character.palms.get(hand)!.distanceTo(rendered) > .025);
 });
 
-test('one published route supplies the same wall, hold and landmark geometry to preview and climb', () => {
+test('the selected route supplies the same physical walls, holds and active landmarks to preview and climb', () => {
   const { sim, history, gameplay } = session();
-  assert.deepEqual(ROUTES.map(({ id }) => id), [FOLDED_ROUTE.id]);
+  assert.deepEqual(ROUTES.map(({ id }) => id), [FOLDED_ROUTE.id, PRIMER_ROUTE.id]);
   assert.deepEqual(sim.wallPanels.map(({ segment }) => segment.angle), [-12, 0, 15, 45, 90]);
-  assert.equal(sim.holdVolumes.length, 12);
+  assert.equal(sim.holdVolumes.length, 21);
   const volume = sim.holdVolumes.find(({ hold }) => hold.type === 'Volume')!;
   assert.equal(volume.id, 'V01');
   assert.ok(volume.worldMax.z > volume.worldMin.z);
@@ -313,6 +313,46 @@ test('one published route supplies the same wall, hold and landmark geometry to 
   assert.equal(sim.holdVolumes, previewHolds);
   assert.deepEqual(routeVertices(sim.wallPanels, sim.holdVolumes, sim.wall), previewFrame);
   assert.deepEqual(LIMBS.map((limb) => sim.limbs[limb].contact?.hold.id), LIMBS.map((limb) => FOLDED_ROUTE.initialContacts[limb].holdId));
+});
+
+test('two routes share their solids but neither can acquire or mark the other route’s holds', () => {
+  for (const [active, excluded] of [[FOLDED_ROUTE, PRIMER_ROUTE], [PRIMER_ROUTE, FOLDED_ROUTE]]) {
+    const sim = new Simulation(active);
+    assert.deepEqual(active.segments, excluded.segments);
+    assert.deepEqual(active.holds.map((hold) => [hold.id, hold.position]), excluded.holds.map((hold) => [hold.id, hold.position]));
+    assert.ok(active.holds.filter((hold) => hold.onRoute && hold.type !== 'Volume').every((hold) => hold.color === active.routeColor));
+    const foreign = sim.holdVolumes.find((shape) => shape.id === excluded.top.holdId)!;
+    const marker = routeLandmarks(active);
+    assert.ok(foreign.surfaces.length > 0);
+    assert.equal(sim.findContact('rightHand', foreign.point, false, undefined, .20, foreign.id, true), null);
+    assert.equal(sim.findContact('rightFoot', foreign.point, false, undefined, .20, foreign.id, true), null);
+    assert.equal(marker.has(foreign.id), false);
+    assert.equal(marker.get(active.top.holdId), 'finish');
+  }
+});
+
+test('the unchanged default profile finishes Blue Slope using real direct movements and supported power catches', () => {
+  const { sim, gameplay } = session(PRIMER_ROUTE);
+  const events: ClimbEvent[] = [];
+  sim.events.subscribe((event) => events.push(event));
+  start(gameplay);
+  for (const move of [['rightHand', 'B08'], ['leftHand', 'B07'], ['leftFoot', 'B05'], ['rightFoot', 'B06']] as const)
+    staticMove(gameplay, move, true);
+  for (const [limb, x, charge] of [['rightHand', .075, .65], ['leftHand', -.102, .55]] as const) {
+    const volume = sim.holdVolumes.find(({ id }) => id === 'B09')!;
+    const point = panelContact(volume, wallPoint(volume.hold, v(x, .008)), limb)!.point;
+    const target = { holdId: 'B09', point };
+    assert.ok(sim.execute({ limb, target, mode: 'SupportedPowerMove', direction: sim.directionToTarget(limb, target), force: .2 + .8 * charge, charge, adjust: false }));
+    for (let i = 0; i < 100 && sim.actionBusy; i++) tick(gameplay);
+    assert.equal(sim.limbs[limb].contact?.hold.id, 'B09');
+  }
+  for (let i = 0; i < 40 && !gameplay.result; i++) tick(gameplay);
+  assert.equal(gameplay.result?.result, 'Completed');
+  assert.equal(gameplay.result?.fallCount, 0);
+  assert.equal(gameplay.result?.highestProgress, 1);
+  assert.ok(gameplay.result.elapsedTime < 12);
+  assert.ok(gameplay.result.remainingEnergy.leftHand > 80 && gameplay.result.remainingEnergy.rightHand > 80);
+  assert.equal(events.filter((event) => event.type === 'ContactPerfect' && event.holdId === 'B09').length, 2);
 });
 
 test('live Folded attempt climbs five facets and uses an airborne match to store one confirmed TOP', () => {

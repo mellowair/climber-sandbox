@@ -49,6 +49,57 @@ function charge(sim: Simulation, controls: PlayControls, limb: Limb, target: Wor
   assert.equal(controls.isCharging(250), true);
   controls.finish('charge', true, time, aim, target);
 }
+
+test('a stale direct input owner can be reacquired and cancellation leaves the other three contacts intact', () => {
+  const { sim, controls } = boot();
+  const others = sim.anchors('rightHand');
+  controls.select('rightHand');
+  simulate(sim, controls, 1, v(.35, 0));
+  assert.equal(sim.directOwner, 'rightHand');
+  sim.endStatic(false);
+  assert.equal(sim.directOwner, null);
+  simulate(sim, controls, 1, v(-.35, 0));
+  assert.equal(sim.directOwner, 'rightHand');
+  simulate(sim, controls, 1);
+  assert.deepEqual(sim.anchors('rightHand'), others);
+  controls.select('leftFoot');
+  simulate(sim, controls, 2, v(0, -1));
+  assert.equal(sim.directOwner, 'leftFoot');
+});
+
+test('a JSON checkpoint revalidates the same physical anchors and accepts a fresh input', () => {
+  const { sim, controls } = boot();
+  sim.contactAuditEnabled = true;
+  simulate(sim, controls, 4, v(.3, 0));
+  simulate(sim, controls, 1);
+  const snapshot = JSON.parse(JSON.stringify(sim.exportControlSnapshot()));
+  const restored = new Simulation(CONTACT_LAB);
+  assert.ok(restored.restoreControlFrame(snapshot.current));
+  assert.deepEqual(restored.anchors(), sim.anchors());
+  assert.ok(restored.checkCurrentPose().feasible);
+  assert.equal(restored.directOwner, null);
+  assert.ok(restored.beginDirect('leftFoot'));
+  assert.ok(snapshot.input.length > 0 && snapshot.start);
+  assert.equal(snapshot.inputLimb, 'rightHand');
+});
+
+test('alternating all four limbs repeatedly can recover direct ownership after rejection', () => {
+  const { sim, controls } = boot();
+  for (let cycle = 0; cycle < 8; cycle++) {
+    for (const limb of ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const) {
+      controls.select(limb);
+      const before = sim.anchors(limb);
+      simulate(sim, controls, 1, v(.25));
+      assert.equal(sim.directOwner, limb);
+      sim.endStatic(false);
+      simulate(sim, controls, 1, v(-.25));
+      assert.equal(sim.directOwner, limb);
+      simulate(sim, controls, 1);
+      assert.deepEqual(sim.anchors(limb), before);
+      assert.ok(sim.checkCurrentPose().feasible);
+    }
+  }
+});
 function directTo(sim: Simulation, controls: PlayControls, limb: Limb, target: Contact) {
   const volume = sim.holdVolumes.find(({ id }) => id === target.hold.id)!;
   const dest = volume.panel!.local(target.point);

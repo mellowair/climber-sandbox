@@ -50,7 +50,7 @@ test('the route roof view improves visible finish access and preserves the wall-
 });
 
 test('developer whole-body scenarios use legal authored starts and remain outside the public catalog', () => {
-  assert.deepEqual(ROUTES.map(({ id }) => id), ['folded']);
+  assert.deepEqual(ROUTES.map(({ id }) => id), ['folded', 'blue-slope']);
   assert.equal(wholeBodyLab('folded'), undefined);
   for (const id of Object.keys(WHOLE_BODY_LABS)) {
     const lab = wholeBodyLab(id)!;
@@ -261,7 +261,7 @@ test('developer stress scenarios report tension and hand exhaustion as distinct 
 });
 
 test('the enlarged route moves physical holds and preserves character size and wall continuity', () => {
-  assert.deepEqual(ROUTES.map(({ id }) => id), ['folded']);
+  assert.deepEqual(ROUTES.map(({ id }) => id), ['folded', 'blue-slope']);
   const sim = new Simulation(FOLDED_ROUTE);
   const previous = new Simulation(GYM_ROUTE);
   assert.deepEqual(validateRoute(FOLDED_ROUTE), []);

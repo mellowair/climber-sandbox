@@ -40,7 +40,8 @@ test('stage 4B — measured rates interpolate, add bounded overload cost and use
   close(loadRate('rightHand', 1.4), -14);
   close(loadRate('leftFoot', 10), -ENERGY.exhaustion.foot);
   close(staminaRate('rightHand', 1, 60, 60), -6);
-  assert.ok(staminaRate('rightHand', 1, 100, 60) > -6);
+  close(staminaRate('rightHand', 1, 60, 60, 60), -4.97560975609756);
+  assert.ok(staminaRate('rightHand', 1, 100, 60) > staminaRate('rightHand', 1, 60, 60));
   close(staminaRate('rightHand', 0, 60, 100), 4.2);
   close(staminaRate('leftFoot', 0, 100, 60), 4);
 });

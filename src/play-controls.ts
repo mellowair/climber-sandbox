@@ -85,8 +85,12 @@ export class PlayControls {
   }
 
   setMagnitude(magnitude: number): void {
+    const hadInput = this.magnitude > CLIMB_INPUT.neutral;
     this.magnitude = Number.isFinite(magnitude) ? clamp01(magnitude) : 0;
-    if (this.magnitude <= CLIMB_INPUT.neutral) this.waitNeutral = false;
+    if (this.magnitude <= CLIMB_INPUT.neutral) {
+      this.waitNeutral = false;
+      if (hadInput) this.sim.clearPerfectInput(this.selected);
+    }
   }
 
   select(limb: Limb): void {
@@ -151,6 +155,7 @@ export class PlayControls {
   }
 
   prepare(now: number, direction: Vec2, aim: Vec2, projectDirection?: ContactAlignment, screen: Vec2 = direction): void {
+    if (this.direct && this.sim.directOwner !== this.direct) this.direct = null;
     this.sim.dynamic?.aimAir(null);
     const press = this.press?.consumed ? null : this.press;
     if (!press && !this.queued && !this.waitNeutral && this.poseMode && isFoot(this.selected)
@@ -198,7 +203,7 @@ export class PlayControls {
   next(): void {
     const queued = this.queued;
     if (!queued || this.sim.paused) return;
-    if (!this.sim.canOperate || this.sim.time > queued.expiry) this.queued = null;
+    if (!this.sim.canOperate || this.sim.time > queued.expiry) { this.queued = null; this.sim.cancelPostureAction(); }
     else if (!this.sim.actionBusy && !this.sim.staticLimb) {
       this.queued = null;
       this.sim.execute(queued.intent, CLIMB_INPUT.transitionSeconds);

@@ -27,7 +27,7 @@
 .hud-route span { font: 700 10px/1.1 system-ui, sans-serif; color: #e5cf9d; padding-left: 7px; border-left: 1px solid #d3dac76b; }
 [data-full-stage='true'] #sim-time { justify-self: end; color: #f0e7cc; }
 [data-full-stage='true'] #route-progress { color: #cbd8c8; }
-[data-full-stage='true'] #wall-type { display: none; }
+.shell[data-dev='false'] #wall-type { display: none; }
 [data-full-stage='true'][data-dev='true'] #wall-type { display: inline; grid-column: 1 / -1; font-size: 10px; }
 [data-full-stage='true'] .hud-progress-track { display: block; grid-column: 1 / -1; height: 2px; background: #e3e5c54d; border-radius: 2px; }
 .hud-progress-track::before { content: ''; display: block; height: 100%; width: var(--route-progress, 0%); background: #f0ca83; border-radius: inherit; transition: width .14s ease; }
@@ -150,6 +150,7 @@
 
 /* Contact fill, selected outline, stamina and charge occupy separate parts of each control. */
 .shell[data-dev='false'] .developer-stage-readout { display: none !important; }
+.route-choice { border-left: 3px solid var(--route-pigment, transparent); }
 .limb-contact-glow {
   position: absolute; inset: 9%; border-radius: inherit; pointer-events: none;
   opacity: 0; box-shadow: inset 0 0 0 1px var(--status-color), inset 0 0 10px var(--status-color);

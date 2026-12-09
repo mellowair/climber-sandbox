@@ -91,7 +91,7 @@ export function planDynamic(sim: Simulation, intent: PlayerIntent): DynamicPlan 
   let conflict: ContactConflict | undefined;
   for (const volume of sim.holdVolumes) {
     const { hold } = volume;
-    if (!hasContactSurface(hold, limb) || intent.target && intent.target.holdId !== hold.id) continue;
+    if (hold.onRoute === false || !hasContactSurface(hold, limb) || intent.target && intent.target.holdId !== hold.id) continue;
     const samples = intent.target ? [volume.panel?.local(intent.target.point) ?? intent.target.point]
       : [hold.position, ...(contactPatchesFor(hold, isHand(limb) ? 'hand' : 'foot')?.map(({ center }) =>
         wallPoint(hold, center)) ?? []), ...volumeFaces(volume).filter((face) => face.edge).flatMap(({ geometry }) =>

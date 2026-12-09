@@ -5,13 +5,13 @@ import { bodyCollision, limbCollision } from '../src/body-collision.ts';
 import { panelContact, wallPoint } from '../src/holds.ts';
 import { LEG_POSTURE, posturePoleRange } from '../src/manual-posture.ts';
 import type { Foot } from '../src/manual-posture.ts';
-import { angleBetween, distance, dot, length, rad, scale, sub, v } from '../src/math.ts';
+import { add, angleBetween, distance, dot, length, rad, scale, sub, v } from '../src/math.ts';
 import { LIMBS, limbMap } from '../src/model.ts';
 import type { Limb, WorldTarget } from '../src/model.ts';
 import { PlayControls } from '../src/play-controls.ts';
 import { manualBodyRange, manualJointRange } from '../src/pose.ts';
 import { checkPose } from '../src/pose-solver.ts';
-import { chainFor } from '../src/rig.ts';
+import { chainFor, solveLimb } from '../src/rig.ts';
 import { holdVolume } from '../src/route-geometry.ts';
 import { Simulation } from '../src/simulation.ts';
 import { abilityPreset } from '../src/support-profile.ts';
@@ -206,4 +206,16 @@ test('automatic elbow options clear an obstructed forearm without requiring a ma
   assert.equal(bodyCollision(sim.body, result.rig, sim.wallPanels, [obstacle]), undefined);
   assert.ok(distance(result.rig.limbs[id].end, anchor[id]!) < POSE_STAGE.contactTolerance);
   assert.ok(distance(result.rig.limbs[id].joint, sim.rig.limbs[id].joint) > .004);
+});
+
+test('the same hip-relative high fold requires advanced flexibility and coordination, with unchanged segments', () => {
+  const sim = standing();
+  const id = 'leftFoot', pose = sim.pose;
+  const standard = chainFor(sim.body, sim.abilities, pose, id);
+  const practiced = chainFor(sim.body, { ...sim.abilities, Flexibility: 150, Coordination: 150 }, pose, id);
+  const tip = add(standard.anchor, v(-.13, .61, -.15));
+  const bend = sub(sim.rig.limbs[id].joint, sim.rig.limbs[id].root);
+  assert.equal(solveLimb(standard, tip, bend, sim.wallPanels).valid, false);
+  assert.equal(solveLimb(practiced, tip, bend, sim.wallPanels).valid, true);
+  assert.deepEqual(practiced.lengths, standard.lengths);
 });

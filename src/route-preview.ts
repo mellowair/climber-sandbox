@@ -328,11 +328,11 @@ export class RoutePreview3D {
     for (const volume of volumes) {
       const { hold } = volume;
       const [edge, mid] = HOLD_COLORS[hold.type];
-      const color = new Color(mid);
-      if (hold.onRoute === false) color.lerp(new Color(0x6b665e), .72).multiplyScalar(.69);
+      const color = new Color(hold.color ?? mid);
+      if (hold.onRoute === false) color.lerp(new Color(0xaaa298), .27).multiplyScalar(.82);
       const mesh = new Mesh(holdMeshGeometry(volume), [
         new MeshStandardMaterial({ color, roughness: .86, flatShading: true }),
-        new MeshStandardMaterial({ color: hold.onRoute === false ? color.clone().multiplyScalar(.74) : edge, roughness: .92, flatShading: true }),
+        new MeshStandardMaterial({ color: hold.color || hold.onRoute === false ? color.clone().multiplyScalar(.68) : edge, roughness: .92, flatShading: true }),
       ]);
       mesh.name = hold.id;
       mesh.castShadow = true;

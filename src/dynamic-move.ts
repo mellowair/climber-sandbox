@@ -133,6 +133,14 @@ export class DynamicMove {
   get swingYaw(): number { return this.yawSpeed; }
   get caughtDyno(): boolean { return this.catchReading !== null; }
 
+  restoreControlMomentum(velocity: Vec3, angular: number, yaw: number): void {
+    this.velocity = velocity;
+    this.angularVelocity = angular;
+    this.yawSpeed = yaw;
+    this.hanging = this.contacts().every(isHand);
+    this.updateState(0);
+  }
+
   resumeSupportedMotion(velocity: Vec3, yaw: number, point: Vec3, angular?: number): void {
     const lever = unit(sub(this.sim.rig.centerOfMass, point), v());
     this.velocity = scale(sub(velocity, scale(lever, Math.max(0, dot(velocity, lever)))), .46);
@@ -804,6 +812,7 @@ export class DynamicMove {
     let ratio = demand / Math.max(1, capacity);
     let reject = ratio > 2.7;
     let overloaded = ratio > 1.17;
+    let contactReaction: Vec3 | undefined;
     if (sim.numericSupport) {
       const tether = unit(sub(contact.point, result.rig.centerOfMass), v(0, 1));
       const rebound = Math.max(0, -dot(this.velocity, tether));
@@ -812,6 +821,7 @@ export class DynamicMove {
       const toNewtons = C.gravity * LOAD.baseWeight / LOAD.baseGravity;
       const load = sim.estimateImpact(limb, contact, result.rig, scale(arrest, this.impactForce / toNewtons), exit?.id);
       const item = load.limbs[limb];
+      contactReaction = item.force;
       const carry = Math.max(0, 1 - load.normalizedForce);
       const shareForce = LIMBS.map((id) => Math.max(0, dot(load.forces[id], arrest)));
       const total = shareForce.reduce((sum, value) => sum + value, 0);
@@ -840,7 +850,7 @@ export class DynamicMove {
         this.impactShares, sim.rulesAt(contact.hold.id).staminaCostMultiplier);
     }
     const impact = { type: 'impact' as const, point: contact.point, limb, holdId: contact.hold.id, intensity: demand };
-    if (quality <= (sim.numericSupport ? 0 : .10) || reject || (exit && overloaded) || !sim.commitContact(fit, demand)) {
+    if (quality <= (sim.numericSupport ? 0 : .10) || reject || (exit && overloaded) || !sim.commitContact(fit, demand, undefined, contactReaction)) {
       sim.reportContactFailure(limb, reject || overloaded ? 'dynamic-impact' : 'dynamic-grip', contact);
       sim.events.emit(impact);
       if (secondary) return false;
