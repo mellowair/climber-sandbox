@@ -2,6 +2,7 @@ import { hasContactSurface } from './contact-surfaces.ts';
 import { finitePoint, rad, v } from './math.ts';
 import { LIMBS } from './model.ts';
 import type { AuthoredRoute, Hold, RouteData, RouteRuleOverrides, RouteRules, RouteStyle } from './model.ts';
+import type { HoldModel } from './hold-models.ts';
 import { GYM_ROUTE } from './test-wall.ts';
 import { validAbilityValue } from './growth.ts';
 import { wallFrames } from './wall-segments.ts';
@@ -190,18 +191,20 @@ const hallSpawn = v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(sta
 const padFront = (hallPanels[0].origin?.z ?? 0) + .08;
 const starterX = 2.64;
 const blue = '#4f86ab', rust = '#bd734f';
+const hallModels: Record<string, HoldModel> = { F01: 'micro-chip', F02: 'micro-chip', J01: 'jug-scoop', J02: 'jug-scoop',
+  V01: 'volume-fold', C02: 'crimp-cut', H01: 'pocket-scoop', E01: 'rail-straight', M01: 'macro-fold', P02: 'pinch-fin', S02: 'sloper-dome', R03: 'jug-scoop' };
 const starterHold = (from: string, id: string, wallRegion: string, x: number, y: number, depth: number, extra: Partial<Hold> = {}): Hold => ({
   ...hallHolds.find((hold) => hold.id === from)!, id, wallRegion, position: v(starterX + x, y, depth), rotationDeg: 0,
-  color: blue, ...extra,
+  color: blue, model: hallModels[from], ...extra,
 });
 const primerHolds = [
   starterHold('F01', 'B01', 'slab', -.35, 1.48, .12), starterHold('F02', 'B02', 'slab', .37, 1.56, .12),
   starterHold('J01', 'B03', 'vertical', -.33, .53, .14), starterHold('J02', 'B04', 'vertical', .33, .56, .14),
-  starterHold('F01', 'B05', 'vertical', -.28, .31, .12), starterHold('F02', 'B06', 'vertical', .37, .37, .12),
-  starterHold('J01', 'B07', 'vertical', -.34, .97, .15), starterHold('J02', 'B08', 'vertical', .34, 1.00, .15),
+  starterHold('F01', 'B05', 'vertical', -.28, .31, .12), starterHold('F02', 'B06', 'vertical', .37, .37, .12, { model: 'micro-shelf' }),
+  starterHold('J01', 'B07', 'vertical', -.34, .97, .15, { model: 'jug-lobe' }), starterHold('J02', 'B08', 'vertical', .34, 1.00, .15),
   starterHold('R03', 'B09', 'slope', .05, .43, .186, { preferredDirection: v(0, 1, -.54) }),
 ];
-const sharedHolds = [...hallHolds.map((hold) => hold.type === 'Volume' ? hold : { ...hold, color: rust }), ...primerHolds];
+const sharedHolds = [...hallHolds.map((hold) => ({ ...hold, model: hallModels[hold.id], color: hold.type === 'Volume' ? undefined : rust })), ...primerHolds];
 export const FOLDED_ROUTE: AuthoredRoute = defineRoute({
   ...GYM_ROUTE,
   id: 'folded', name: '折角', difficulty: '进阶', style: 'Mixed', status: 'available', routeColor: rust,

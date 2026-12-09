@@ -1139,6 +1139,7 @@ test('no joystick input keeps contact; small input adjusts, reverses, and can be
   nearPoint(sim.rig.limbs[id].end, origin);
   sim.endStatic();
   assert.equal(sim.limbs[id].contact?.hold.id, 'J02');
+  advance(sim, .30);
   assert.ok(sim.beginStatic(id));
   sim.aimStatic(v(.24));
   advance(sim, .2);

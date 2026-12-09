@@ -5,6 +5,7 @@ import { LIMBS } from './model.ts';
 import type { Skeleton } from './rig.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 import { tracePanels } from './wall-segments.ts';
+import { holdModel, pocketProfile, stitchRings } from './hold-models.ts';
 
 const ellipse = Array.from({ length: 20 }, (_, i) => {
   const angle = i * Math.PI * 2 / 20;
@@ -20,6 +21,12 @@ const outlines: Record<Hold['shape'], readonly Vec2[]> = {
   asymmetric: [v(-1,-.55), v(.42,-1), v(1,-.10), v(.74,.89), v(-.77,1)],
 };
 
+function outlineFor(hold: Readonly<Hold>): readonly Vec2[] {
+  const model = holdModel(hold);
+  if (model?.openings) return outlines.box;
+  return model?.outline ?? outlines[hold.model === 'volume-peak' ? 'triangle' : hold.shape];
+}
+
 export type HoldVolume = ReturnType<typeof holdVolume>;
 export type RouteLandmark = 'start' | 'finish';
 export type Surface = { points: readonly Vec3[]; normal: Vec3; kind: 'top' | 'side' | 'back' };
@@ -28,7 +35,10 @@ const collisionSkin = .0015;
 const edgeTolerance = 1e-8;
 
 export function surface(points: readonly Vec3[], kind: Surface['kind']): Surface {
-  return { points, normal: unit(cross(sub(points[1], points[0]), sub(points[2], points[0]))), kind };
+  const edge = sub(points[1], points[0]);
+  let normal = cross(edge, sub(points[2], points[0]));
+  for (let i = 3; i < points.length && dot(normal, normal) < 1e-18; i++) normal = cross(edge, sub(points[i], points[0]));
+  return { points, normal: unit(normal), kind };
 }
 
 export function panelSurfaces(panel: SegmentFrame): Surface[] {
@@ -54,7 +64,7 @@ function shell(face: readonly Vec3[], base: readonly Vec3[]): Surface[] {
 }
 
 // Radius, height and cross-section modulation for each concentric ring, from edge to center.
-const sculpt: Record<Hold['type'], readonly (readonly [number, number, number?])[]> = {
+const sculpt: Record<Hold['type'], readonly (readonly [number, number, number?, number?])[]> = {
   Jug: [[1,.48],[.82,1,.095],[.49,.48],[.21,.40],[0,.40]],
   Crimp: [[1,.42],[.85,1],[.57,.96],[0,.90]],
   Sloper: [[1,.10],[.87,.51],[.62,.83],[.31,.97],[0,1]],
@@ -67,16 +77,13 @@ const sculpt: Record<Hold['type'], readonly (readonly [number, number, number?])
 };
 
 function profile(hold: Hold, point: (x: number, y: number, z: number) => Vec3, back: number, depth: number) {
-  const outline = outlines[hold.shape];
-  const rings = sculpt[hold.type].map(([radius, top, tilt = 0]) =>
-    outline.map(({ x, y }) => point(x * radius, y * radius, back + depth * clamp(top + y * tilt, 0, 1))));
+  const model = holdModel(hold);
+  if (model?.openings) return pocketProfile(hold, point, back, depth);
+  const outline = outlineFor(hold);
+  const rings = (model?.rings ?? sculpt[hold.type]).map(([radius, top, tilt = 0, shift = 0]) =>
+    outline.map(({ x, y }) => point(x * radius + shift, y * radius, back + depth * clamp(top + y * tilt, 0, 1))));
   const tiles: Triangle[] = [];
-  for (let k = 0; k < rings.length - 1; k++) for (let i = 0; i < outline.length; i++) {
-    const j = (i + 1) % outline.length;
-    const [a, b, c, d] = [rings[k][i], rings[k][j], rings[k + 1][j], rings[k + 1][i]];
-    tiles.push([a, b, c]);
-    if (k < rings.length - 2) tiles.push([a, c, d]);
-  }
+  for (let k = 0; k < rings.length - 1; k++) stitchRings(rings[k], rings[k+1], (tile) => tiles.push(tile), k === rings.length - 2);
   return { rim: rings[0], tiles };
 }
 
@@ -88,8 +95,8 @@ export function holdVolume(hold: Hold, panel?: SegmentFrame) {
     const offset = rotateZ(v(x * hold.size.x, y * hold.size.y), rad(hold.rotationDeg));
     return v(hold.position.x + offset.x, hold.position.y + offset.y, z);
   };
-  const flatFace = outlines[hold.shape].map(({ x, y }) => point(x, y, front));
-  const sculpted = hold.sculpted && depth > .003 ? profile(hold, point, back, depth) : null;
+  const flatFace = outlineFor(hold).map(({ x, y }) => point(x, y, front));
+  const sculpted = (hold.sculpted || hold.model) && depth > .003 ? profile(hold, point, back, depth) : null;
   const face = sculpted?.rim ?? flatFace;
   const base = face.map((point) => v(point.x, point.y, back));
   const planes = face.map((a, i) => {
@@ -136,7 +143,7 @@ export function hitSurface(points: readonly Vec3[], normal: Vec3, point: Vec3): 
 }
 
 export function pointInHoldFace(hold: Hold, local: Vec2): boolean {
-  const outline = outlines[hold.shape];
+  const outline = outlineFor(hold);
   const x = local.x / hold.size.x;
   const y = local.y / hold.size.y;
   return outline.every((a, i) => {

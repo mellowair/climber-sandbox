@@ -100,6 +100,44 @@ test('alternating all four limbs repeatedly can recover direct ownership after r
     }
   }
 });
+
+test('a real Perfect on each limb pins ordinary input through expiry until the stick returns to neutral', () => {
+  for (const id of ['leftHand', 'rightHand', 'leftFoot', 'rightFoot'] as const) {
+    const { sim, controls } = boot();
+    const hand = id.endsWith('Hand');
+    const sign = id.startsWith('left') ? 1 : -1;
+    const destination = sample(sim, id, hand ? 'T02' : 'T01', hand ? -.065 * sign : 0);
+    controls.select(id);
+    let award = 0;
+    sim.events.subscribe((event) => { if (event.type === 'ContactPerfect' && event.limb === id) award++; });
+    assert.ok(sim.debugReach(id, destination.point, 'grip'));
+    for (let frame = 0; frame < 35 && award === 0; frame++) simulate(sim, controls, 1);
+    assert.equal(award, 1);
+    const point = sim.anchors()[id]!;
+    assert.equal(sim.perfectLock(id)?.seconds, .30);
+    simulate(sim, controls, 20, v(sign));
+    assert.deepEqual(sim.anchors()[id], point);
+    assert.equal(sim.perfectLock(id)?.seconds, 0);
+    assert.equal(sim.perfectLock(id)?.needsNeutral, true);
+    simulate(sim, controls, 1);
+    simulate(sim, controls, hand ? 6 : 12, hand ? v(sign * .40) : v(0,-1));
+    assert.ok(distance(sim.rig.limbs[id].end, point) > .004, id);
+    assert.equal(award, 1);
+  }
+});
+
+test('Perfect on one hand leaves the other limbs available and release removes the lock immediately', () => {
+  const { sim, controls } = boot();
+  assert.ok(sim.debugReach('leftHand', sample(sim, 'leftHand', 'T02', -.065).point, 'grip'));
+  for (let frame = 0; frame < 40 && sim.actionBusy; frame++) simulate(sim, controls, 1);
+  assert.ok(sim.perfectLock('leftHand')?.seconds);
+  simulate(sim, controls, 2, v(.30));
+  assert.equal(sim.directOwner, 'rightHand');
+  assert.ok(sim.perfectLock('leftHand')?.seconds);
+  simulate(sim, controls, 1);
+  assert.ok(sim.release('leftHand'));
+  assert.equal(sim.perfectLock('leftHand'), null);
+});
 function directTo(sim: Simulation, controls: PlayControls, limb: Limb, target: Contact) {
   const volume = sim.holdVolumes.find(({ id }) => id === target.hold.id)!;
   const dest = volume.panel!.local(target.point);

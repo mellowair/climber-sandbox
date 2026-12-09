@@ -3,9 +3,10 @@ import { angleBetween, clamp01, length, rad, unit, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import { isHand, limbMap } from './model.ts';
 import type { Contact, HoldType, Limb } from './model.ts';
+import { CLIMB_INPUT } from './config.ts';
 
 export const CONTACT_FEEDBACK = { perfect: .95, good: .90, improvement: .025, hysteresis: .012, cooldown: .42, ringMs: 410, labelMs: 800 };
-export const PERFECT_GRACE = { seconds: .20, hysteresis: .12, deliberate: .58, residual: .28 };
+export const PERFECT_LOCK = { seconds: .30 };
 export const PERFECT_GEOMETRY: Record<HoldType, { angle: number; distance: number }> = {
   Jug: { angle: 99, distance: .030 }, Crimp: { angle: 52, distance: .008 }, Sloper: { angle: 35, distance: .018 },
   Pinch: { angle: 56, distance: .016 }, Pocket: { angle: 51, distance: .010 }, Edge: { angle: 61, distance: .017 },
@@ -54,8 +55,8 @@ export function contactFeedbackLabel(grade: ContactQualityGrade, limb: Limb): st
 
 export class ContactFeedback {
   private history = limbMap(() => new Map<string, number>());
-  private contacts = limbMap<{ hold: string; grade: ContactQualityGrade | null } | null>(() => null);
-  private grace = limbMap<{ until: number; residualUntil: number } | null>(() => null);
+  private contacts = limbMap<{ hold: string; seated: boolean } | null>(() => null);
+  private locks = limbMap<{ point: Vec3; until: number; needsNeutral: boolean } | null>(() => null);
 
   private readonly events: ClimbEvents;
 
@@ -64,35 +65,43 @@ export class ContactFeedback {
   reset(): void {
     this.history = limbMap(() => new Map());
     this.contacts = limbMap(() => null);
-    this.grace = limbMap(() => null);
+    this.locks = limbMap(() => null);
   }
 
-  depart(limb: Limb): void { this.contacts[limb] = this.grace[limb] = null; }
-  clearInput(limb: Limb): void { this.grace[limb] = null; }
-  remaining(limb: Limb, time: number): number { return Math.max(0, (this.grace[limb]?.until ?? 0) - time); }
+  depart(limb: Limb): void { this.contacts[limb] = this.locks[limb] = null; }
+  clearLock(limb: Limb): void { this.locks[limb] = null; }
+  lockStatus(limb: Limb, time: number) {
+    const lock = this.locks[limb];
+    return lock ? { ...lock, seconds: Math.max(0, lock.until - time) } : null;
+  }
 
-  protects(limb: Limb, magnitude: number, time: number): boolean {
-    const grace = this.grace[limb];
-    if (!grace) return false;
-    if (magnitude >= PERFECT_GRACE.deliberate || time >= grace.residualUntil
-      || time >= grace.until && magnitude >= PERFECT_GRACE.residual) { this.clearInput(limb); return false; }
-    return true;
+  blocksMovement(limb: Limb, magnitude: number, time: number): boolean {
+    const lock = this.locks[limb];
+    if (!lock) return false;
+    const neutral = magnitude <= CLIMB_INPUT.neutral;
+    const timed = time < lock.until - 1e-8;
+    if (timed || neutral) lock.needsNeutral = !neutral;
+    if (!timed && !lock.needsNeutral) this.clearLock(limb);
+    return timed || lock.needsNeutral;
   }
 
   confirm(limb: Limb, contact: Contact, time: number, before?: Contact, reading = contactTechnique(limb, contact)): void {
     const { grade } = reading;
     const previous = this.contacts[limb];
     const same = previous?.hold === contact.hold.id;
-    if (!same || grade !== 'Perfect') this.grace[limb] = null;
-    const renewed = !same || previous.grade !== 'Perfect';
-    if (grade === 'Perfect' && renewed) this.grace[limb] = { until: time + PERFECT_GRACE.seconds, residualUntil: time + PERFECT_GRACE.seconds + PERFECT_GRACE.hysteresis };
-    this.contacts[limb] = { hold: contact.hold.id, grade };
+    if (!same) this.clearLock(limb);
+    const renewed = grade === 'Perfect' && (!same || !previous.seated);
+    if (renewed) this.locks[limb] = { point: { ...contact.point }, until: time + PERFECT_LOCK.seconds, needsNeutral: false };
+    const outside = reading.positionQuality < CONTACT_FEEDBACK.perfect - CONTACT_FEEDBACK.hysteresis
+      || (contact.optimalDistance ?? 0) > PERFECT_GEOMETRY[contact.hold.type].distance + .002;
+    this.contacts[limb] = { hold: contact.hold.id, seated: grade === 'Perfect' || !!(same && previous.seated && !outside) };
     if (!grade) return;
-    const { hysteresis, improvement, cooldown, perfect, good } = CONTACT_FEEDBACK;
-    if (!(grade === 'Perfect' && renewed) && before?.hold.id === contact.hold.id
-      && (contact.quality - before.quality + 1e-9 < improvement || before.quality > (grade === 'Perfect' ? perfect : good) - hysteresis)) return;
+    const { hysteresis, improvement, cooldown, good } = CONTACT_FEEDBACK;
+    if (grade === 'Perfect' && !renewed) return;
+    if (grade === 'Good' && before?.hold.id === contact.hold.id
+      && (contact.quality - before.quality + 1e-9 < improvement || before.quality > good - hysteresis)) return;
     const signs = this.history[limb];
-    if (time - (signs.get(contact.hold.id) ?? -Infinity) < cooldown) return;
+    if (grade === 'Good' && time - (signs.get(contact.hold.id) ?? -Infinity) < cooldown) return;
     signs.set(contact.hold.id, time);
     this.events.emit({ type: grade === 'Perfect' ? 'ContactPerfect' : 'ContactGood', limb,
       holdId: contact.hold.id, point: contact.point, quality: contact.quality });

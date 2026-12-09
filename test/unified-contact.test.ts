@@ -1,18 +1,58 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CONTACT_LAB } from '../src/contact-lab.ts';
+import { HOLD_MODELS, pocketBores } from '../src/hold-models.ts';
+import type { HoldModel } from '../src/hold-models.ts';
 import { CONTACT_FIT, contactEntryAllowed, contactPlacement } from '../src/contact-fit.ts';
 import { decideContact } from '../src/contact-management.ts';
 import { contactPatchesFor, hasContactSurface } from '../src/contact-surfaces.ts';
-import { contactsAtWorld, panelContact, panelContacts, wallPoint } from '../src/holds.ts';
+import { contactOutlines, contactsAtWorld, panelContact, panelContacts, wallPoint } from '../src/holds.ts';
 import { distance, dot, scale, sub, v } from '../src/math.ts';
 import type { Hold } from '../src/model.ts';
-import { holdVolume } from '../src/route-geometry.ts';
+import { holdSurfaceAt, holdVolume, traceHoldPath } from '../src/route-geometry.ts';
+import { FOLDED_ROUTE } from '../src/route-data.ts';
 import { Simulation } from '../src/simulation.ts';
 import { supportCone } from '../src/support-cone.ts';
 import { currentSupports, evaluateSupport } from '../src/support-loads.ts';
 import { abilityPreset } from '../src/support-profile.ts';
 import { sharedHoldStance, smallFootholdCatch } from './contact-scenarios.ts';
+
+test('every hold model renders and blocks using the same front surface, including each recessed finger bore', () => {
+  const sim = new Simulation(FOLDED_ROUTE);
+  const familyId: Record<string, string> = { Jug: 'J01', Crimp: 'C02', Sloper: 'S02', Pinch: 'P02', Pocket: 'H01',
+    Rail: 'E01', Micro: 'F01', Macro: 'M01', Volume: 'V01' };
+  const signatures = new Map<string, Set<string>>();
+  for (const [name, spec] of Object.entries(HOLD_MODELS)) {
+    const source = sim.holdVolumes.find(({ id }) => id === familyId[spec.family])!;
+    const hold = { ...source.hold, model: name as HoldModel };
+    const volume = holdVolume(hold, source.panel);
+    const shapes = signatures.get(spec.family) ?? new Set();
+    shapes.add(JSON.stringify(volume.tiles));
+    signatures.set(spec.family, shapes);
+    const bores = pocketBores(hold);
+    const points = bores.length ? bores.map(({ center }) => v(center.x * hold.size.x, center.y * hold.size.y)) : [v()];
+    for (const point of points) {
+      const sample = holdSurfaceAt(volume, wallPoint(hold, point))!;
+      assert.ok(sample, name);
+      const world = source.panel!.at(sample.point);
+      const normal = source.panel!.normal;
+      const hit = traceHoldPath([volume], sub(world, scale(normal,-.055)), sub(world, scale(normal,.025)));
+      assert.ok(hit && distance(hit.point, world) < .003, name);
+      if (bores.length) {
+        const grip = panelContact(volume, wallPoint(hold, point), 'rightHand')!;
+        assert.equal(grip.quality, 1);
+        assert.equal(distance(grip.point, world), 0);
+        assert.ok(grip.fitGeometry?.openingWidth && grip.fitGeometry?.openingDepth);
+        assert.ok(sample.point.z < hold.position.z - .025);
+      }
+    }
+    if (bores.length) {
+      assert.equal(contactOutlines(volume, 'rightHand', true).length, bores.length);
+      assert.equal(contactOutlines(volume, 'rightFoot', true).length, 1);
+    }
+  }
+  for (const [family, shapes] of signatures) assert.ok(shapes.size >= 2, family);
+});
 
 test('inferred upper lip and tread are real legal regions independent of recommended limb', () => {
   const sim = new Simulation(CONTACT_LAB);
@@ -112,6 +152,19 @@ test('detaching, reattaching and checking overlap on a real mixed-use hold prese
   assert.equal(sim.occupiedContacts('Shared').length, 2);
   assert.ok(sim.support!.limbs.leftFoot.cone?.rays.every((ray) => dot(ray, foot.wallNormal!) >= -1e-8));
   assert.ok(sim.checkCurrentPose().feasible);
+});
+
+test('the same Jug awards Perfect to hand and shoe on separate legal surfaces', () => {
+  const sim = new Simulation(sharedHoldStance());
+  const awarded: string[] = [];
+  sim.events.subscribe(({ type, limb, holdId }) => { if (type === 'ContactPerfect' && holdId === 'Shared' && limb) awarded.push(limb); });
+  for (const limb of ['leftHand','leftFoot'] as const) {
+    const fit = sim.fitContact(limb, sim.limbs[limb].contact!);
+    assert.ok(fit && sim.commitContact(fit));
+  }
+  assert.deepEqual(awarded, ['leftHand','leftFoot']);
+  assert.notDeepEqual(sim.perfectLock('leftHand')?.point, sim.perfectLock('leftFoot')?.point);
+  assert.equal(sim.perfectLock('leftHand')?.seconds, sim.perfectLock('leftFoot')?.seconds);
 });
 
 test('a Sloper responds to grip independently of finger strength and reads each engagement factor once', () => {

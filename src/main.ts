@@ -32,6 +32,9 @@ import type { Overlays } from './renderer.ts';
 import type { RoutePreview3D, RouteView } from './route-preview.ts';
 import { LIMB_LABELS, Simulation } from './simulation.ts';
 import type { ContactFeedbackMode } from './contact-feedback.ts';
+import { PERFECT_LOCK } from './contact-feedback.ts';
+import { contactOutlines } from './holds.ts';
+import { holdModel } from './hold-models.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { BODY_BUILDS, bodyFromBuild, buildFromHeight } from './body-profile.ts';
@@ -303,8 +306,10 @@ function reflectHold(holdId: string | null): void {
   const { hold, depth } = volume;
   const cm = (meters: number) => (meters * 100).toFixed(1);
   const angle = hold.rotationDeg;
-  const patches = [hold.hands && '金色手区', hold.feet && '蓝色脚区'].filter(Boolean).join(' · ');
-  text(routeHoldData, `${hold.id} · ${hold.type}\n宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°${patches ? '\n' + patches : ''}`);
+  const patches = [contactOutlines(volume, 'leftHand').length && '金色手区', contactOutlines(volume, 'leftFoot').length && '蓝色脚区']
+    .filter(Boolean).join(' · ');
+  const model = holdModel(hold);
+  text(routeHoldData, `${hold.id} · ${model?.label ?? hold.type}\n宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°${patches ? '\n' + patches : ''}`);
 }
 
 function reflectRouteView(view: RouteView | null): void {
@@ -682,6 +687,11 @@ const cameraFields = get('camera-fields');
 const originalView = { ...renderer.view };
 const contactFeedbackMode = get<HTMLSelectElement>('contact-feedback-mode');
 contactFeedbackMode.addEventListener('change', () => renderer.setContactFeedback(contactFeedbackMode.value as ContactFeedbackMode));
+const perfectLockMs = get<HTMLInputElement>('perfect-lock-ms');
+perfectLockMs.addEventListener('change', () => {
+  if (perfectLockMs.validity.valid && Number.isFinite(perfectLockMs.valueAsNumber)) PERFECT_LOCK.seconds = perfectLockMs.valueAsNumber / 1000;
+  perfectLockMs.value = String(Math.round(PERFECT_LOCK.seconds * 1000));
+});
 const projectionLabel = document.createElement('label');
 const projectionMode = document.createElement('select');
 projectionMode.name = 'projectionMode';
@@ -1005,6 +1015,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
     const control = sim.controlReading;
     const recentFault = control.faults.at(-1);
     const technique = sim.contactTechnique(selection);
+    const perfectLock = sim.perfectLock(selection);
     const contact = sim.limbs[selection].contact;
     const reading = sim.support?.limbs[selection];
     text(get('control-trace'), [
@@ -1013,7 +1024,7 @@ function updateInterface(aim: Preview | null, fps: number): void {
       ...(contact && technique ? [
         `${contact.hold.id} · ${technique.grade ?? '普通'} · 位置 ${pct(technique.positionQuality)} · 朝向 ${pct(technique.gripOrientationQuality)} · 受力方向 ${pct(technique.directionQuality)}`,
         `PositionPerfect ${technique.positionPerfect} · GripPerfect ${technique.gripPerfect} · ${technique.reason ?? '—'} · 方向 ${deg(technique.directionAngle).toFixed(1)}°／${deg(technique.angleLimit).toFixed(1)}° · ${technique.directionSource}`,
-        `承载 ${reading?.gripCapacity.toFixed(1) ?? '—'} · 负荷 ${reading ? pct(reading.ratio) : '—'} · 输入保护 ${Math.round(sim.perfectGrace(selection) * 1000)} ms`,
+        `承载 ${reading?.gripCapacity.toFixed(1) ?? '—'} · 负荷 ${reading ? pct(reading.ratio) : '—'} · PERFECT 锁定 ${Math.round((perfectLock?.seconds ?? 0) * 1000)} ms${perfectLock?.needsNeutral ? ' · 等待摇杆回中' : ''}`,
       ] : ['所选肢体当前没有 Contact。']),
     ].join('\n'));
     const stageNames = { input: '输入', search: '识别', failure: '拒绝', created: '接触已建立', cleared: '接触已解除' };

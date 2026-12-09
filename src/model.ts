@@ -83,6 +83,7 @@ export type Hold = {
   wallRegion: string;
   onRoute?: boolean;
   color?: string;
+  model?: import('./hold-models.ts').HoldModel;
   grip: number;
   step: number;
   sweetSpots: readonly Vec2[];

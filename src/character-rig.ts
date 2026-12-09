@@ -30,20 +30,25 @@ function rollToward(from: Vector3, to: Vector3, axis: Vector3, maximum: number, 
   return from.clone().applyAxisAngle(axis, clamp(turn * amount, -maximum, maximum));
 }
 
-function gripGuide(contact: Contact, hand: boolean): Vector3 | undefined {
+function gripGuide(contact: Contact, limb: Limb, hand: boolean): Vector3 | undefined {
   const normal = contact.normal ?? contact.wallNormal;
   if (!normal) return undefined;
   const outward = point(normal).normalize();
+  const style = contact.placement?.footprint.mode ?? contact.style;
+  const up = point(contact.surfaceUp ?? contact.wallUp ?? { x: 0, y: 1, z: 0 });
+  const across = point(contact.surfaceRight ?? { x: 1, y: 0, z: 0 });
   if (hand) {
-    if (contact.style === 'pinch' && contact.surfaceRight) {
-      return outward.addScaledVector(point(contact.surfaceRight), .24).normalize();
+    if (style === 'pinch') {
+      const angle = contact.placement?.footprint.angle ?? 0;
+      return outward.addScaledVector(across, .28 * side(limb) * Math.cos(angle)).normalize();
     }
+    if (style === 'jug' || style === 'crimp' || style === 'edge') return outward.addScaledVector(up, style === 'jug' ? .20 : .13).normalize();
     return outward;
   }
   if (contact.volumeSurface || contact.auxiliary) return outward;
-  if (contact.supportNormal) return point(contact.supportNormal).normalize();
-  // A sole sits above the bearing face; ordinary front pads also have a tread edge.
-  return outward.addScaledVector(point(contact.wallUp ?? { x: 0, y: 1, z: 0 }), .8).normalize();
+  const bearing = contact.supportNormal ? point(contact.supportNormal) : outward.addScaledVector(up, style === 'sole' ? .25 : .8);
+  if (style === 'insideEdge' || style === 'outsideEdge') bearing.addScaledVector(across, .27 * side(limb) * (style === 'insideEdge' ? -1 : 1));
+  return bearing.normalize();
 }
 
 function axisFrame(direction: Vector3, guide: Vector3, at: Vector3, lengthScale = 1, widthScale = 1) {
@@ -282,7 +287,7 @@ export class CharacterRig {
       const axis = terminal.clone().normalize();
       const neutral = projectedGuide(new Vector3().crossVectors(lower, bend), axis, y);
       const contact = sim.limbs[limb].contact;
-      const face = contact && gripGuide(contact, arm);
+      const face = contact && gripGuide(contact, limb, arm);
       const facing = face ? Math.sqrt(Math.max(0, 1 - face.dot(axis) ** 2)) : 0;
       const influence = clamp((facing - .18) / .46, 0, 1);
       const context = { limb, action: 'joint' as const, holdType: contact?.hold.type, gripMode: contact?.placement?.gripMode };

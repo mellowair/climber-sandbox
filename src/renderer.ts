@@ -1,4 +1,5 @@
 import { hasContactSurface } from './contact-surfaces.ts';
+import { RESIN, resinDepthShade, resinNoise, resinSeed } from './resin.ts';
 import { DYNO } from './dynamic-config.ts';
 import { Camera } from './camera.ts';
 import { DEFAULT_BODY } from './config.ts';
@@ -1028,22 +1029,36 @@ export class Renderer {
     const { hold, surfaces } = volume;
     const [dark, mid, bright] = hold.color ? [lit(hold.color, .68), hold.color, lit(hold.color, 1.24)] : HOLD_COLORS[hold.type];
     if (hold.onRoute === false) ctx.globalAlpha = .69;
-    const visible = surfaces.filter(({ normal, points }) => this.projection.facing(normal, points[0]))
-      .sort((a,b) => this.surfaceDepth(a) - this.surfaceDepth(b));
-    for (const { kind, normal, points } of visible) {
+    const visible = surfaces.map((face, index) => ({ face, index })).filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
+      .sort((a,b) => this.surfaceDepth(a.face) - this.surfaceDepth(b.face));
+    const seed = resinSeed(hold);
+    for (const { face: { kind, normal, points }, index } of visible) {
       const incidence = Math.max(0, dot(normal, GYM_SUN));
       const level = .93 + Math.round(incidence * 6) * .055;
       const face = points.map((point) => this.project(point));
       const color = kind === 'top' ? mid : dark;
-      poly(ctx, face, lit(color, level));
+      const depth = points.reduce((sum, p) => sum + (volume.panel?.local(p).z ?? p.z), 0) / points.length;
+      poly(ctx, face, lit(color, level * (kind === 'top' ? resinDepthShade(hold, depth) : 1)));
       if (hold.type === 'Volume' && incidence > .57) {
         const [a, b] = face;
         if (Math.hypot(a.x - b.x, a.y - b.y) > 3) line(ctx, a, b, 1, `${bright}9c`);
       }
+      // Draw surface-anchored samples before the nearer faces and wall-depth cutout.
+      const [a, b, c] = face;
+      const area = Math.abs((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)) / 2;
+      const count = Math.min(10, Math.floor(area / 13));
+      for (let j = 0; j < count; j++) {
+        const key = index * 40 + j * 3;
+        const r = Math.sqrt(resinNoise(seed, key)), s = resinNoise(seed, key+1);
+        const x = a.x + r * ((1-s)*(b.x-a.x) + s*(c.x-a.x));
+        const y = a.y + r * ((1-s)*(b.y-a.y) + s*(c.y-a.y));
+        ctx.fillStyle = resinNoise(seed,key+2) < .62 ? RESIN.darkGrain + '29' : RESIN.lightGrain + '39';
+        ctx.fillRect(Math.floor(x),Math.floor(y),1,1);
+      }
     }
     if (mark) {
-      const patchLimb = hold.hands ? 'leftHand' : 'leftFoot';
-      for (const shape of contactOutlines(volume, patchLimb)) {
+      const kinds = mark === 'finish' ? ['leftHand'] as const : ['leftHand', 'leftFoot'] as const;
+      for (const shape of kinds.flatMap((limb) => contactOutlines(volume, limb))) {
         ctx.beginPath();
         shape.map((p) => this.project(p)).forEach((p,i) => i ? ctx.lineTo(p.x,p.y) : ctx.moveTo(p.x,p.y));
         ctx.closePath();

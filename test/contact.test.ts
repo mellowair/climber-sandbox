@@ -365,6 +365,7 @@ test('feedback thresholds are inclusive, and repeated taps and tiny changes resp
   feedback.confirm('leftHand', at, 0);
   feedback.confirm('leftHand', at, .1);
   feedback.confirm('leftHand', { ...at, quality: .952 }, 1, { ...at, quality: .936 });
+  feedback.confirm('leftHand', { ...at, quality: .89 }, 1.5);
   feedback.confirm('leftHand', { ...at, quality: .958 }, 2, { ...at, quality: .91 });
   assert.equal(count, 2);
   feedback.reset();
@@ -430,19 +431,23 @@ test('Sloper can be position-perfect but not grip-perfect when the real reaction
   assert.equal(rotated.reason, 'force-direction');
 });
 
-test('Perfect input protection is local and finite, and repeated confirmations do not extend it', () => {
+test('Perfect discards strong input for 300 ms and requires neutral after a held stick', () => {
   const sim = new Simulation(CONTACT_LAB);
   const point = sample(sim, 'leftHand', 'T02', -.065);
   const feedback = new ContactFeedback(sim.events);
   feedback.confirm('leftHand', point, 0);
   feedback.confirm('leftHand', point, .18);
-  assert.ok(feedback.protects('leftHand', .15, .19));
-  assert.ok(feedback.protects('leftHand', .15, .25));
-  assert.ok(!feedback.protects('leftHand', .15, .33));
-  assert.ok(!feedback.protects('rightHand', .15, .19));
+  assert.equal(feedback.lockStatus('leftHand', 0)?.seconds, .30);
+  assert.ok(feedback.blocksMovement('leftHand', 1, .19));
+  assert.ok(feedback.blocksMovement('leftHand', 0, .20));
+  assert.ok(feedback.blocksMovement('leftHand', 1, .299));
+  assert.ok(feedback.blocksMovement('leftHand', 1, .33));
+  assert.ok(!feedback.blocksMovement('rightHand', .15, .19));
+  assert.ok(!feedback.blocksMovement('leftHand', 0, .35));
+  assert.ok(!feedback.blocksMovement('leftHand', 1, .35));
   feedback.depart('leftHand');
   feedback.confirm('leftHand', point, 1);
-  assert.ok(!feedback.protects('leftHand', .75, 1.02));
+  assert.ok(feedback.blocksMovement('leftHand', .75, 1.02));
   feedback.depart('leftHand');
-  assert.equal(feedback.remaining('leftHand', 1.03), 0);
+  assert.equal(feedback.lockStatus('leftHand', 1.03), null);
 });

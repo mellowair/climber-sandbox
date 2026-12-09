@@ -1,7 +1,7 @@
 import { CLIMB_INPUT } from './config.ts';
 import { clamp, clamp01, length, mix, unit, v } from './math.ts';
 import type { Vec2 } from './math.ts';
-import { isHand } from './model.ts';
+import { isHand, LIMBS } from './model.ts';
 import { isFoot } from './manual-posture.ts';
 import type { Limb, PlayerIntent, WorldTarget } from './model.ts';
 import type { ContactAlignment } from './simulation.ts';
@@ -85,11 +85,10 @@ export class PlayControls {
   }
 
   setMagnitude(magnitude: number): void {
-    const hadInput = this.magnitude > CLIMB_INPUT.neutral;
     this.magnitude = Number.isFinite(magnitude) ? clamp01(magnitude) : 0;
     if (this.magnitude <= CLIMB_INPUT.neutral) {
       this.waitNeutral = false;
-      if (hadInput) this.sim.clearPerfectInput(this.selected);
+      for (const limb of LIMBS) this.sim.blocksPerfectMovement(limb, 0);
     }
   }
 
@@ -158,8 +157,9 @@ export class PlayControls {
     if (this.direct && this.sim.directOwner !== this.direct) this.direct = null;
     this.sim.dynamic?.aimAir(null);
     const press = this.press?.consumed ? null : this.press;
+    const blocked = !press && !this.queued && this.sim.blocksPerfectMovement(this.selected, this.magnitude);
     if (!press && !this.queued && !this.waitNeutral && this.poseMode && isFoot(this.selected)
-      && this.magnitude > CLIMB_INPUT.neutral && this.sim.phase === 'Climbing'
+      && !blocked && this.magnitude > CLIMB_INPUT.neutral && this.sim.phase === 'Climbing'
       && this.sim.bodyState !== 'Airborne' && this.sim.bodyState !== 'Falling') {
       this.sim.aimManualPosture({ subject: this.selected, screen, wall: direction });
       return;
@@ -182,6 +182,7 @@ export class PlayControls {
       }
       return;
     }
+    if (blocked) { this.stopDirect(false); return; }
     if (this.waitNeutral) return;
     if (this.sim.bodyState === 'Airborne' || this.sim.bodyState === 'Falling') {
       this.stopDirect(false);

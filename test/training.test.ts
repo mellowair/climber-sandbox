@@ -168,6 +168,7 @@ test('holding the joystick routes around the obstacle without selecting another 
   const anchors = sim.anchors('rightHand');
   let bypass = false;
   for (let i = 0; i < 100 && sim.staticLimb; i++) {
+    if (sim.limbs.rightHand.contact?.hold.id === 'O01') { sim.endStatic(); break; }
     const here = rock.panel!.local(sim.rig.limbs.rightHand.end);
     const delta = v(rock.hold.position.x - here.x, rock.hold.position.y - here.y);
     if (length(delta) < .04) { sim.endStatic(); break; }

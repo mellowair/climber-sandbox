@@ -4,6 +4,8 @@ import { contactPatchesFor, recommendedUsage } from './contact-surfaces.ts';
 import { CONTACT_FIT } from './contact-fit.ts';
 import { inspectContactSpace } from './contact-space.ts';
 import { HOLD_SUPPORT } from './support-cone.ts';
+import { HOLD_MODELS } from './hold-models.ts';
+import type { HoldModel } from './hold-models.ts';
 import type { Hold, HoldType, Limb } from './model.ts';
 import { LIMB_LABELS } from './simulation.ts';
 import type { Simulation } from './simulation.ts';
@@ -78,6 +80,14 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
   };
   const holdType = makeSelect('类型', types);
   const shape = makeSelect('形状', shapes);
+  const model = makeSelect('三维模型', []);
+  function modelChoices(type: string, selected?: HoldModel): void {
+    const family = type === 'Edge' ? 'Rail' : type === 'Foothold' ? 'Micro' : type;
+    model.replaceChildren(new Option('既有轮廓', ''), ...Object.entries(HOLD_MODELS)
+      .filter(([, item]) => item.family === family).map(([id, item]) => new Option(item.label, id)));
+    model.value = selected ?? '';
+  }
+  holdType.addEventListener('change', () => modelChoices(holdType.value));
   const panelSelect = sim.wallPanels.length ? makeSelect('墙段', sim.wallPanels.map((panel) => panel.segment.id)) : null;
   const entry = Object.fromEntries(Object.entries(numeric).map(([id, [label, lo, hi, step]]) => {
     const node = document.createElement('input');
@@ -114,6 +124,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
     const hold = current();
     holdType.value = hold.type;
     shape.value = hold.shape;
+    modelChoices(hold.type, hold.model);
     if (panelSelect) { panelSelect.value = hold.wallRegion; limits(); }
     const { position, size, effective, preferredDirection } = hold;
     const policy = contactCapacity(hold);
@@ -146,6 +157,7 @@ export function mountHoldEditor(sim: Simulation, onChange: () => void) {
     event.preventDefault();
     apply({
       type: holdType.value as HoldType, shape: shape.value as Hold['shape'], position: v(n('x'), n('y'), n('z')), baseDepth: n('baseDepth'),
+      model: (model.value || undefined) as HoldModel | undefined,
       size: { x: n('sizeX'), y: n('sizeY') }, effective: { x: n('extentX'), y: n('extentY') }, rotationDeg: n('rotation'),
       grip: n('grip'), step: n('foot'), edgeQuality: n('edge'), positionFalloff: n('positionFalloff'), directionFalloff: n('directionFalloff'),
       preferredDirection: v(n('dirX'), n('dirY'), n('dirZ')), toleranceDeg: n('tolerance'), friction: n('friction'),

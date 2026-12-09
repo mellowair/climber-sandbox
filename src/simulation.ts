@@ -127,6 +127,7 @@ export const STATIC_MOVE = { maxSpeed: 1.08, footSpeed: .90, directDepth: .125, 
   captureAlignment: .28, capturePathLimit: .34 };
 const RECOVERY_STEP = { path: .16, bodySpeed: .65, forceError: .28, momentError: .36, peakLoad: 1.24, minimumGain: .055 };
 const SURFACE_CONFIRM = { tangent: .012, normal: .018 };
+const REGRIP_STICK_LIMIT = .45;
 export type ClimbInputState = 'ChargedStaticExecuting' | 'Idle' | 'StaticMoving' | 'StaticAdjusting' | 'StaticCharging' | 'DynamicCharging' | 'DynamicReady' | 'DynamicExecuting' | 'Contacting' | 'FreeLimb' | 'Recovering';
 export type ContactAlignment = (from: Vec3, to: Vec3) => number;
 type DirectContactTrial = { holdId: string; point: Vec3; root: Vec3; distance: number;
@@ -1184,6 +1185,8 @@ export class Simulation {
     if (this.session.expired || this.completed) return false;
     if (!this.meetsRouteAbility(id, dynamic ? 'dyno' : 'charged-static')) return false;
     if (this.paused || this.staticControl || this.staticDock) { this.say('请结束静态操作后再执行动态动作。', 'warn'); return false; }
+    if (dynamic || chargedMode(intent.mode)) this.qualityFeedback.clearLock(id);
+    else if (this.blocksPerfectMovement(id, 1)) return false;
     this.usePreparedPosture(id, 'motion');
     this.lastReachInput = intent;
     this.lastReachStart = this.geometryOnly ? reachFrame(this) : null;
@@ -1360,7 +1363,7 @@ export class Simulation {
     state.resting = false;
     state.phase = intent.adjust ? 'Adjusting' : 'Moving';
     state.strain = 0;
-    if (!intent.adjust) state.contact = null;
+    if (!intent.adjust) { state.contact = null; this.qualityFeedback.depart(id); }
     return { duration, trajectory: { id, from: plan.origin, to: plan.target, contact: plan.possibleContact, before, adjusting: intent.adjust, impulse: intent.adjust ? 0 : impulsive * MOVE.impulse * coordination } };
   }
 
@@ -1510,7 +1513,6 @@ export class Simulation {
   setCharge(input: Charging | null): void {
     if (!this.geometryOnly) return;
     if (input) {
-      this.qualityFeedback.clearInput(input.limb);
       this.usePreparedPosture(input.limb, 'charge');
     }
     this.charging = input;
@@ -1536,6 +1538,7 @@ export class Simulation {
   aimManualPosture(input: PostureInput | null): void {
     this.manualPosture = input && isFoot(input.subject) && this.geometryOnly && this.canOperate && !this.paused && !this.actionBusy
       && this.bodyState !== 'Airborne' && this.bodyState !== 'Falling'
+      && !this.blocksPerfectMovement(input.subject, Math.hypot(input.wall.x, input.wall.y))
       && Number.isFinite(input.wall.x) && Number.isFinite(input.wall.y) ? input : null;
     const prep = this.legPreparation;
     if (!this.manualPosture && prep?.stage === 'ManualAdjusting') {
@@ -2108,7 +2111,7 @@ export class Simulation {
     return { version: 1, route: this.wall, current: this.controlFrame(), start: this.actionStartFrame,
       owner: this.controlReading, motion: this.bodyState, intent: this.lastReachInput, input: this.contactAuditInput,
       inputLimb: this.contactAuditLimb, candidate: this.poseReport, manual: this.manualPostureReport,
-      recent: this.contactAudit, load: this.support, feedback: limbMap((id) => ({ ...this.contactTechnique(id), grace: this.perfectGrace(id) })) };
+      recent: this.contactAudit, load: this.support, feedback: limbMap((id) => ({ ...this.contactTechnique(id), lock: this.perfectLock(id) })) };
   }
 
   restoreControlFrame(frame: ControlFrame): boolean {
@@ -2365,7 +2368,8 @@ export class Simulation {
       if (this.directContactTrace) this.directContactTrace.pending = 'swap';
       return false;
     }
-    if (before && !changingHold && (read.kind !== 'best' || candidate.quality - before.quality < SNAP.autoImprovement)) return false;
+    if (before && !changingHold && (Math.hypot(control.direction.x, control.direction.y) > REGRIP_STICK_LIMIT
+      || read.kind !== 'best' || candidate.quality - before.quality < SNAP.autoImprovement)) return false;
     if ((!before || changingHold) && control.before?.hold.id === candidate.hold.id) return false;
     let kind: DirectCapture['kind'] = 'assisted';
     if (read.stability < SNAP.autoStability) {
@@ -2483,6 +2487,7 @@ export class Simulation {
     if (!control) return;
     this.staticControl = null;
     const { id } = control;
+    if (this.perfectLock(id)?.seconds) acquire = false;
     this.finishDirectEnergy(control);
     const state = this.limbs[id];
     const alreadyConfirmed = state.contact && control.auto?.ids.has(state.contact.hold.id);
@@ -2553,8 +2558,8 @@ export class Simulation {
       if (this.contactAuditInput.length > 120) this.contactAuditInput.shift();
     }
     const magnitude = Math.min(1, Math.hypot(direction.x, direction.y));
+    if (this.blocksPerfectMovement(id, magnitude)) return;
     if (magnitude <= STATIC_MOVE.deadZone) return;
-    if (control.assist && this.qualityFeedback.protects(id, magnitude, this.time)) return;
     if (control.auto && this.time - control.auto.at < SNAP.autoDwell) return;
     const ratio = ((magnitude - STATIC_MOVE.deadZone) / (1 - STATIC_MOVE.deadZone)) ** STATIC_MOVE.responsePower;
     const distanceStep = (isHand(id) ? STATIC_MOVE.maxSpeed : STATIC_MOVE.footSpeed) * ratio * dt;
@@ -2690,9 +2695,11 @@ export class Simulation {
       control.moved = true;
       control.travel += distance(from, this.rig.limbs[id].end);
       control.leftHold ||= !state.contact;
-      if (control.assist && before && state.contact && (before.quality >= CONTACT_FEEDBACK.perfect || state.contact.quality >= CONTACT_FEEDBACK.perfect)) {
-        const changed = (before.quality >= CONTACT_FEEDBACK.perfect) !== (state.contact.quality >= CONTACT_FEEDBACK.perfect);
-        if (changed) {
+      if (control.assist && before && state.contact) {
+        const reached = magnitude <= REGRIP_STICK_LIMIT && before.quality < CONTACT_FEEDBACK.perfect && state.contact.quality >= CONTACT_FEEDBACK.perfect;
+        const exitQuality = CONTACT_FEEDBACK.perfect - CONTACT_FEEDBACK.hysteresis;
+        const left = before.quality >= exitQuality && state.contact.quality < exitQuality;
+        if (reached || left) {
           const loads = this.numericSupport ? this.supportReading(this.supports()).forces : undefined;
           this.qualityFeedback.confirm(id, state.contact, this.time, before, this.contactTechnique(id, state.contact, loads?.[id])!);
         }
@@ -3047,6 +3054,7 @@ export class Simulation {
 
   private stepDock(): void {
     const { id, contact, assist, via } = this.staticDock!;
+    if (this.perfectLock(id)?.seconds) { this.cancelDirectDock(); return; }
     const from = this.rig.limbs[id].end;
     const span = distance(from, contact.point);
     while (via?.length && distance(from, via[0]) < .003) via.shift();
@@ -3088,12 +3096,15 @@ export class Simulation {
     return contact ? contactTechnique(limb, contact, sub(chain.end, chain.wrist), reaction) : null;
   }
 
-  perfectGrace(limb: Limb): number { return this.qualityFeedback.remaining(limb, this.time); }
-  clearPerfectInput(limb: Limb): void { this.qualityFeedback.clearInput(limb); }
+  perfectLock(limb: Limb) { return this.qualityFeedback.lockStatus(limb, this.time); }
+  blocksPerfectMovement(limb: Limb, magnitude: number): boolean { return this.qualityFeedback.blocksMovement(limb, magnitude, this.time); }
 
   private contactFeedback(limb: Limb, contact: Contact, adjustment: boolean, before?: Contact, reaction?: Vec3): void {
     this.events.emit({ type: adjustment ? 'regrip' : isHand(limb) ? 'grip' : 'step', point: contact.point, limb, holdId: contact.hold.id });
-    if (!contact.auxiliary) this.qualityFeedback.confirm(limb, contact, this.time, before, this.contactTechnique(limb, contact, reaction)!);
+    if (!contact.auxiliary) {
+      this.qualityFeedback.confirm(limb, contact, this.time, before, this.contactTechnique(limb, contact, reaction)!);
+      if (this.staticControl?.id === limb) this.blocksPerfectMovement(limb, Math.hypot(this.staticControl.direction.x, this.staticControl.direction.y));
+    }
   }
 
   private checkFinish(dt: number): void {
@@ -3505,7 +3516,7 @@ export class Simulation {
       return;
     }
     const reached = result.feasible && distance(this.rig.limbs[id].end, to) <= POSE_STAGE.contactTolerance;
-    if (!adjusting) state.contact = null;
+    if (!adjusting) { state.contact = null; this.qualityFeedback.depart(id); }
     state.phase = state.contact ? 'Attached' : 'Free';
     state.point = state.contact?.point ?? this.rig.limbs[id].end;
     this.staticOutcome = state.contact ? 'Idle' : 'FreeLimb';
@@ -3650,6 +3661,7 @@ export class Simulation {
       this.trackContact(id, 'cleared', 'charged-departure', state.contact);
       this.supportDirty = true;
       state.contact = null;
+      this.qualityFeedback.depart(id);
     }
     if (burst) this.events.emit({ type: isHand(id) ? 'burst' : 'push', point: this.rig.limbs[id].end, limb: id });
     else if (motion.charge !== undefined && isHand(id) && !motion.pushed)
