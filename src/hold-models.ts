@@ -2,19 +2,22 @@ import { clamp, v } from './math.ts';
 import type { Vec2, Vec3 } from './math.ts';
 import type { ContactPatch, Hold } from './model.ts';
 
-type Ring = readonly [radius: number, depth: number, pitch?: number, shift?: number];
+type Ring = readonly [radius: number, depth: number, pitch?: number, shift?: number, height?: number];
 type Model = { family: string; label: string; rings?: readonly Ring[]; outline?: readonly Vec2[]; openings?: number };
 export type HoldModel = keyof typeof HOLD_MODELS;
 
 export const HOLD_MODELS = {
   'jug-scoop': { family: 'Jug', label: '深槽桶', rings: [[1,.48],[.82,1,.095],[.49,.48],[.21,.40],[0,.40]] },
-  'jug-lobe': { family: 'Jug', label: '不对称把手', rings: [[1,.41],[.86,1,.14,-.02],[.59,.50,-.07,.03],[.26,.40,0,.02],[0,.40]] },
+  'jug-lobe': { family: 'Jug', label: '不对称把手', rings: [[1,.41],[.86,1,.13,-.02,.86],[.59,.50,-.06,.03,.67],[.26,.40,0,.02,.68],[0,.40]],
+    outline: [v(-1,-.38),v(-.74,-.86),v(-.22,-1),v(.53,-.9),v(1,-.41),v(.96,.35),v(.68,.82),v(-.06,1),v(-.73,.75),v(-1,.23)] },
   'sloper-dome': { family: 'Sloper', label: '软顶圆弧', rings: [[1,.10],[.87,.51],[.62,.83],[.31,.97],[0,1]] },
   'sloper-shoulder': { family: 'Sloper', label: '偏峰弧面', rings: [[1,.12],[.84,.49,.13],[.61,.82,.12,.08],[.29,.96,.11,.14],[0,1,0,.16]] },
   'crimp-cut': { family: 'Crimp', label: '切边薄片', rings: [[1,.42],[.85,1],[.57,.96],[0,.90]] },
-  'crimp-ridge': { family: 'Crimp', label: '偏心刃口', rings: [[1,.32],[.81,.92,.20],[.57,.99,.05,.08],[0,.90,0,.12]] },
+  'crimp-ridge': { family: 'Crimp', label: '偏心刃口', rings: [[1,.32],[.81,.92,.20],[.57,.99,.05,.08],[0,.90,0,.12]],
+    outline: [v(-1,-.4),v(-.82,-.84),v(.72,-.84),v(1,-.35),v(.93,.48),v(.70,.78),v(-.78,.84),v(-1,.39)] },
   'pinch-fin': { family: 'Pinch', label: '收腰夹片', rings: [[1,.29],[.82,.71],[.54,1,.09],[0,.96]] },
-  'pinch-block': { family: 'Pinch', label: '宽侧面夹块', rings: [[1,.27],[.83,.86],[.65,1,.08],[0,.88,.02,.10]] },
+  'pinch-block': { family: 'Pinch', label: '宽侧面夹块', rings: [[1,.27],[.83,.86],[.65,1,.08],[0,.88,.02,.10]],
+    outline: [v(-.85,-.50),v(-.49,-.97),v(.26,-1),v(.69,-.63),v(.76,.49),v(.36,.98),v(-.25,1),v(-.71,.69)] },
   'pocket-one': { family: 'Pocket', label: '单孔', openings: 1 },
   'pocket-scoop': { family: 'Pocket', label: '宽口凹槽', rings: [[1,.46],[.70,1],[.46,.90],[.30,.72],[0,.70]] },
   'pocket-two': { family: 'Pocket', label: '双孔', openings: 2 },
@@ -34,15 +37,30 @@ export function holdModel(hold: Readonly<Hold>): Model | undefined {
   return hold.model ? HOLD_MODELS[hold.model] : undefined;
 }
 
+export const HOLD_NAMES: Record<Hold['type'], string> = { Jug: '大把手', Sloper: '圆包点', Crimp: '小边缘', Pinch: '捏点',
+  Pocket: '指洞点', Edge: '长条边', Foothold: '小脚点', Macro: '大岩点', Volume: '体块' };
+
+const techniqueNames: Record<string, string> = { Undercling: '反拉', Undercut: '反拉', Sidepull: '侧拉', Gaston: '外推' };
+export function holdName(hold: Readonly<Hold>): string {
+  const technique = hold.extensions.technique;
+  const name = typeof technique === 'string' && techniqueNames[technique];
+  return HOLD_NAMES[hold.type] + (name ? ' · ' + name : '');
+}
+
+export const roundPocketRim = Array.from({ length: 20 }, (_, i) => {
+  const angle = i * Math.PI / 10;
+  return v(Math.cos(angle), Math.sin(angle));
+});
+
 // Each bore is a separate piece of the real front surface, with a rounded rim and recessed floor.
 export function pocketBores(hold: Readonly<Hold>) {
   const count = holdModel(hold)?.openings;
   if (!count) return [];
   const cell = 1.46 / count;
-  const radius = v(Math.min(cell * .37, .38), .315);
+  const radius = count === 1 ? v(.40,.39) : v(Math.min(cell * .37, .38), .315);
   const depth = hold.position.z - (hold.baseDepth ?? 0);
   return Array.from({ length: count }, (_, index) => ({
-    index, center: v(-.73 + cell * (index + .5), -.025), cell, radius,
+    index, center: count === 1 ? v(-.09,.018) : v(-.73 + cell * (index + .5), -.025), cell, radius,
     rimDepth: .97, floorDepth: .67,
     openingWidth: radius.x * hold.size.x * 2, openingDepth: Math.max(.010, depth * .30),
   }));
@@ -52,8 +70,9 @@ export function modelContactPatches(hold: Readonly<Hold>, kind: 'hand' | 'foot')
   const bores = pocketBores(hold);
   if (!bores.length) return undefined;
   const base = hold.contactPatches?.[kind][0];
-  if (kind === 'foot') return [{ ...base, id: 'upper-tread', style: 'toe', center: v(0, hold.size.y * .43),
-    radius: v(hold.size.x * .61, hold.size.y * .11), optimal: [{ center: v(0, hold.size.y * .43), radius: v(hold.size.x * .46, hold.size.y * .065) }],
+  const tread = v(0, hold.size.y * (bores.length === 1 ? .60 : .43));
+  if (kind === 'foot') return [{ ...base, id: 'upper-tread', style: 'toe', center: tread,
+    radius: v(hold.size.x * .61, hold.size.y * .11), optimal: [{ center: tread, radius: v(hold.size.x * .46, hold.size.y * .065) }],
     fit: { ...base?.fit, treadDepth: Math.max(.03, hold.position.z * .36) } }];
   return bores.map(({ center, radius, index, openingWidth, openingDepth }) => {
     const centerM = v(center.x * hold.size.x, center.y * hold.size.y);
@@ -80,6 +99,19 @@ export function pocketProfile(hold: Hold, point: (x: number, y: number, z: numbe
   const depthAt = (z: number) => back + depth * clamp(z, 0, 1);
   const at = (p: Vec2, z: number) => point(p.x, p.y, depthAt(z));
   const bores = pocketBores(hold);
+  if (bores.length === 1) {
+    const { center, radius, floorDepth } = bores[0];
+    const rim = roundPocketRim.map((p) => at(p, .24));
+    const rounded = roundPocketRim.map(({ x, y }) => at(v(x * .86,y * .86), .82));
+    const bore = (width: number, z: number) => roundPocketRim.map(({ x, y }) => at(v(center.x + x * radius.x * width,center.y + y * radius.y * width), z));
+    const mouth = bore(1,1), inner = bore(.78, .83), floor = bore(.67,floorDepth);
+    stitchRings(rim,rounded,add);
+    stitchRings(rounded,mouth,add);
+    stitchRings(mouth,inner,add);
+    stitchRings(inner,floor,add);
+    stitchRings(floor,rim.map(() => at(center,floorDepth)),add,true);
+    return { rim, tiles };
+  }
   for (const { index, center, cell, radius, rimDepth, floorDepth } of bores) {
     const x = center.x, l = x - cell / 2, r = x + cell / 2, bottom = -.57, top = .57;
     const edge = [v(l,bottom), v(x,bottom), v(r,bottom), v(r,center.y), v(r,top), v(x,top), v(l,top), v(l,center.y)];

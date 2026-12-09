@@ -190,7 +190,7 @@ const hallSpawn = v(0, GYM_ROUTE.initialPose.pelvis.y + startRise * Math.cos(sta
   GYM_ROUTE.initialPose.pelvis.z + startRise * Math.sin(startSlope) + .14);
 const padFront = (hallPanels[0].origin?.z ?? 0) + .08;
 const starterX = 2.64;
-const blue = '#4f86ab', rust = '#bd734f';
+const blue = '#318db7', rust = '#c9603b';
 const hallModels: Record<string, HoldModel> = { F01: 'micro-chip', F02: 'micro-chip', J01: 'jug-scoop', J02: 'jug-scoop',
   V01: 'volume-fold', C02: 'crimp-cut', H01: 'pocket-scoop', E01: 'rail-straight', M01: 'macro-fold', P02: 'pinch-fin', S02: 'sloper-dome', R03: 'jug-scoop' };
 const starterHold = (from: string, id: string, wallRegion: string, x: number, y: number, depth: number, extra: Partial<Hold> = {}): Hold => ({

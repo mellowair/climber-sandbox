@@ -5,7 +5,7 @@ import { LIMBS } from './model.ts';
 import type { Skeleton } from './rig.ts';
 import type { SegmentFrame } from './wall-segments.ts';
 import { tracePanels } from './wall-segments.ts';
-import { holdModel, pocketProfile, stitchRings } from './hold-models.ts';
+import { holdModel, pocketProfile, roundPocketRim, stitchRings } from './hold-models.ts';
 
 const ellipse = Array.from({ length: 20 }, (_, i) => {
   const angle = i * Math.PI * 2 / 20;
@@ -23,7 +23,7 @@ const outlines: Record<Hold['shape'], readonly Vec2[]> = {
 
 function outlineFor(hold: Readonly<Hold>): readonly Vec2[] {
   const model = holdModel(hold);
-  if (model?.openings) return outlines.box;
+  if (model?.openings) return model.openings === 1 ? roundPocketRim : outlines.box;
   return model?.outline ?? outlines[hold.model === 'volume-peak' ? 'triangle' : hold.shape];
 }
 
@@ -64,7 +64,7 @@ function shell(face: readonly Vec3[], base: readonly Vec3[]): Surface[] {
 }
 
 // Radius, height and cross-section modulation for each concentric ring, from edge to center.
-const sculpt: Record<Hold['type'], readonly (readonly [number, number, number?, number?])[]> = {
+const sculpt: Record<Hold['type'], readonly (readonly [number, number, number?, number?, number?])[]> = {
   Jug: [[1,.48],[.82,1,.095],[.49,.48],[.21,.40],[0,.40]],
   Crimp: [[1,.42],[.85,1],[.57,.96],[0,.90]],
   Sloper: [[1,.10],[.87,.51],[.62,.83],[.31,.97],[0,1]],
@@ -80,8 +80,8 @@ function profile(hold: Hold, point: (x: number, y: number, z: number) => Vec3, b
   const model = holdModel(hold);
   if (model?.openings) return pocketProfile(hold, point, back, depth);
   const outline = outlineFor(hold);
-  const rings = (model?.rings ?? sculpt[hold.type]).map(([radius, top, tilt = 0, shift = 0]) =>
-    outline.map(({ x, y }) => point(x * radius + shift, y * radius, back + depth * clamp(top + y * tilt, 0, 1))));
+  const rings = (model?.rings ?? sculpt[hold.type]).map(([radius, top, tilt = 0, shift = 0, height = 1]) =>
+    outline.map(({ x, y }) => point(x * radius + shift, y * radius * height, back + depth * clamp(top + y * tilt, 0, 1))));
   const tiles: Triangle[] = [];
   for (let k = 0; k < rings.length - 1; k++) stitchRings(rings[k], rings[k+1], (tile) => tiles.push(tile), k === rings.length - 2);
   return { rim: rings[0], tiles };

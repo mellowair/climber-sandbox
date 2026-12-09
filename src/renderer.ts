@@ -1,5 +1,5 @@
 import { hasContactSurface } from './contact-surfaces.ts';
-import { RESIN, resinDepthShade, resinNoise, resinSeed } from './resin.ts';
+import { RESIN, resinDepthShade, resinNoise, resinNormals, resinPixel, resinRoughness, resinSeed } from './resin.ts';
 import { DYNO } from './dynamic-config.ts';
 import { Camera } from './camera.ts';
 import { DEFAULT_BODY } from './config.ts';
@@ -100,11 +100,6 @@ function projectedBounds(points: readonly Vec2[]) {
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
-}
-
-function lit(color: string, light: number): string {
-  const rgb = Number.parseInt(color.slice(1), 16);
-  return `rgb(${[16,8,0].map((shift) => Math.round(((rgb >> shift) & 255) * light)).join(',')})`;
 }
 
 function gymTone(color: number, normal: Vec3, shade = 1): string {
@@ -1027,32 +1022,32 @@ export class Renderer {
 
   private paintHold(ctx: CanvasRenderingContext2D, volume: HoldVolume, mark?: RouteLandmark): void {
     const { hold, surfaces } = volume;
-    const [dark, mid, bright] = hold.color ? [lit(hold.color, .68), hold.color, lit(hold.color, 1.24)] : HOLD_COLORS[hold.type];
-    if (hold.onRoute === false) ctx.globalAlpha = .69;
+    const pigment = hold.color ?? HOLD_COLORS[hold.type][1];
+    if (hold.onRoute === false) ctx.globalAlpha = .61;
     const visible = surfaces.map((face, index) => ({ face, index })).filter(({ face }) => this.projection.facing(face.normal, face.points[0]))
       .sort((a,b) => this.surfaceDepth(a.face) - this.surfaceDepth(b.face));
+    const view = this.projection.frameForRendering();
+    const halfway = unit(add(GYM_SUN, view.perspective ? unit(sub(view.eye, volume.point)) : view.near));
+    const normalAt = resinNormals(hold, surfaces);
+    const roughness = resinRoughness(hold);
     const seed = resinSeed(hold);
-    for (const { face: { kind, normal, points }, index } of visible) {
-      const incidence = Math.max(0, dot(normal, GYM_SUN));
-      const level = .93 + Math.round(incidence * 6) * .055;
+    for (const { face: surface, index } of visible) {
+      const { kind, points } = surface;
       const face = points.map((point) => this.project(point));
-      const color = kind === 'top' ? mid : dark;
+      const normal = unit(points.reduce((sum,p) => add(sum,normalAt(surface,p)), v()), surface.normal);
       const depth = points.reduce((sum, p) => sum + (volume.panel?.local(p).z ?? p.z), 0) / points.length;
-      poly(ctx, face, lit(color, level * (kind === 'top' ? resinDepthShade(hold, depth) : 1)));
-      if (hold.type === 'Volume' && incidence > .57) {
-        const [a, b] = face;
-        if (Math.hypot(a.x - b.x, a.y - b.y) > 3) line(ctx, a, b, 1, `${bright}9c`);
-      }
+      poly(ctx, face, resinPixel(pigment, normal, GYM_SUN, halfway, roughness,
+        kind === 'top' ? resinDepthShade(hold, depth) : 1, kind !== 'top'));
       // Draw surface-anchored samples before the nearer faces and wall-depth cutout.
       const [a, b, c] = face;
       const area = Math.abs((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)) / 2;
-      const count = Math.min(10, Math.floor(area / 13));
+      const count = Math.min(12, Math.floor(area / 8 + resinNoise(seed,index)));
       for (let j = 0; j < count; j++) {
         const key = index * 40 + j * 3;
         const r = Math.sqrt(resinNoise(seed, key)), s = resinNoise(seed, key+1);
         const x = a.x + r * ((1-s)*(b.x-a.x) + s*(c.x-a.x));
         const y = a.y + r * ((1-s)*(b.y-a.y) + s*(c.y-a.y));
-        ctx.fillStyle = resinNoise(seed,key+2) < .62 ? RESIN.darkGrain + '29' : RESIN.lightGrain + '39';
+        ctx.fillStyle = resinNoise(seed,key+2) < .62 ? RESIN.darkGrain + '2c' : RESIN.lightGrain + '49';
         ctx.fillRect(Math.floor(x),Math.floor(y),1,1);
       }
     }

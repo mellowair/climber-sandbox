@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { contactOutlines, localPoint } from './holds.ts';
-import { RESIN, resinDepthShade, resinNoise, resinSeed } from './resin.ts';
+import { RESIN, resinDepthShade, resinNoise, resinNormals, resinRoughness, resinSeed } from './resin.ts';
 import { rad, v } from './math.ts';
 import type { Vec3 } from './math.ts';
 import type { RouteData } from './model.ts';
@@ -25,8 +25,9 @@ const directions: Record<RouteView, [number, number, number]> = {
 const space = ({ x, y, z }: Vec3) => new Vector3(x, y, z);
 const panelBasis = (panel: SegmentFrame) => new Matrix4().makeBasis(space(panel.right), space(panel.up), space(panel.normal));
 
-function surfaceMeshGeometry(surfaces: readonly Surface[]): BufferGeometry {
+function surfaceMeshGeometry(surfaces: readonly Surface[], normalAt?: (face: Surface, point: Vec3) => Vec3): BufferGeometry {
   const vertices: number[] = [];
+  const normals: number[] = [];
   const geometry = new BufferGeometry();
   const group = (kind: number) => {
     const start = vertices.length / 3;
@@ -34,20 +35,24 @@ function surfaceMeshGeometry(surfaces: readonly Surface[]): BufferGeometry {
       if ((face.kind === 'top' ? 0 : 1) !== kind) continue;
       const [a, ...rest] = face.points;
       for (let i = 0; i < rest.length - 1; i++) {
-        for (const p of [a, rest[i], rest[i + 1]]) vertices.push(p.x, p.y, p.z);
+        for (const p of [a, rest[i], rest[i + 1]]) {
+          vertices.push(p.x, p.y, p.z);
+          if (normalAt) { const n = normalAt(face, p); normals.push(n.x, n.y, n.z); }
+        }
       }
     }
     geometry.addGroup(start, vertices.length / 3 - start, kind);
   };
   group(0); group(1);
   geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
-  geometry.computeVertexNormals();
+  if (normalAt) geometry.setAttribute('normal', new Float32BufferAttribute(normals, 3));
+  else geometry.computeVertexNormals();
   return geometry;
 }
 
 export function holdMeshGeometry(volume: HoldVolume): BufferGeometry {
   const { surfaces, hold, panel } = volume;
-  const geometry = surfaceMeshGeometry(surfaces);
+  const geometry = surfaceMeshGeometry(surfaces, resinNormals(hold, surfaces));
   const position = geometry.getAttribute('position');
   const uv: number[] = [], color: number[] = [];
   const frontCount = geometry.groups[0].count;
@@ -75,7 +80,7 @@ function resinTexture(seed: number): DataTexture {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const index = y * size + x;
     const fine = resinNoise(427+variant,index), coarse = resinNoise(818+variant,(y>>2)*8+(x>>2));
-    const light = Math.round(223 + 31 * fine + 11 * (coarse - .5));
+    const light = Math.round(211 + 41 * fine + 14 * (coarse - .5));
     data.set([light,light,light,255], index*4);
   }
   const texture = new DataTexture(data,size,size);
@@ -94,8 +99,8 @@ export function holdMaterials(volume: HoldVolume) {
   const color = new Color(hold.color ?? mid);
   if (hold.onRoute === false) color.lerp(new Color(0xaaa298), .27).multiplyScalar(.82);
   const texture = resinTexture(resinSeed(hold));
-  const properties = { map: texture, metalness: RESIN.metalness, flatShading: true, vertexColors: true };
-  return [new MeshStandardMaterial({ ...properties, color, roughness: RESIN.faceRoughness }),
+  const properties = { map: texture, bumpMap: texture, bumpScale: .0017, metalness: RESIN.metalness, vertexColors: true };
+  return [new MeshStandardMaterial({ ...properties, color, roughness: resinRoughness(hold) }),
     new MeshStandardMaterial({ ...properties, color: hold.color || hold.onRoute === false ? color.clone().multiplyScalar(.68) : edge,
       roughness: RESIN.sideRoughness })];
 }

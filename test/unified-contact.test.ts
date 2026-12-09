@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CONTACT_LAB } from '../src/contact-lab.ts';
-import { HOLD_MODELS, pocketBores } from '../src/hold-models.ts';
+import { HOLD_MODELS, holdName, pocketBores } from '../src/hold-models.ts';
 import type { HoldModel } from '../src/hold-models.ts';
 import { CONTACT_FIT, contactEntryAllowed, contactPlacement } from '../src/contact-fit.ts';
 import { decideContact } from '../src/contact-management.ts';
@@ -11,11 +11,27 @@ import { distance, dot, scale, sub, v } from '../src/math.ts';
 import type { Hold } from '../src/model.ts';
 import { holdSurfaceAt, holdVolume, traceHoldPath } from '../src/route-geometry.ts';
 import { FOLDED_ROUTE } from '../src/route-data.ts';
+import { resinDepthShade, resinPixel } from '../src/resin.ts';
 import { Simulation } from '../src/simulation.ts';
 import { supportCone } from '../src/support-cone.ts';
 import { currentSupports, evaluateSupport } from '../src/support-loads.ts';
 import { abilityPreset } from '../src/support-profile.ts';
 import { sharedHoldStance, smallFootholdCatch } from './contact-scenarios.ts';
+
+test('routed resin keeps pigment in side shade, catches light on the rim and labels real directional holds', () => {
+  const blue = '#318db7', orange = '#c9603b', front = v(0,0,1), side = v(0,1);
+  const rgb = (color: string) => color.slice(4,-1).split(',').map(Number);
+  const [r,g,b] = rgb(resinPixel(blue,side,front,front,.61,1,true));
+  assert.ok(b > g && g > r && r > 15);
+  const warm = rgb(resinPixel(orange,side,front,front,.61,1,true));
+  assert.ok(warm[0] > warm[1] && warm[1] > warm[2] && warm[2] > 15);
+  const glint = rgb(resinPixel(blue,front,front,front,.61,1,false));
+  assert.ok(glint[0] > 80 && glint[2] > b * 2);
+  const pocket = FOLDED_ROUTE.holds.find(({ id }) => id === 'H01')!;
+  assert.ok(resinDepthShade(pocket,pocket.position.z * .70) < .50);
+  assert.equal(holdName(pocket), '指洞点');
+  assert.equal(holdName(FOLDED_ROUTE.holds.find(({ id }) => id === 'P02')!), '捏点 · 外推');
+});
 
 test('every hold model renders and blocks using the same front surface, including each recessed finger bore', () => {
   const sim = new Simulation(FOLDED_ROUTE);

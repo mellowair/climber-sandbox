@@ -34,7 +34,7 @@ import { LIMB_LABELS, Simulation } from './simulation.ts';
 import type { ContactFeedbackMode } from './contact-feedback.ts';
 import { PERFECT_LOCK } from './contact-feedback.ts';
 import { contactOutlines } from './holds.ts';
-import { holdModel } from './hold-models.ts';
+import { holdModel, holdName } from './hold-models.ts';
 import type { ClimbInputState } from './simulation.ts';
 import type { Preview } from './simulation.ts';
 import { BODY_BUILDS, bodyFromBuild, buildFromHeight } from './body-profile.ts';
@@ -309,7 +309,7 @@ function reflectHold(holdId: string | null): void {
   const patches = [contactOutlines(volume, 'leftHand').length && '金色手区', contactOutlines(volume, 'leftFoot').length && '蓝色脚区']
     .filter(Boolean).join(' · ');
   const model = holdModel(hold);
-  text(routeHoldData, `${hold.id} · ${model?.label ?? hold.type}\n宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°${patches ? '\n' + patches : ''}`);
+  text(routeHoldData, `${hold.id} · ${holdName(hold)} (${model?.family ?? hold.type})\n${model ? model.label + ' · ' : ''}宽 ${cm(2 * hold.size.x)} × 高 ${cm(2 * hold.size.y)} cm\n凸出 ${cm(depth)} cm · ${angle < 0 ? '↻' : angle > 0 ? '↺' : ''}${Math.abs(angle)}°${patches ? '\n' + patches : ''}`);
 }
 
 function reflectRouteView(view: RouteView | null): void {
@@ -904,6 +904,11 @@ function updateInterface(aim: Preview | null, fps: number): void {
   text(limbValue, LIMB_LABELS[input.activeLimb ?? selection]);
   text(distanceValue, aim ? `${Math.round(aim.distance * 100)} cm` : '—');
   text(holdValue, aim?.obstacle?.holdId ?? input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id ?? '—');
+  const targetRockType = get('target-rock-type');
+  const targetId = input.selectedTarget?.holdId ?? aim?.possibleContact?.hold.id;
+  const targetRock = targetId && sim.wall.holds.find((hold) => hold.id === targetId && hold.onRoute !== false);
+  targetRockType.hidden = !gameplay.canInput || !targetRock;
+  if (targetRock) text(targetRockType, holdName(targetRock));
   const action = sim.actionState;
   const modeLabel = input.charging ? (input.dynamicReady ? '可上划爆发' : aim?.cooperation ? '协同发力' : '静态蓄力')
     : action === 'ChargedStaticExecuting' && sim.reachLevels?.cooperation ? '协同发力' : actionNames[action];
